@@ -1,0 +1,28 @@
+name: NoodoeTest
+options:
+  bundleIdPrefix: com.d22967106
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  NoodoeTest:
+    type: application
+    platform: iOS
+    sources: [Sources]
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: NoodoeTest
+        UILaunchScreen: {}
+        UISupportedExternalAccessoryProtocols: [sunray.control, sunray.data]
+        UIBackgroundModes: [external-accessory]
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.d22967106.noodoetest
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        MARKETING_VERSION: "0.1"
+        CURRENT_PROJECT_VERSION: "1"
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGNING_REQUIRED: "NO"
+        CODE_SIGN_IDENTITY: ""

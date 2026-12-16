@@ -1,0 +1,286 @@
+// NoodoeTest：最小版 Noodoe 儀表測試 App
+// 流程：開 sunray.control → 握手（照 iOS 側錄）→ 開始導航協商 → 每秒送「右轉」距離遞減 → 結束協商
+import SwiftUI
+import UIKit
+import ExternalAccessory
+
+@main
+struct NoodoeTestApp: App {
+    @StateObject private var meter = Meter()
+    var body: some Scene {
+        WindowGroup { ContentView().environmentObject(meter) }
+    }
+}
+
+struct ContentView: View {
+    @EnvironmentObject var m: Meter
+    var body: some View {
+        VStack(spacing: 10) {
+            Text("NoodoeTest 0.1").font(.headline)
+            HStack {
+                Button("開始測試") { Task { await m.navTest() } }
+                    .buttonStyle(.borderedProminent).disabled(m.busy)
+                Button("只校時") { Task { await m.syncOnly() } }
+                    .buttonStyle(.bordered).disabled(m.busy)
+                Button("複製紀錄") { UIPasteboard.general.string = m.log.joined(separator: "\n") }
+                    .buttonStyle(.bordered)
+            }
+            ScrollViewReader { p in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        ForEach(Array(m.log.enumerated()), id: \.offset) { i, s in
+                            Text(s).font(.system(size: 11, design: .monospaced)).id(i)
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .onChange(of: m.log.count) { n in p.scrollTo(n - 1, anchor: .bottom) }
+            }
+        }.padding()
+    }
+}
+
+extension Data {
+    mutating func le<T: FixedWidthInteger>(_ v: T) {
+        var x = v.littleEndian
+        Swift.withUnsafeBytes(of: &x) { append(contentsOf: $0) }
+    }
+    var hex: String { map { String(format: "%02x", $0) }.joined(separator: " ") }
+}
+
+final class Meter: NSObject, ObservableObject, StreamDelegate {
+    @Published var log: [String] = []
+    @Published var busy = false
+
+    private var session: EASession?
+    private var outQ = Data()
+    private var inBuf = Data()
+    private var waiters: [UInt8: (Int, (Data?) -> Void)] = [:]
+    private var waiterSeq = 0
+    private var statusTimer: Timer?
+
+    // 指令與屬性
+    private let READ: UInt8 = 1, WRITE: UInt8 = 2, NOTIFY: UInt8 = 16
+
+    func add(_ s: String) {
+        let f = DateFormatter(); f.dateFormat = "HH:mm:ss"
+        let line = "\(f.string(from: Date())) \(s)"
+        if Thread.isMainThread { log.append(line) } else { DispatchQueue.main.async { self.log.append(line) } }
+    }
+
+    // MARK: 連線
+    func connect() -> Bool {
+        if session != nil { return true }
+        let accs = EAAccessoryManager.shared().connectedAccessories
+        add("已連接配件數：\(accs.count)")
+        for a in accs {
+            add("配件：\(a.name)／\(a.manufacturer)／\(a.modelNumber)／韌體 \(a.firmwareRevision)／協定 \(a.protocolStrings)")
+        }
+        guard let acc = accs.first(where: { $0.protocolStrings.contains("sunray.control") }) else {
+            add("❌ 找不到 sunray.control 配件（儀表沒連上手機，或官方 App 正占用）")
+            return false
+        }
+        guard let s = EASession(accessory: acc, forProtocol: "sunray.control") else {
+            add("❌ 無法開啟連線（EASession nil）— 可能被 Team ID 擋")
+            return false
+        }
+        session = s
+        for st in [s.inputStream as Stream?, s.outputStream as Stream?] {
+            st?.delegate = self
+            st?.schedule(in: .main, forMode: .default)
+            st?.open()
+        }
+        add("✅ EASession 開啟成功（sunray.control）")
+        return true
+    }
+
+    private func close(_ why: String) {
+        add("連線關閉：\(why)")
+        if let s = session {
+            for st in [s.inputStream as Stream?, s.outputStream as Stream?] {
+                st?.close(); st?.remove(from: .main, forMode: .default)
+            }
+        }
+        session = nil
+        statusTimer?.invalidate(); statusTimer = nil
+        for (_, w) in waiters { w.1(nil) }
+        waiters.removeAll()
+    }
+
+    // MARK: 送收
+    private func frame(_ cmd: UInt8, _ attr: UInt8, _ d: Data) -> Data {
+        var f = Data([0xA5, 0x5A, cmd, attr, 0, 0])
+        f.le(UInt32(d.count))
+        f.append(d)
+        return f
+    }
+
+    func send(_ cmd: UInt8, _ attr: UInt8, _ d: Data) {
+        let f = frame(cmd, attr, d)
+        add("送 指令\(cmd) 屬性\(attr)：\(f.prefix(52).hex)")
+        outQ.append(f)
+        flush()
+    }
+
+    private func flush() {
+        guard let out = session?.outputStream else { return }
+        while out.hasSpaceAvailable && !outQ.isEmpty {
+            let n = outQ.withUnsafeBytes { p -> Int in
+                out.write(p.bindMemory(to: UInt8.self).baseAddress!, maxLength: outQ.count)
+            }
+            if n <= 0 { break }
+            outQ = Data(outQ.dropFirst(n))
+        }
+    }
+
+    func stream(_ s: Stream, handle e: Stream.Event) {
+        switch e {
+        case .hasSpaceAvailable: flush()
+        case .hasBytesAvailable:
+            guard let inp = s as? InputStream else { return }
+            var buf = [UInt8](repeating: 0, count: 4096)
+            while inp.hasBytesAvailable {
+                let n = inp.read(&buf, maxLength: buf.count)
+                if n <= 0 { break }
+                inBuf.append(buf, count: n)
+            }
+            parse()
+        case .errorOccurred: close("錯誤 \(s.streamError?.localizedDescription ?? "")")
+        case .endEncountered: close("對方結束")
+        default: break
+        }
+    }
+
+    private func parse() {
+        while true {
+            let b = [UInt8](inBuf)
+            guard let i = (0..<max(0, b.count - 1)).first(where: { b[$0] == 0xA5 && b[$0 + 1] == 0x5A }) else {
+                if b.count > 1 { inBuf = Data(b.suffix(1)) }
+                return
+            }
+            if i > 0 { add("略過雜訊 \(i)B：\(Data(b[0..<min(i, 24)]).hex)") }
+            let r = Array(b[i...])
+            if r.count < 10 { inBuf = Data(r); return }
+            let len = Int(UInt32(r[6]) | UInt32(r[7]) << 8 | UInt32(r[8]) << 16 | UInt32(r[9]) << 24)
+            if len > 20000 { inBuf = Data(r.dropFirst(2)); continue }
+            if r.count < 10 + len { inBuf = Data(r); return }
+            let payload = Data(r[10..<(10 + len)])
+            inBuf = Data(r.dropFirst(10 + len))
+            handle(r[2], r[3], payload)
+        }
+    }
+
+    private func handle(_ cmd: UInt8, _ attr: UInt8, _ p: Data) {
+        var msg = "收 指令\(cmd) 屬性\(attr) 長\(p.count)：\(p.prefix(40).hex)"
+        if attr & 8 != 0, p.count >= 2 { msg += "（狀態 \(status(p))）" }
+        add(msg)
+        if attr & 8 != 0, let w = waiters.removeValue(forKey: cmd) { w.1(p) }
+    }
+
+    private func status(_ p: Data) -> Int { Int(p[p.startIndex]) | Int(p[p.startIndex + 1]) << 8 }
+
+    /// 送出並等回覆（屬性含 REPLY 8）；逾時回 nil
+    func request(_ cmd: UInt8, _ attr: UInt8, _ d: Data, timeout: Double = 3) async -> Data? {
+        await withCheckedContinuation { (c: CheckedContinuation<Data?, Never>) in
+            DispatchQueue.main.async {
+                self.waiterSeq += 1
+                let id = self.waiterSeq
+                if let old = self.waiters.removeValue(forKey: cmd) { old.1(nil) }
+                self.waiters[cmd] = (id, { c.resume(returning: $0) })
+                self.send(cmd, attr, d)
+                DispatchQueue.main.asyncAfter(deadline: .now() + timeout) {
+                    if let w = self.waiters[cmd], w.0 == id {
+                        self.waiters.removeValue(forKey: cmd)
+                        self.add("⏱ 指令\(cmd) 等回覆逾時")
+                        w.1(nil)
+                    }
+                }
+            }
+        }
+    }
+
+    private func sleep(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1_000_000_000)) }
+
+    // MARK: 握手（照 iOS 側錄順序；不送 IS_VERSION_MATCHED）
+    private func mobileStatus() -> Data {
+        let c = Calendar(identifier: .gregorian).dateComponents([.year, .month, .day, .hour, .minute, .second, .weekday], from: Date())
+        let wd = UInt8((c.weekday! + 5) % 7 + 1)   // 1 週一 … 7 週日
+        return Data([UInt8(c.year! - 2000), UInt8(c.month!), UInt8(c.day!), UInt8(c.hour!), UInt8(c.minute!), UInt8(c.second!),
+                     wd, 3, 3, 0xff, 0xff, 0])
+    }
+
+    func handshake() async {
+        add("— 握手開始 —")
+        _ = await request(5, READ, Data())                    // DEVICE_INFO
+        _ = await request(2, WRITE, mobileStatus())           // MOBILE_STATUS（校時）
+        // PREFERENCE：先讀現值再原樣寫回，避免改到使用者設定；讀不到才用側錄範例
+        var pref = Data([0, 0, 0, 0, 0, 0, 0x32, 0, 2, 1, 0x0a]) + Data("My Scooter".utf8) + Data([0])
+        if let r = await request(4, READ, Data()), r.count > 2, status(r) == 0 {
+            pref = Data(r.dropFirst(2)); add("偏好設定讀取成功，原樣寫回")
+        } else { add("偏好設定讀取失敗，改用側錄範例") }
+        _ = await request(4, WRITE, pref)
+        _ = await request(14, WRITE, Data([0]))               // BREATHING_LIGHT
+        _ = await request(12, READ, Data())                   // RIDING_STATUS
+        add("— 握手結束 —")
+        statusTimer?.invalidate()
+        statusTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+            guard let self = self, self.session != nil else { return }
+            self.send(2, self.WRITE, self.mobileStatus())
+        }
+    }
+
+    // MARK: 導航
+    private func negotiate(_ task: UInt16, _ att: UInt8) -> Data {
+        var d = Data(); d.le(task)
+        d.append(contentsOf: [att, 0x00, 0x00, 0x01, 0xff, 0xff, 0xff, 0xff, 0x01])
+        d.append(Data(count: 16))
+        return d   // 27B
+    }
+
+    private func nav(_ dist: Int32, _ cnt: Int16, _ icon: UInt8) -> Data {
+        var d = Data()
+        d.le(dist); d.le(cnt); d.append(icon)
+        for _ in 0..<5 { d.le(UInt16(0)) }            // 各圖片 ID：未用填 0
+        d.le(UInt16(0xffff)); d.le(UInt16(0xffff))    // BestFit X/Y
+        d.le(UInt16(0))                               // 2DView ID
+        for _ in 0..<4 { d.le(UInt16(0xffff)) }       // 2D X/Y、NextTurn X/Y
+        d.append(contentsOf: [1, 0])                  // 靠左 1、夜間 0
+        d.le(UInt16(0))                               // 速限
+        d.append(contentsOf: [0, 0])                  // 單位、測速
+        d.le(UInt16(0)); d.le(UInt16(0))              // 測速距離、角度
+        d.append(0xff)                                // 轉彎後圖示
+        return d   // 42B
+    }
+
+    @MainActor func syncOnly() async {
+        busy = true; defer { busy = false }
+        guard connect() else { return }
+        await handshake()
+        add("✅ 已送校時，請看儀表時鐘是否和手機一致")
+    }
+
+    @MainActor func navTest() async {
+        busy = true; defer { busy = false }
+        guard connect() else { return }
+        await handshake()
+
+        var task = UInt16.random(in: 1...127)
+        var ok = false
+        for _ in 0..<3 {
+            if let r = await request(10, WRITE, negotiate(task, 1)), r.count >= 2, status(r) == 0 { ok = true; break }
+            add("開始協商失敗，換 taskId 重試"); task = task % 127 + 1
+        }
+        guard ok else { add("❌ 開始導航協商失敗，測試中止"); return }
+        add("✅ 開始導航協商成功（taskId \(task)）")
+
+        send(8, NOTIFY, nav(-1, -1, 105)); await sleep(1)           // 載入中
+        for d in stride(from: 300, through: 0, by: -10) {
+            send(8, NOTIFY, nav(Int32(d), 0, 24)); await sleep(1)   // 右轉（近）
+        }
+        send(8, NOTIFY, nav(0, 0, 106)); await sleep(2)             // 到達
+        send(8, NOTIFY, nav(0, 0, 104)); await sleep(1)             // 導航結束
+        if let r = await request(10, WRITE, negotiate(task, 3)), r.count >= 2, status(r) == 0 {
+            add("✅ 結束協商成功")
+        } else { add("⚠️ 結束協商沒有成功回覆") }
+        add("— 測試流程完成，請按「複製紀錄」—")
+    }
+}
