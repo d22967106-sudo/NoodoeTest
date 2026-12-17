@@ -3,7 +3,7 @@ name: build
 on: [push, workflow_dispatch]
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - run: brew install xcodegen
@@ -20,3 +20,8 @@ jobs:
         with:
           name: NoodoeTest-ipa
           path: NoodoeTest.ipa
+  # 診斷用：確認帳號能不能拿到任何編譯機
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo ok
