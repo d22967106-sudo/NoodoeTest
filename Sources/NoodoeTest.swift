@@ -112,7 +112,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
             if let o = session?.outputStream, o.streamStatus == .open, o.hasSpaceAvailable { break }
             await sleep(0.1)
         }
-        add("通道狀態：control送 \(session?.outputStream?.streamStatus.rawValue ?? -1)、control收 \(session?.inputStream?.streamStatus.rawValue ?? -1)（2＝已開）")
+        add("通道狀態：control送 \(session?.outputStream?.streamStatus.rawValue ?? 99)、control收 \(session?.inputStream?.streamStatus.rawValue ?? 99)（2＝已開）")
         await sleep(0.5)
         return true
     }
