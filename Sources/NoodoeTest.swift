@@ -16,7 +16,7 @@ struct ContentView: View {
     @EnvironmentObject var m: Meter
     var body: some View {
         VStack(spacing: 10) {
-            Text("NoodoeTest 0.1").font(.headline)
+            Text("NoodoeTest 0.2").font(.headline)
             HStack {
                 Button("開始測試") { Task { await m.navTest() } }
                     .buttonStyle(.borderedProminent).disabled(m.busy)
@@ -51,9 +51,11 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
     @Published var log: [String] = []
     @Published var busy = false
 
-    private var session: EASession?
+    private var session: EASession?        // sunray.control（送指令）
+    private var dataSession: EASession?    // sunray.data（只聽，看回覆是否走這裡）
     private var outQ = Data()
-    private var inBuf = Data()
+    private var inBufs: [ObjectIdentifier: Data] = [:]
+    private var opened = Set<ObjectIdentifier>()
     private var waiters: [UInt8: (Int, (Data?) -> Void)] = [:]
     private var waiterSeq = 0
     private var statusTimer: Timer?
@@ -62,13 +64,27 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
     private let READ: UInt8 = 1, WRITE: UInt8 = 2, NOTIFY: UInt8 = 16
 
     func add(_ s: String) {
-        let f = DateFormatter(); f.dateFormat = "HH:mm:ss"
+        let f = DateFormatter(); f.dateFormat = "HH:mm:ss.SSS"
         let line = "\(f.string(from: Date())) \(s)"
         if Thread.isMainThread { log.append(line) } else { DispatchQueue.main.async { self.log.append(line) } }
     }
 
+    private func name(_ st: Stream) -> String {
+        let ctl = (st === session?.inputStream || st === session?.outputStream)
+        let inp = st is InputStream
+        return (ctl ? "control" : "data") + (inp ? "收" : "送")
+    }
+
+    private func attach(_ s: EASession) {
+        for st in [s.inputStream as Stream?, s.outputStream as Stream?] {
+            st?.delegate = self
+            st?.schedule(in: .main, forMode: .default)
+            st?.open()
+        }
+    }
+
     // MARK: 連線
-    func connect() -> Bool {
+    @MainActor func connect() async -> Bool {
         if session != nil { return true }
         let accs = EAAccessoryManager.shared().connectedAccessories
         add("已連接配件數：\(accs.count)")
@@ -84,23 +100,32 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
             return false
         }
         session = s
-        for st in [s.inputStream as Stream?, s.outputStream as Stream?] {
-            st?.delegate = self
-            st?.schedule(in: .main, forMode: .default)
-            st?.open()
-        }
+        attach(s)
         add("✅ EASession 開啟成功（sunray.control）")
+        if acc.protocolStrings.contains("sunray.data") {
+            if let d = EASession(accessory: acc, forProtocol: "sunray.data") {
+                dataSession = d; attach(d); add("✅ 也開啟 sunray.data（只聽）")
+            } else { add("⚠️ sunray.data 開不起來") }
+        }
+        // 等通道真的開好再送（最多 3 秒）
+        for _ in 0..<30 {
+            if let o = session?.outputStream, o.streamStatus == .open, o.hasSpaceAvailable { break }
+            await sleep(0.1)
+        }
+        add("通道狀態：control送 \(session?.outputStream?.streamStatus.rawValue ?? -1)、control收 \(session?.inputStream?.streamStatus.rawValue ?? -1)（2＝已開）")
+        await sleep(0.5)
         return true
     }
 
     private func close(_ why: String) {
         add("連線關閉：\(why)")
-        if let s = session {
+        for s in [session, dataSession].compactMap({ $0 }) {
             for st in [s.inputStream as Stream?, s.outputStream as Stream?] {
                 st?.close(); st?.remove(from: .main, forMode: .default)
             }
         }
-        session = nil
+        session = nil; dataSession = nil
+        inBufs.removeAll(); opened.removeAll(); outQ = Data()
         statusTimer?.invalidate(); statusTimer = nil
         for (_, w) in waiters { w.1(nil) }
         waiters.removeAll()
@@ -116,55 +141,63 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
 
     func send(_ cmd: UInt8, _ attr: UInt8, _ d: Data) {
         let f = frame(cmd, attr, d)
-        add("送 指令\(cmd) 屬性\(attr)：\(f.prefix(52).hex)")
+        add("排入 指令\(cmd) 屬性\(attr)：\(f.prefix(52).hex)")
         outQ.append(f)
         flush()
     }
 
     private func flush() {
-        guard let out = session?.outputStream else { return }
+        guard let out = session?.outputStream else { add("⚠️ 沒有輸出通道"); return }
+        if !outQ.isEmpty && !out.hasSpaceAvailable { add("（輸出通道暫時不可寫，狀態 \(out.streamStatus.rawValue)，等待中）") }
         while out.hasSpaceAvailable && !outQ.isEmpty {
             let n = outQ.withUnsafeBytes { p -> Int in
                 out.write(p.bindMemory(to: UInt8.self).baseAddress!, maxLength: outQ.count)
             }
+            add("→ 實際寫出 \(n)B")
             if n <= 0 { break }
             outQ = Data(outQ.dropFirst(n))
         }
     }
 
     func stream(_ s: Stream, handle e: Stream.Event) {
+        let id = ObjectIdentifier(s)
         switch e {
-        case .hasSpaceAvailable: flush()
+        case .openCompleted:
+            if !opened.contains(id) { opened.insert(id); add("[\(name(s))] 開啟完成") }
+        case .hasSpaceAvailable:
+            if s === session?.outputStream { flush() }
         case .hasBytesAvailable:
             guard let inp = s as? InputStream else { return }
             var buf = [UInt8](repeating: 0, count: 4096)
+            var got = Data()
             while inp.hasBytesAvailable {
                 let n = inp.read(&buf, maxLength: buf.count)
                 if n <= 0 { break }
-                inBuf.append(buf, count: n)
+                got.append(buf, count: n)
             }
-            parse()
-        case .errorOccurred: close("錯誤 \(s.streamError?.localizedDescription ?? "")")
-        case .endEncountered: close("對方結束")
-        default: break
+            add("[\(name(s))] ← 收到原始 \(got.count)B：\(got.prefix(48).hex)")
+            inBufs[id, default: Data()].append(got)
+            parse(id)
+        case .errorOccurred: close("[\(name(s))] 錯誤 \(s.streamError?.localizedDescription ?? "")")
+        case .endEncountered: close("[\(name(s))] 對方結束")
+        default: add("[\(name(s))] 事件 \(e.rawValue)")
         }
     }
 
-    private func parse() {
+    private func parse(_ id: ObjectIdentifier) {
         while true {
-            let b = [UInt8](inBuf)
+            let b = [UInt8](inBufs[id] ?? Data())
             guard let i = (0..<max(0, b.count - 1)).first(where: { b[$0] == 0xA5 && b[$0 + 1] == 0x5A }) else {
-                if b.count > 1 { inBuf = Data(b.suffix(1)) }
+                inBufs[id] = b.count > 1 ? Data(b.suffix(1)) : Data(b)
                 return
             }
-            if i > 0 { add("略過雜訊 \(i)B：\(Data(b[0..<min(i, 24)]).hex)") }
             let r = Array(b[i...])
-            if r.count < 10 { inBuf = Data(r); return }
+            if r.count < 10 { inBufs[id] = Data(r); return }
             let len = Int(UInt32(r[6]) | UInt32(r[7]) << 8 | UInt32(r[8]) << 16 | UInt32(r[9]) << 24)
-            if len > 20000 { inBuf = Data(r.dropFirst(2)); continue }
-            if r.count < 10 + len { inBuf = Data(r); return }
+            if len > 20000 { inBufs[id] = Data(r.dropFirst(2)); continue }
+            if r.count < 10 + len { inBufs[id] = Data(r); return }
             let payload = Data(r[10..<(10 + len)])
-            inBuf = Data(r.dropFirst(10 + len))
+            inBufs[id] = Data(r.dropFirst(10 + len))
             handle(r[2], r[3], payload)
         }
     }
@@ -208,7 +241,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
                      wd, 3, 3, 0xff, 0xff, 0])
     }
 
-    func handshake() async {
+    @MainActor func handshake() async {
         add("— 握手開始 —")
         _ = await request(5, READ, Data())                    // DEVICE_INFO
         _ = await request(2, WRITE, mobileStatus())           // MOBILE_STATUS（校時）
@@ -253,14 +286,14 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
 
     @MainActor func syncOnly() async {
         busy = true; defer { busy = false }
-        guard connect() else { return }
+        guard await connect() else { return }
         await handshake()
         add("✅ 已送校時，請看儀表時鐘是否和手機一致")
     }
 
     @MainActor func navTest() async {
         busy = true; defer { busy = false }
-        guard connect() else { return }
+        guard await connect() else { return }
         await handshake()
 
         var task = UInt16.random(in: 1...127)
