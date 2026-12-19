@@ -347,6 +347,13 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         guard await connect() else { return }
         await handshake()
 
+        // 官方：開始導航前才開 sunray.data（協定 1），緊接著送校時與開始協商
+        if dataSession == nil, let acc = EAAccessoryManager.shared().connectedAccessories.first(where: { $0.protocolStrings.contains("sunray.data") }) {
+            if let d = EASession(accessory: acc, forProtocol: "sunray.data") {
+                dataSession = d; attach(d); add("✅ 開啟 sunray.data（照官方，導航前才開）")
+            } else { add("⚠️ sunray.data 開不起來") }
+        }
+        send(2, WRITE, mobileStatus())
         var task = UInt16.random(in: 1...127)
         var ok = false
         for _ in 0..<3 {
