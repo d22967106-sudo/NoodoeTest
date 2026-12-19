@@ -16,11 +16,17 @@ struct ContentView: View {
     @EnvironmentObject var m: Meter
     var body: some View {
         VStack(spacing: 10) {
-            Text("NoodoeTest 0.2").font(.headline)
+            Text("NoodoeTest 0.3").font(.headline)
             HStack {
                 Button("開始測試") { Task { await m.navTest() } }
                     .buttonStyle(.borderedProminent).disabled(m.busy)
                 Button("只校時") { Task { await m.syncOnly() } }
+                    .buttonStyle(.bordered).disabled(m.busy)
+            }
+            HStack {
+                Button("重送握手") { Task { await m.resendHandshake() } }
+                    .buttonStyle(.bordered).disabled(m.busy)
+                Button("重新連線") { Task { await m.reconnect() } }
                     .buttonStyle(.bordered).disabled(m.busy)
                 Button("複製紀錄") { UIPasteboard.general.string = m.log.joined(separator: "\n") }
                     .buttonStyle(.bordered)
@@ -59,6 +65,20 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
     private var waiters: [UInt8: (Int, (Data?) -> Void)] = [:]
     private var waiterSeq = 0
     private var statusTimer: Timer?
+
+    override init() {
+        super.init()
+        EAAccessoryManager.shared().registerForLocalNotifications()
+        let nc = NotificationCenter.default
+        nc.addObserver(forName: .EAAccessoryDidConnect, object: nil, queue: .main) { [weak self] _ in
+            self?.add("🔌 配件連上（iOS 通知）")
+        }
+        nc.addObserver(forName: .EAAccessoryDidDisconnect, object: nil, queue: .main) { [weak self] _ in
+            self?.add("🔌 配件斷線（iOS 通知）")
+            if self?.session != nil { self?.close("配件斷線") }
+        }
+        add("App 啟動；鑰匙 ON 後請等約 1 分鐘再按按鈕")
+    }
 
     // 指令與屬性
     private let READ: UInt8 = 1, WRITE: UInt8 = 2, NOTIFY: UInt8 = 16
@@ -102,11 +122,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         session = s
         attach(s)
         add("✅ EASession 開啟成功（sunray.control）")
-        if acc.protocolStrings.contains("sunray.data") {
-            if let d = EASession(accessory: acc, forProtocol: "sunray.data") {
-                dataSession = d; attach(d); add("✅ 也開啟 sunray.data（只聽）")
-            } else { add("⚠️ sunray.data 開不起來") }
-        }
+        // 0.3：照官方，一開始只開 control，不開 sunray.data
         // 等通道真的開好再送（最多 3 秒）
         for _ in 0..<30 {
             if let o = session?.outputStream, o.streamStatus == .open, o.hasSpaceAvailable { break }
@@ -241,18 +257,27 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
                      wd, 3, 3, 0xff, 0xff, 0])
     }
 
+    /// 0.3：照官方側錄，5 個指令一次連發（一次寫出），不等回覆；之後等 3 秒收回覆
     @MainActor func handshake() async {
-        add("— 握手開始 —")
-        _ = await request(5, READ, Data())                    // DEVICE_INFO
-        _ = await request(2, WRITE, mobileStatus())           // MOBILE_STATUS（校時）
-        // PREFERENCE：先讀現值再原樣寫回，避免改到使用者設定；讀不到才用側錄範例
-        var pref = Data([0, 0, 0, 0, 0, 0, 0x32, 0, 2, 1, 0x0a]) + Data("My Scooter".utf8) + Data([0])
-        if let r = await request(4, READ, Data()), r.count > 2, status(r) == 0 {
-            pref = Data(r.dropFirst(2)); add("偏好設定讀取成功，原樣寫回")
-        } else { add("偏好設定讀取失敗，改用側錄範例") }
-        _ = await request(4, WRITE, pref)
-        _ = await request(14, WRITE, Data([0]))               // BREATHING_LIGHT
-        _ = await request(12, READ, Data())                   // RIDING_STATUS
+        add("— 握手開始（連發）—")
+        let pref = Data([0, 0, 0, 0, 0, 0, 0x32, 0, 2, 1, 0x0a]) + Data("My Scooter".utf8) + Data([0])
+        let cmds: [(UInt8, UInt8, Data)] = [
+            (5, READ, Data()),            // DEVICE_INFO
+            (2, WRITE, mobileStatus()),   // MOBILE_STATUS（校時）
+            (4, WRITE, pref),             // PREFERENCE（官方直接寫）
+            (14, WRITE, Data([0])),       // BREATHING_LIGHT
+            (12, READ, Data()),           // RIDING_STATUS
+        ]
+        for (c, a, d) in cmds {
+            let f = frame(c, a, d)
+            add("排入 指令\(c) 屬性\(a)：\(f.prefix(52).hex)")
+            outQ.append(f)
+        }
+        let before = log.count
+        flush()
+        await sleep(3)
+        let got = log[before...].contains { $0.contains("← 收到") }
+        add(got ? "✅ 儀表有回覆！" : "❌ 3 秒內沒收到任何回覆")
         add("— 握手結束 —")
         statusTimer?.invalidate()
         statusTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
@@ -282,6 +307,20 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         d.le(UInt16(0)); d.le(UInt16(0))              // 測速距離、角度
         d.append(0xff)                                // 轉彎後圖示
         return d   // 42B
+    }
+
+    @MainActor func resendHandshake() async {
+        busy = true; defer { busy = false }
+        guard await connect() else { return }
+        await handshake()
+    }
+
+    @MainActor func reconnect() async {
+        busy = true; defer { busy = false }
+        if session != nil { close("手動重新連線") }
+        await sleep(1)
+        guard await connect() else { return }
+        await handshake()
     }
 
     @MainActor func syncOnly() async {
