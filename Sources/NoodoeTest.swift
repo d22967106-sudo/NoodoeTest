@@ -16,7 +16,7 @@ struct ContentView: View {
     @EnvironmentObject var m: Meter
     var body: some View {
         VStack(spacing: 10) {
-            Text("NoodoeTest 0.3").font(.headline)
+            Text("NoodoeTest 0.4").font(.headline)
             HStack {
                 Button("開始測試") { Task { await m.navTest() } }
                     .buttonStyle(.borderedProminent).disabled(m.busy)
@@ -254,11 +254,23 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         let c = Calendar(identifier: .gregorian).dateComponents([.year, .month, .day, .hour, .minute, .second, .weekday], from: Date())
         let wd = UInt8((c.weekday! + 5) % 7 + 1)   // 1 週一 … 7 週日
         return Data([UInt8(c.year! - 2000), UInt8(c.month!), UInt8(c.day!), UInt8(c.hour!), UInt8(c.minute!), UInt8(c.second!),
-                     wd, 3, 3, 0xff, 0xff, 0])
+                     wd, 3, 3, 0xff, 0xff, 1])   // 最後一碼照官方填 1
     }
 
     /// 0.3：照官方側錄，5 個指令一次連發（一次寫出），不等回覆；之後等 3 秒收回覆
     @MainActor func handshake() async {
+        // 0.4：官方側錄發現，開通道後官方 App 先送 5 bytes「舊版探詢」05 00 00 00 00，
+        // 儀表回 85 開頭的資料後，才送 A5 5A 握手。
+        add("— 探詢（照官方）—")
+        let before0 = log.count
+        add("排入 探詢：05 00 00 00 00")
+        outQ.append(Data([0x05, 0, 0, 0, 0]))
+        flush()
+        for _ in 0..<20 {
+            if log[before0...].contains(where: { $0.contains("← 收到") }) { break }
+            await sleep(0.1)
+        }
+        add(log[before0...].contains(where: { $0.contains("← 收到") }) ? "✅ 探詢有回覆" : "❌ 探詢 2 秒內沒回覆（仍繼續握手）")
         add("— 握手開始（連發）—")
         let pref = Data([0, 0, 0, 0, 0, 0, 0x32, 0, 2, 1, 0x0a]) + Data("My Scooter".utf8) + Data([0])
         let cmds: [(UInt8, UInt8, Data)] = [
