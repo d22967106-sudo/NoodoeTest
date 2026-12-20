@@ -354,13 +354,14 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
             } else { add("⚠️ sunray.data 開不起來") }
         }
         send(2, WRITE, mobileStatus())
-        // 0.5：照官方 taskId 從 1 開始；儀表回覆較慢（官方約 2.7 秒、我們實測約 10 秒），等 15 秒；
+        // 0.5：照官方 taskId 從 1 開始；儀表回覆較慢（官方約 2.7 秒、我們實測約 10 秒），等 30 秒（儀表會問要不要導航，要按同意）；
         // 只有狀態 15 才換 taskId 重送，其他狀態直接停，避免連發把儀表弄亂
+        add("👉 請在儀表上按「同意」開始導航（最多等 30 秒）")
         var task: UInt16 = 1
         var ok = false
         for _ in 0..<3 {
-            guard let r = await request(10, WRITE, negotiate(task, 1), timeout: 15), r.count >= 2 else {
-                add("開始協商 15 秒沒回覆"); break
+            guard let r = await request(10, WRITE, negotiate(task, 1), timeout: 30), r.count >= 2 else {
+                add("開始協商 30 秒沒回覆（儀表上要按同意）"); break
             }
             if status(r) == 0 { ok = true; break }
             if status(r) == 15 { add("狀態 15，換 taskId 重送"); task = task % 127 + 1; continue }
