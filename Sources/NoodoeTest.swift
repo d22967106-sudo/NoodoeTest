@@ -16,10 +16,12 @@ struct ContentView: View {
     @EnvironmentObject var m: Meter
     var body: some View {
         VStack(spacing: 10) {
-            Text("NoodoeTest 0.5").font(.headline)
+            Text("NoodoeTest 0.6").font(.headline)
             HStack {
                 Button("開始測試") { Task { await m.navTest() } }
                     .buttonStyle(.borderedProminent).disabled(m.busy)
+                Button("免同意測試") { Task { await m.navTest(direct: true) } }
+                    .buttonStyle(.borderedProminent).tint(.orange).disabled(m.busy)
                 Button("只校時") { Task { await m.syncOnly() } }
                     .buttonStyle(.bordered).disabled(m.busy)
             }
@@ -65,6 +67,8 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
     private var waiters: [UInt8: (Int, (Data?) -> Void)] = [:]
     private var waiterSeq = 0
     private var statusTimer: Timer?
+    private var taskCounter: UInt16 = 0      // 0.6：taskId 每次嘗試遞增、不重複
+    private var lastForeground: UInt32 = 0   // 0.6：儀表通知 193 的畫面值
 
     override init() {
         super.init()
@@ -77,7 +81,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
             self?.add("🔌 配件斷線（iOS 通知）")
             if self?.session != nil { self?.close("配件斷線") }
         }
-        add("App 啟動；鑰匙 ON 後請等約 1 分鐘再按按鈕")
+        add("App 啟動（0.6）；鑰匙 ON 後等「🔌 配件連上」再按按鈕")
     }
 
     // 指令與屬性
@@ -140,7 +144,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
                 st?.close(); st?.remove(from: .main, forMode: .default)
             }
         }
-        session = nil; dataSession = nil
+        session = nil; dataSession = nil; lastForeground = 0
         inBufs.removeAll(); opened.removeAll(); outQ = Data()
         statusTimer?.invalidate(); statusTimer = nil
         for (_, w) in waiters { w.1(nil) }
@@ -220,9 +224,48 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
 
     private func handle(_ cmd: UInt8, _ attr: UInt8, _ p: Data) {
         var msg = "收 指令\(cmd) 屬性\(attr) 長\(p.count)：\(p.prefix(40).hex)"
-        if attr & 8 != 0, p.count >= 2 { msg += "（狀態 \(status(p))）" }
+        if attr & 8 != 0, p.count >= 2 { msg += "（狀態 \(status(p)) \(statusName(status(p)))）" }
         add(msg)
+        // 0.6：儀表通知 193（c1）開頭 4 bytes＝目前畫面（NewDoe 文件：4＝導航畫面）
+        if cmd == 0xC1, p.count >= 4 {
+            let b = [UInt8](p.prefix(4))
+            let fg = UInt32(b[0]) | UInt32(b[1]) << 8 | UInt32(b[2]) << 16 | UInt32(b[3]) << 24
+            if fg != lastForeground {
+                if fg == 4 { add("📺 儀表已進入導航畫面（193 畫面值 4）") }
+                else if lastForeground == 4 { add("📺 儀表離開導航畫面（193 畫面值 \(fg)）") }
+                else { add("📺 儀表畫面值 \(fg)（193）") }
+                lastForeground = fg
+            }
+        }
         if attr & 8 != 0, let w = waiters.removeValue(forKey: cmd) { w.1(p) }
+    }
+
+    /// 0.6：狀態碼中文名稱（APK Sunray_1_5_Commands.REPLY_STATUS／SunrayCMUConstants）
+    private func statusName(_ s: Int) -> String {
+        switch s {
+        case 0: return "成功"
+        case 1: return "記憶體不足"
+        case 2: return "找不到"
+        case 3: return "不支援"
+        case 4: return "參數錯誤"
+        case 5: return "狀態不對"
+        case 6: return "長度錯誤"
+        case 7: return "旗標錯誤"
+        case 8: return "資料錯誤"
+        case 9: return "資料大小錯誤"
+        case 10: return "逾時 TIMEOUT"
+        case 11: return "空值"
+        case 12: return "位址錯誤"
+        case 13: return "忙碌"
+        case 14: return "裝置錯誤"
+        case 15: return "被拒絕 ERROR_DELETE"
+        case 16: return "已取消"
+        case 21: return "已存在"
+        case 23: return "編號錯誤"
+        case 24: return "資料損毀"
+        case 25: return "車在移動"
+        default: return "未知"
+        }
     }
 
     private func status(_ p: Data) -> Int { Int(p[p.startIndex]) | Int(p[p.startIndex + 1]) << 8 }
@@ -299,10 +342,15 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
     }
 
     // MARK: 導航
-    private func negotiate(_ task: UInt16, _ att: UInt8) -> Data {
+    /// 0.6 修正：APK 欄位順序＝taskId(2)｜傳輸類型(2)=DATA 1｜位置(2)=NAVIGATION 0x0100｜總大小(4)=-1｜屬性(1)｜尾段(16)
+    /// 0.5 把屬性放在第 3 byte（傳輸類型的位置）：開始剛好對（都是 1），結束（3）會送錯
+    /// direct：尾段＝區域 0｜顯示網路 0｜NavStartUIType 1（START_DIRECTLY_FROM_WARRANTY，試看能否免同意）
+    private func negotiate(_ task: UInt16, _ att: UInt8, direct: Bool = false) -> Data {
         var d = Data(); d.le(task)
-        d.append(contentsOf: [att, 0x00, 0x00, 0x01, 0xff, 0xff, 0xff, 0xff, 0x01])
-        d.append(Data(count: 16))
+        d.append(contentsOf: [0x01, 0x00, 0x00, 0x01, 0xff, 0xff, 0xff, 0xff, att])
+        var tail = Data(count: 16)
+        if direct { tail[2] = 1 }
+        d.append(tail)
         return d   // 27B
     }
 
@@ -342,7 +390,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         add("✅ 已送校時，請看儀表時鐘是否和手機一致")
     }
 
-    @MainActor func navTest() async {
+    @MainActor func navTest(direct: Bool = false) async {
         busy = true; defer { busy = false }
         guard await connect() else { return }
         await handshake()
@@ -354,21 +402,26 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
             } else { add("⚠️ sunray.data 開不起來") }
         }
         send(2, WRITE, mobileStatus())
-        // 0.5：照官方 taskId 從 1 開始；儀表回覆較慢（官方約 2.7 秒、我們實測約 10 秒），等 30 秒（儀表會問要不要導航，要按同意）；
-        // 只有狀態 15 才換 taskId 重送，其他狀態直接停，避免連發把儀表弄亂
-        add("👉 請在儀表上按「同意」開始導航（最多等 30 秒）")
-        var task: UInt16 = 1
+        if direct {
+            add("🧪 免同意測試：協商尾段 NavStartUIType＝1，看儀表會不會不問就直接開始（若還是跳出詢問，照樣馬上按同意）")
+        } else {
+            add("👉 儀表跳出詢問時請馬上按「同意」（儀表可能只等約 10 秒；App 最多等 30 秒）")
+        }
+        // 0.6：taskId 每次嘗試都遞增、不重複（官方同一段連線也是遞增）
+        var task = nextTask()
         var ok = false
         for _ in 0..<3 {
-            guard let r = await request(10, WRITE, negotiate(task, 1), timeout: 30), r.count >= 2 else {
-                add("開始協商 30 秒沒回覆（儀表上要按同意）"); break
+            add("開始協商 taskId \(task)" + (direct ? "（免同意）" : ""))
+            guard let r = await request(10, WRITE, negotiate(task, 1, direct: direct), timeout: 30), r.count >= 2 else {
+                add("開始協商 30 秒沒回覆"); break
             }
-            if status(r) == 0 { ok = true; break }
-            if status(r) == 15 { add("狀態 15，換 taskId 重送"); task = task % 127 + 1; continue }
-            add("開始協商回狀態 \(status(r))，停止"); break
+            let st = status(r)
+            if st == 0 { ok = true; break }
+            if st == 15 { add("狀態 15（被拒絕，可能按到拒絕）→ 換編號再問一次，請按「同意」"); task = nextTask(); continue }
+            add("開始協商回狀態 \(st)（\(statusName(st))），停止；要重試請先鑰匙 OFF→ON"); break
         }
         guard ok else { add("❌ 開始導航協商失敗，測試中止"); return }
-        add("✅ 開始導航協商成功（taskId \(task)）")
+        add("✅ 開始導航協商成功（taskId \(task)）" + (direct ? "：免同意模式" : ""))
 
         send(8, NOTIFY, nav(-1, -1, 105)); await sleep(1)           // 載入中
         for d in stride(from: 300, through: 0, by: -10) {
@@ -376,9 +429,16 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         }
         send(8, NOTIFY, nav(0, 0, 106)); await sleep(2)             // 到達
         send(8, NOTIFY, nav(0, 0, 104)); await sleep(1)             // 導航結束
-        if let r = await request(10, WRITE, negotiate(task, 3)), r.count >= 2, status(r) == 0 {
-            add("✅ 結束協商成功")
-        } else { add("⚠️ 結束協商沒有成功回覆") }
+        // 0.6：結束協商的屬性 3 放在第 11 byte（照官方側錄 … ff ff ff ff 03 …）
+        if let r = await request(10, WRITE, negotiate(task, 3)), r.count >= 2 {
+            let st = status(r)
+            add(st == 0 ? "✅ 結束協商成功" : "⚠️ 結束協商回狀態 \(st)（\(statusName(st))）")
+        } else { add("⚠️ 結束協商沒有回覆") }
         add("— 測試流程完成，請按「複製紀錄」—")
+    }
+
+    private func nextTask() -> UInt16 {
+        taskCounter = taskCounter >= 30000 ? 1 : taskCounter + 1
+        return taskCounter
     }
 }
