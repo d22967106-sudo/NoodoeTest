@@ -16,7 +16,7 @@ struct ContentView: View {
     @EnvironmentObject var m: Meter
     var body: some View {
         VStack(spacing: 10) {
-            Text("NoodoeTest 0.4").font(.headline)
+            Text("NoodoeTest 0.5").font(.headline)
             HStack {
                 Button("開始測試") { Task { await m.navTest() } }
                     .buttonStyle(.borderedProminent).disabled(m.busy)
@@ -272,7 +272,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         }
         add(log[before0...].contains(where: { $0.contains("← 收到") }) ? "✅ 探詢有回覆" : "❌ 探詢 2 秒內沒回覆（仍繼續握手）")
         add("— 握手開始（連發）—")
-        let pref = Data([0, 0, 0, 0, 0, 0, 0x32, 0, 2, 1, 0x0a]) + Data("My Scooter".utf8) + Data([0])
+        let pref = Data([0, 0, 0, 0, 0x32, 0, 2, 1, 0x0a])   // 0.5：照官方 20B（0.4 多了 2 個 0 → 狀態 8） + Data("My Scooter".utf8) + Data([0])
         let cmds: [(UInt8, UInt8, Data)] = [
             (5, READ, Data()),            // DEVICE_INFO
             (2, WRITE, mobileStatus()),   // MOBILE_STATUS（校時）
@@ -354,11 +354,17 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
             } else { add("⚠️ sunray.data 開不起來") }
         }
         send(2, WRITE, mobileStatus())
-        var task = UInt16.random(in: 1...127)
+        // 0.5：照官方 taskId 從 1 開始；儀表回覆較慢（官方約 2.7 秒、我們實測約 10 秒），等 15 秒；
+        // 只有狀態 15 才換 taskId 重送，其他狀態直接停，避免連發把儀表弄亂
+        var task: UInt16 = 1
         var ok = false
         for _ in 0..<3 {
-            if let r = await request(10, WRITE, negotiate(task, 1)), r.count >= 2, status(r) == 0 { ok = true; break }
-            add("開始協商失敗，換 taskId 重試"); task = task % 127 + 1
+            guard let r = await request(10, WRITE, negotiate(task, 1), timeout: 15), r.count >= 2 else {
+                add("開始協商 15 秒沒回覆"); break
+            }
+            if status(r) == 0 { ok = true; break }
+            if status(r) == 15 { add("狀態 15，換 taskId 重送"); task = task % 127 + 1; continue }
+            add("開始協商回狀態 \(status(r))，停止"); break
         }
         guard ok else { add("❌ 開始導航協商失敗，測試中止"); return }
         add("✅ 開始導航協商成功（taskId \(task)）")
