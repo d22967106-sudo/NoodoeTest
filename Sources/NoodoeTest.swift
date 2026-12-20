@@ -16,7 +16,7 @@ struct ContentView: View {
     @EnvironmentObject var m: Meter
     var body: some View {
         VStack(spacing: 10) {
-            Text("NoodoeTest 0.6").font(.headline)
+            Text("NoodoeTest 0.7").font(.headline)
             HStack {
                 Button("開始測試") { Task { await m.navTest() } }
                     .buttonStyle(.borderedProminent).disabled(m.busy)
@@ -69,6 +69,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
     private var statusTimer: Timer?
     private var taskCounter: UInt16 = 0      // 0.6：taskId 每次嘗試遞增、不重複
     private var lastForeground: UInt32 = 0   // 0.6：儀表通知 193 的畫面值
+    private var handshakeDone = false        // 0.7：這次連線是否已握手（照官方只做一次）
 
     override init() {
         super.init()
@@ -81,7 +82,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
             self?.add("🔌 配件斷線（iOS 通知）")
             if self?.session != nil { self?.close("配件斷線") }
         }
-        add("App 啟動（0.6）；鑰匙 ON 後等「🔌 配件連上」再按按鈕")
+        add("App 啟動（0.7）；鑰匙 ON 後等「🔌 配件連上」再按按鈕")
     }
 
     // 指令與屬性
@@ -144,7 +145,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
                 st?.close(); st?.remove(from: .main, forMode: .default)
             }
         }
-        session = nil; dataSession = nil; lastForeground = 0
+        session = nil; dataSession = nil; lastForeground = 0; handshakeDone = false
         inBufs.removeAll(); opened.removeAll(); outQ = Data()
         statusTimer?.invalidate(); statusTimer = nil
         for (_, w) in waiters { w.1(nil) }
@@ -198,8 +199,11 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
             add("[\(name(s))] ← 收到原始 \(got.count)B：\(got.prefix(48).hex)")
             inBufs[id, default: Data()].append(got)
             parse(id)
-        case .errorOccurred: close("[\(name(s))] 錯誤 \(s.streamError?.localizedDescription ?? "")")
-        case .endEncountered: close("[\(name(s))] 對方結束")
+        case .errorOccurred, .endEncountered:
+            let why = e == .errorOccurred ? "錯誤 \(s.streamError?.localizedDescription ?? "")" : "對方結束"
+            if let d = dataSession, s === d.inputStream || s === d.outputStream {
+                add("[data] \(why)：只關 data 通道"); closeData()
+            } else { close("[\(name(s))] \(why)") }
         default: add("[\(name(s))] 事件 \(e.rawValue)")
         }
     }
@@ -293,11 +297,11 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
     private func sleep(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1_000_000_000)) }
 
     // MARK: 握手（照 iOS 側錄順序；不送 IS_VERSION_MATCHED）
-    private func mobileStatus() -> Data {
+    private func mobileStatus(gpsAccuracy: UInt8 = 0xff) -> Data {
         let c = Calendar(identifier: .gregorian).dateComponents([.year, .month, .day, .hour, .minute, .second, .weekday], from: Date())
         let wd = UInt8((c.weekday! + 5) % 7 + 1)   // 1 週一 … 7 週日
         return Data([UInt8(c.year! - 2000), UInt8(c.month!), UInt8(c.day!), UInt8(c.hour!), UInt8(c.minute!), UInt8(c.second!),
-                     wd, 3, 3, 0xff, 0xff, 1])   // 最後一碼照官方填 1
+                     wd, 3, 3, gpsAccuracy, 0xff, 1])   // GPS 精度（官方導航前填 0x19）、電量、地圖可用（官方填 1）
     }
 
     /// 0.3：照官方側錄，5 個指令一次連發（一次寫出），不等回覆；之後等 3 秒收回覆
@@ -334,6 +338,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         let got = log[before...].contains { $0.contains("← 收到") }
         add(got ? "✅ 儀表有回覆！" : "❌ 3 秒內沒收到任何回覆")
         add("— 握手結束 —")
+        handshakeDone = got
         statusTimer?.invalidate()
         statusTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             guard let self = self, self.session != nil else { return }
@@ -361,7 +366,9 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         d.le(UInt16(0xffff)); d.le(UInt16(0xffff))    // BestFit X/Y
         d.le(UInt16(0))                               // 2DView ID
         for _ in 0..<4 { d.le(UInt16(0xffff)) }       // 2D X/Y、NextTurn X/Y
-        d.append(contentsOf: [1, 0])                  // 靠左 1、夜間 0
+        let h = Calendar.current.component(.hour, from: Date())
+        let night: UInt8 = (h >= 18 || h < 6) ? 1 : 0
+        d.append(contentsOf: [1, night])              // 靠左 1、夜間（0.7 照官方：晚上填 1）
         d.le(UInt16(0))                               // 速限
         d.append(contentsOf: [0, 0])                  // 單位、測速
         d.le(UInt16(0)); d.le(UInt16(0))              // 測速距離、角度
@@ -393,48 +400,77 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
     @MainActor func navTest(direct: Bool = false) async {
         busy = true; defer { busy = false }
         guard await connect() else { return }
-        await handshake()
+        // 0.7：照官方，握手只在連線時做一次；已握手過就不再重送（避免開始導航前又寫入偏好設定）
+        if handshakeDone { add("（這次連線已握手過，照官方不再重送）") } else { await handshake(); await sleep(2) }
 
-        // 官方：開始導航前才開 sunray.data（協定 1），緊接著送校時與開始協商
-        if dataSession == nil, let acc = EAAccessoryManager.shared().connectedAccessories.first(where: { $0.protocolStrings.contains("sunray.data") }) {
-            if let d = EASession(accessory: acc, forProtocol: "sunray.data") {
-                dataSession = d; attach(d); add("✅ 開啟 sunray.data（照官方，導航前才開）")
-            } else { add("⚠️ sunray.data 開不起來") }
-        }
-        send(2, WRITE, mobileStatus())
+        // 0.7：照官方，導航前讀騎乘狀態（順便確認鑰匙 ON）＋校時（GPS 精度照官方填 0x19）
+        if let r = await request(12, READ, Data()), r.count >= 3 {
+            if r[r.startIndex + 2] == 0 { add("❌ 儀表回報鑰匙 OFF：請把鑰匙轉 ON 再按"); return }
+            add("✅ 儀表回報鑰匙 ON")
+        } else { add("⚠️ 騎乘狀態沒有回覆（仍繼續）") }
+        send(2, WRITE, mobileStatus(gpsAccuracy: 0x19))
+
         if direct {
             add("🧪 免同意測試：協商尾段 NavStartUIType＝1，看儀表會不會不問就直接開始（若還是跳出詢問，照樣馬上按同意）")
         } else {
-            add("👉 儀表跳出詢問時請馬上按「同意」（儀表可能只等約 10 秒；App 最多等 30 秒）")
+            add("👉 現在請盯著儀表，詢問一跳出就馬上按「同意」")
         }
-        // 0.6：taskId 每次嘗試都遞增、不重複（官方同一段連線也是遞增）
         var task = nextTask()
         var ok = false
-        for _ in 0..<3 {
-            add("開始協商 taskId \(task)" + (direct ? "（免同意）" : ""))
+        for attempt in 1...3 {
+            openData()   // 0.7：照官方，每個導航任務協商前才開 data 通道
+            add("開始協商 taskId \(task)（第 \(attempt) 次）" + (direct ? "（免同意）" : ""))
             guard let r = await request(10, WRITE, negotiate(task, 1, direct: direct), timeout: 30), r.count >= 2 else {
-                add("開始協商 30 秒沒回覆"); break
+                add("開始協商 30 秒沒回覆"); closeData(); break
             }
             let st = status(r)
             if st == 0 { ok = true; break }
-            if st == 15 { add("狀態 15（被拒絕，可能按到拒絕）→ 換編號再問一次，請按「同意」"); task = nextTask(); continue }
-            add("開始協商回狀態 \(st)（\(statusName(st))），停止；要重試請先鑰匙 OFF→ON"); break
+            closeData()   // 0.7：照官方，任務失敗就關 data 通道
+            if (st == 10 || st == 15) && attempt < 3 {
+                add("狀態 \(st)（\(statusName(st))）→ 3 秒後換編號再問一次：請盯著儀表，跳出詢問馬上按「同意」")
+                await sleep(3); task = nextTask(); continue
+            }
+            add("開始協商回狀態 \(st)（\(statusName(st))），停止"); break
         }
         guard ok else { add("❌ 開始導航協商失敗，測試中止"); return }
         add("✅ 開始導航協商成功（taskId \(task)）" + (direct ? "：免同意模式" : ""))
 
         send(8, NOTIFY, nav(-1, -1, 105)); await sleep(1)           // 載入中
+        var n = 0
         for d in stride(from: 300, through: 0, by: -10) {
             send(8, NOTIFY, nav(Int32(d), 0, 24)); await sleep(1)   // 右轉（近）
+            n += 1
+            if n % 10 == 0 { send(12, READ, Data()) }              // 0.7：照官方，導航中每 10 秒讀騎乘狀態
         }
         send(8, NOTIFY, nav(0, 0, 106)); await sleep(2)             // 到達
         send(8, NOTIFY, nav(0, 0, 104)); await sleep(1)             // 導航結束
-        // 0.6：結束協商的屬性 3 放在第 11 byte（照官方側錄 … ff ff ff ff 03 …）
+        // 結束協商的屬性 3 放在第 11 byte（照官方側錄 … ff ff ff ff 03 …）
         if let r = await request(10, WRITE, negotiate(task, 3)), r.count >= 2 {
             let st = status(r)
             add(st == 0 ? "✅ 結束協商成功" : "⚠️ 結束協商回狀態 \(st)（\(statusName(st))）")
         } else { add("⚠️ 結束協商沒有回覆") }
+        closeData()   // 0.7：照官方，導航結束就關 data 通道
         add("— 測試流程完成，請按「複製紀錄」—")
+    }
+
+    // 0.7：照官方，data 通道只在導航任務期間開著
+    private func openData() {
+        guard dataSession == nil else { return }
+        guard let acc = EAAccessoryManager.shared().connectedAccessories.first(where: { $0.protocolStrings.contains("sunray.data") }) else {
+            add("⚠️ 找不到 sunray.data"); return
+        }
+        if let d = EASession(accessory: acc, forProtocol: "sunray.data") {
+            dataSession = d; attach(d); add("✅ 開啟 sunray.data（照官方：導航任務開始前才開）")
+        } else { add("⚠️ sunray.data 開不起來") }
+    }
+
+    private func closeData() {
+        guard let d = dataSession else { return }
+        for st in [d.inputStream as Stream?, d.outputStream as Stream?] {
+            st?.delegate = nil; st?.close(); st?.remove(from: .main, forMode: .default)
+        }
+        dataSession = nil
+        add("關閉 sunray.data（照官方：導航任務結束或失敗就關）")
     }
 
     private func nextTask() -> UInt16 {
