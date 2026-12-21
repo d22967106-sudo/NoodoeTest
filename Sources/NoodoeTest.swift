@@ -17,7 +17,7 @@ struct ContentView: View {
     @EnvironmentObject var m: Meter
     var body: some View {
         VStack(spacing: 10) {
-            Text("NoodoeTest 0.8").font(.headline)
+            Text("NoodoeTest 0.8.1").font(.headline)
             if !m.stage.isEmpty { Text(m.stage).font(.title3).bold().multilineTextAlignment(.center) }
             HStack {
                 Button("開始測試") { Task { await m.navTest() } }
@@ -76,7 +76,10 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
     private var fileFt: [UInt16: UInt16] = [:]   // 0.8：fileId → 傳送時的 ftid（刪除時要用同一個）
     private var navActive = false, navPaused = false, resuming = false   // 0.8：熄火重接
     private var curTask: UInt16 = 0
-    private var testImages: [(UInt16, Data, String)] = []
+    private var testImages: [(Data, String)] = []   // 0.8.1：圖片本身；fileId 每次導航任務重新分配
+    private var curIds: [UInt16] = []                 // 0.8.1：目前這次任務各張圖的 fileId
+    private var fileIdCounter: UInt16 = 0             // 0.8.1：照官方 fileId 一直遞增
+    private var ending = false                        // 0.8.1：鑰匙 OFF 收尾中（鑰匙 ON 要等它做完）
     private let loc = CLLocationManager()    // 0.8：照官方，導航時背景定位，讓 App 鎖螢幕也繼續跑
     private var locCount = 0
 
@@ -101,7 +104,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         }
         loc.delegate = self
         loc.requestWhenInUseAuthorization()
-        add("App 啟動（0.8）；鑰匙 ON 後等「🔌 配件連上」再按按鈕")
+        add("App 啟動（0.8.1）；鑰匙 ON 後等「🔌 配件連上」再按按鈕")
     }
 
     // 指令與屬性
@@ -455,12 +458,12 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         if handshakeDone { add("（這次連線已握手過，照官方不再重送）") } else { await handshake(); await sleep(2) }
         if testImages.isEmpty {
             testImages = [
-                (1, TestImages.officialJunction, "官方路線圖"),
-                (2, roadNameImage("測試路一段", w: 251, h: 77, color: UIColor(red: 170/255, green: 170/255, blue: 170/255, alpha: 1)), "假目前路名"),
-                (3, roadNameImage("示範街二巷", w: 265, h: 92, color: UIColor(red: 0, green: 145/255, blue: 1, alpha: 1)), "假下一路名"),
-                (4, junctionImage(), "我們畫的連續彎路線圖"),
+                (TestImages.officialJunction, "官方路線圖"),
+                (roadNameImage("測試路一段", w: 251, h: 77, color: UIColor(red: 170/255, green: 170/255, blue: 170/255, alpha: 1)), "假目前路名"),
+                (roadNameImage("示範街二巷", w: 265, h: 92, color: UIColor(red: 0, green: 145/255, blue: 1, alpha: 1)), "假下一路名"),
+                (junctionImage(), "我們畫的連續彎路線圖"),
             ]
-            for (id, d, l) in testImages { add("圖片 \(id) \(l)：\(d.count)B") }
+            for (d, l) in testImages { add("圖片 \(l)：\(d.count)B" + pngInfo(d)) }
         }
         startLocation()
         navActive = true; navPaused = false
@@ -472,7 +475,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
             while navPaused && navActive { await sleep(0.2) }
             guard navActive else { break }
             if stage != st.stage { stage = st.stage; add("—— \(st.stage) ——") }
-            send(8, NOTIFY, nav(st.dist, 0, st.icon, nextTurn: st.next, curRoad: st.cur, nextRoad: st.nxtRoad, after: st.after))
+            send(8, NOTIFY, nav(st.dist, 0, st.icon, nextTurn: fid(st.next), curRoad: fid(st.cur), nextRoad: fid(st.nxtRoad), after: st.after))
             await sleep(1)
             n += 1
             if n % 10 == 0 { send(12, READ, Data()); add("📍 定位更新累計 \(locCount) 次") }   // 照官方，導航中每 10 秒讀騎乘狀態
@@ -506,7 +509,8 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
                 add("✅ 開始導航協商成功（taskId \(task)）")
                 send(8, NOTIFY, nav(-1, -1, 105))           // 載入中（照官方：成功後馬上送）
                 await sleep(0.5)
-                for (id, d, l) in testImages { _ = await sendImage(task, fileId: id, d, label: l) }
+                curIds = testImages.map { _ in nextFileId() }   // 0.8.1：照官方每次用新的 fileId
+                for (i, (d, l)) in testImages.enumerated() { _ = await sendImage(task, fileId: curIds[i], d, label: l) }
                 return true
             }
             closeData()   // 照官方，任務失敗就關 data 通道
@@ -555,7 +559,8 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
 
     /// 0.8：照官方，結束時先刪圖（op3，用原本的 ftid），再送結束協商，最後關 data 通道
     @MainActor private func endNav() async {
-        for (id, _, l) in testImages {
+        for (i, (_, l)) in testImages.enumerated() where i < curIds.count {
+            let id = curIds[i]
             guard let ft = fileFt[id] else { continue }
             var d = Data(); d.le(curTask); d.le(UInt16(3)); d.le(ft); d.le(id); d.append(Data(count: 14))
             d.le(UInt32(0)); d.le(Int32(0)); d.le(UInt16(0))
@@ -573,6 +578,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
 
     /// 0.8：鑰匙 OFF（照官方）：讀騎乘狀態＋校時 → 刪圖 → 結束協商 → 關 data 通道；之後等鑰匙 ON
     @MainActor private func onKeyOff() async {
+        ending = true; defer { ending = false }
         add("⏸ 鑰匙 OFF：照官方結束這次導航，等鑰匙 ON 後自動重新開始")
         stage = "⏸ 鑰匙 OFF：等你轉回 ON"
         send(12, READ, Data()); send(2, WRITE, mobileStatus())
@@ -583,6 +589,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
     @MainActor private func onKeyOn() async {
         guard navActive, navPaused, !resuming else { return }
         resuming = true; defer { resuming = false }
+        while ending { await sleep(0.2) }   // 0.8.1：等鑰匙 OFF 的刪圖、結束協商做完
         add("▶️ 鑰匙 ON：1 秒後重新開始導航（照官方，要再按一次同意）")
         stage = "▶️ 重新開始導航：請按同意"
         await sleep(1)
@@ -602,7 +609,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
 
     // MARK: 0.8 圖片（用 iPhone 內建繪圖產生 PNG，格式和官方一樣：RGBA、圓形外透明）
     private func roadNameImage(_ text: String, w: CGFloat, h: CGFloat, color: UIColor) -> Data {
-        let fmt = UIGraphicsImageRendererFormat(); fmt.scale = 1; fmt.opaque = false
+        let fmt = UIGraphicsImageRendererFormat(); fmt.scale = 1; fmt.opaque = false; fmt.preferredRange = .standard   // 0.8.1：固定 8 位元 sRGB，和官方一樣
         let img = UIGraphicsImageRenderer(size: CGSize(width: w, height: h), format: fmt).image { _ in
             let attrs: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: h * 0.45, weight: .medium), .foregroundColor: color]
             let str = NSAttributedString(string: text, attributes: attrs)
@@ -615,7 +622,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
     /// 連續彎路線圖：從下方往上 → 右轉 → 馬上左轉往上（配色取自官方圖）
     private func junctionImage() -> Data {
         let S: CGFloat = 265
-        let fmt = UIGraphicsImageRendererFormat(); fmt.scale = 1; fmt.opaque = false
+        let fmt = UIGraphicsImageRendererFormat(); fmt.scale = 1; fmt.opaque = false; fmt.preferredRange = .standard   // 0.8.1：固定 8 位元 sRGB，和官方一樣
         let bg = UIColor(red: 50/255, green: 50/255, blue: 50/255, alpha: 1)
         let road = UIColor(red: 84/255, green: 84/255, blue: 84/255, alpha: 1)
         let routeC = UIColor(red: 39/255, green: 89/255, blue: 132/255, alpha: 1)
@@ -699,6 +706,22 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         }
         dataSession = nil; outQData = Data()
         add("關閉 sunray.data（照官方：導航任務結束或失敗就關）")
+    }
+
+    /// 0.8.1：第幾張圖（1 起算）→ 目前的 fileId；0＝不用
+    private func fid(_ slot: UInt16) -> UInt16 {
+        slot == 0 || Int(slot) > curIds.count ? 0 : curIds[Int(slot) - 1]
+    }
+
+    private func nextFileId() -> UInt16 {
+        fileIdCounter = fileIdCounter >= 60000 ? 1 : fileIdCounter + 1
+        return fileIdCounter
+    }
+
+    /// 0.8.1：紀錄 PNG 的位元深度與色彩類型（官方＝8 位元、類型 6 RGBA）
+    private func pngInfo(_ d: Data) -> String {
+        guard d.count > 26, d.prefix(4) == Data([0x89, 0x50, 0x4E, 0x47]) else { return "" }
+        return "（PNG \(d[d.startIndex + 24]) 位元、色彩類型 \(d[d.startIndex + 25])；官方＝8 位元、類型 6）"
     }
 
     private func nextTask() -> UInt16 {
