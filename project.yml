@@ -14,7 +14,8 @@ targets:
         CFBundleDisplayName: NoodoeTest
         UILaunchScreen: {}
         UISupportedExternalAccessoryProtocols: [sunray.control, sunray.data]
-        UIBackgroundModes: [external-accessory]
+        UIBackgroundModes: [external-accessory, location]
+        NSLocationWhenInUseUsageDescription: 測試導航時使用位置，讓鎖螢幕後也能繼續送資料給儀表（照官方 App 的做法）
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
     settings:
       base:

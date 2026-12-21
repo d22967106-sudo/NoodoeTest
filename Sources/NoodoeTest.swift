@@ -3,6 +3,7 @@
 import SwiftUI
 import UIKit
 import ExternalAccessory
+import CoreLocation
 
 @main
 struct NoodoeTestApp: App {
@@ -16,12 +17,11 @@ struct ContentView: View {
     @EnvironmentObject var m: Meter
     var body: some View {
         VStack(spacing: 10) {
-            Text("NoodoeTest 0.7").font(.headline)
+            Text("NoodoeTest 0.8").font(.headline)
+            if !m.stage.isEmpty { Text(m.stage).font(.title3).bold().multilineTextAlignment(.center) }
             HStack {
                 Button("開始測試") { Task { await m.navTest() } }
                     .buttonStyle(.borderedProminent).disabled(m.busy)
-                Button("免同意測試") { Task { await m.navTest(direct: true) } }
-                    .buttonStyle(.borderedProminent).tint(.orange).disabled(m.busy)
                 Button("只校時") { Task { await m.syncOnly() } }
                     .buttonStyle(.bordered).disabled(m.busy)
             }
@@ -58,6 +58,7 @@ extension Data {
 final class Meter: NSObject, ObservableObject, StreamDelegate {
     @Published var log: [String] = []
     @Published var busy = false
+    @Published var stage = ""                // 0.8：目前測試階段（大字顯示）
 
     private var session: EASession?        // sunray.control（送指令）
     private var dataSession: EASession?    // sunray.data（只聽，看回覆是否走這裡）
@@ -70,6 +71,14 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
     private var taskCounter: UInt16 = 0      // 0.6：taskId 每次嘗試遞增、不重複
     private var lastForeground: UInt32 = 0   // 0.6：儀表通知 193 的畫面值
     private var handshakeDone = false        // 0.7：這次連線是否已握手（照官方只做一次）
+    private var outQData = Data()            // 0.8：data 通道輸出佇列（傳圖）
+    private var ftCounter: UInt16 = 13       // 0.8：fileTransferId 累加（官方晚上從 14 起）
+    private var fileFt: [UInt16: UInt16] = [:]   // 0.8：fileId → 傳送時的 ftid（刪除時要用同一個）
+    private var navActive = false, navPaused = false, resuming = false   // 0.8：熄火重接
+    private var curTask: UInt16 = 0
+    private var testImages: [(UInt16, Data, String)] = []
+    private let loc = CLLocationManager()    // 0.8：照官方，導航時背景定位，讓 App 鎖螢幕也繼續跑
+    private var locCount = 0
 
     override init() {
         super.init()
@@ -77,12 +86,22 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         let nc = NotificationCenter.default
         nc.addObserver(forName: .EAAccessoryDidConnect, object: nil, queue: .main) { [weak self] _ in
             self?.add("🔌 配件連上（iOS 通知）")
+            if let s = self, s.navActive, s.navPaused { Task { @MainActor in await s.resumeAfterReconnect() } }
         }
         nc.addObserver(forName: .EAAccessoryDidDisconnect, object: nil, queue: .main) { [weak self] _ in
             self?.add("🔌 配件斷線（iOS 通知）")
+            if let s = self, s.navActive { s.navPaused = true }
             if self?.session != nil { self?.close("配件斷線") }
         }
-        add("App 啟動（0.7）；鑰匙 ON 後等「🔌 配件連上」再按按鈕")
+        nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.add("📱 App 進入背景（鎖螢幕或切出）")
+        }
+        nc.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.add("📱 App 回到前景")
+        }
+        loc.delegate = self
+        loc.requestWhenInUseAuthorization()
+        add("App 啟動（0.8）；鑰匙 ON 後等「🔌 配件連上」再按按鈕")
     }
 
     // 指令與屬性
@@ -146,7 +165,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
             }
         }
         session = nil; dataSession = nil; lastForeground = 0; handshakeDone = false
-        inBufs.removeAll(); opened.removeAll(); outQ = Data()
+        inBufs.removeAll(); opened.removeAll(); outQ = Data(); outQData = Data(); fileFt.removeAll()
         statusTimer?.invalidate(); statusTimer = nil
         for (_, w) in waiters { w.1(nil) }
         waiters.removeAll()
@@ -160,11 +179,22 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         return f
     }
 
-    func send(_ cmd: UInt8, _ attr: UInt8, _ d: Data) {
+    func send(_ cmd: UInt8, _ attr: UInt8, _ d: Data, toData: Bool = false) {
         let f = frame(cmd, attr, d)
-        add("排入 指令\(cmd) 屬性\(attr)：\(f.prefix(52).hex)")
-        outQ.append(f)
-        flush()
+        add("排入\(toData ? "〔data〕" : "") 指令\(cmd) 屬性\(attr)：\(f.prefix(52).hex)")
+        if toData { outQData.append(f); flushData() } else { outQ.append(f); flush() }
+    }
+
+    /// 0.8：data 通道寫出（傳圖用；照官方，控制 11 和資料 13 都走 data 通道）
+    private func flushData() {
+        guard let out = dataSession?.outputStream else { add("⚠️ 沒有 data 輸出通道"); return }
+        while out.hasSpaceAvailable && !outQData.isEmpty {
+            let n = outQData.withUnsafeBytes { p -> Int in
+                out.write(p.bindMemory(to: UInt8.self).baseAddress!, maxLength: outQData.count)
+            }
+            if n <= 0 { add("⚠️ data 寫出失敗（\(n)）"); break }
+            outQData = Data(outQData.dropFirst(n))
+        }
     }
 
     private func flush() {
@@ -186,7 +216,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         case .openCompleted:
             if !opened.contains(id) { opened.insert(id); add("[\(name(s))] 開啟完成") }
         case .hasSpaceAvailable:
-            if s === session?.outputStream { flush() }
+            if s === session?.outputStream { flush() } else if s === dataSession?.outputStream { flushData() }
         case .hasBytesAvailable:
             guard let inp = s as? InputStream else { return }
             var buf = [UInt8](repeating: 0, count: 4096)
@@ -241,6 +271,13 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
                 lastForeground = fg
             }
         }
+        // 0.8：鑰匙 OFF／ON（195）時照官方結束導航、再重新開始
+        if cmd == 0xC3, attr & 16 != 0, p.count >= 1 {
+            let on = p[p.startIndex] != 0
+            add(on ? "🔑 鑰匙 ON（195）" : "🔑 鑰匙 OFF（195）")
+            if navActive && !on && !navPaused { navPaused = true; Task { @MainActor in await self.onKeyOff() } }
+            if navActive && on && navPaused { Task { @MainActor in await self.onKeyOn() } }
+        }
         if attr & 8 != 0, let w = waiters.removeValue(forKey: cmd) { w.1(p) }
     }
 
@@ -275,14 +312,14 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
     private func status(_ p: Data) -> Int { Int(p[p.startIndex]) | Int(p[p.startIndex + 1]) << 8 }
 
     /// 送出並等回覆（屬性含 REPLY 8）；逾時回 nil
-    func request(_ cmd: UInt8, _ attr: UInt8, _ d: Data, timeout: Double = 3) async -> Data? {
+    func request(_ cmd: UInt8, _ attr: UInt8, _ d: Data, timeout: Double = 3, toData: Bool = false) async -> Data? {
         await withCheckedContinuation { (c: CheckedContinuation<Data?, Never>) in
             DispatchQueue.main.async {
                 self.waiterSeq += 1
                 let id = self.waiterSeq
                 if let old = self.waiters.removeValue(forKey: cmd) { old.1(nil) }
                 self.waiters[cmd] = (id, { c.resume(returning: $0) })
-                self.send(cmd, attr, d)
+                self.send(cmd, attr, d, toData: toData)
                 DispatchQueue.main.asyncAfter(deadline: .now() + timeout) {
                     if let w = self.waiters[cmd], w.0 == id {
                         self.waiters.removeValue(forKey: cmd)
@@ -319,7 +356,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         }
         add(log[before0...].contains(where: { $0.contains("← 收到") }) ? "✅ 探詢有回覆" : "❌ 探詢 2 秒內沒回覆（仍繼續握手）")
         add("— 握手開始（連發）—")
-        let pref = Data([0, 0, 0, 0, 0x32, 0, 2, 1, 0x0a])   // 0.5：照官方 20B（0.4 多了 2 個 0 → 狀態 8） + Data("My Scooter".utf8) + Data([0])
+        let pref = Data([0, 0, 0, 0, 0x32, 0, 2, 1, 0x0a]) + Data("My Scooter".utf8) + Data([0])   // 0.8：補回被註解吃掉的車名，共 20B（照官方）
         let cmds: [(UInt8, UInt8, Data)] = [
             (5, READ, Data()),            // DEVICE_INFO
             (2, WRITE, mobileStatus()),   // MOBILE_STATUS（校時）
@@ -359,20 +396,22 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         return d   // 27B
     }
 
-    private func nav(_ dist: Int32, _ cnt: Int16, _ icon: UInt8) -> Data {
+    private func nav(_ dist: Int32, _ cnt: Int16, _ icon: UInt8, nextTurn: UInt16 = 0, curRoad: UInt16 = 0,
+                     nextRoad: UInt16 = 0, after: UInt8 = 0xff) -> Data {
         var d = Data()
         d.le(dist); d.le(cnt); d.append(icon)
-        for _ in 0..<5 { d.le(UInt16(0)) }            // 各圖片 ID：未用填 0
-        d.le(UInt16(0xffff)); d.le(UInt16(0xffff))    // BestFit X/Y
-        d.le(UInt16(0))                               // 2DView ID
-        for _ in 0..<4 { d.le(UInt16(0xffff)) }       // 2D X/Y、NextTurn X/Y
+        d.le(nextTurn); d.le(curRoad); d.le(nextRoad)   // 0.8：下一轉彎圖、目前路名、下一路名（fileId，未用填 0）
+        d.le(UInt16(0)); d.le(UInt16(0))                // 整體狀態、BestFit：未用填 0
+        d.le(UInt16(0xffff)); d.le(UInt16(0xffff))      // BestFit X/Y
+        d.le(UInt16(0))                                 // 2DView ID
+        for _ in 0..<4 { d.le(UInt16(0xffff)) }         // 2D X/Y、NextTurn X/Y（官方下一轉彎圖也填 FFFF）
         let h = Calendar.current.component(.hour, from: Date())
         let night: UInt8 = (h >= 18 || h < 6) ? 1 : 0
-        d.append(contentsOf: [1, night])              // 靠左 1、夜間（0.7 照官方：晚上填 1）
-        d.le(UInt16(0))                               // 速限
-        d.append(contentsOf: [0, 0])                  // 單位、測速
-        d.le(UInt16(0)); d.le(UInt16(0))              // 測速距離、角度
-        d.append(0xff)                                // 轉彎後圖示
+        d.append(contentsOf: [1, night])                // 靠左 1、夜間（照官方：晚上填 1）
+        d.le(UInt16(0))                                 // 速限
+        d.append(contentsOf: [0, 0])                    // 單位、測速
+        d.le(UInt16(0)); d.le(UInt16(0))                // 測速距離、角度
+        d.append(after)                                 // 0.8：轉彎後圖示（測連續彎；不用填 FF）
         return d   // 42B
     }
 
@@ -397,60 +436,249 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         add("✅ 已送校時，請看儀表時鐘是否和手機一致")
     }
 
-    @MainActor func navTest(direct: Bool = false) async {
-        busy = true; defer { busy = false }
-        guard await connect() else { return }
-        // 0.7：照官方，握手只在連線時做一次；已握手過就不再重送（避免開始導航前又寫入偏好設定）
-        if handshakeDone { add("（這次連線已握手過，照官方不再重送）") } else { await handshake(); await sleep(2) }
+    // 0.8：測試腳本（每秒減 10m；每段測一項）
+    private struct Step { let dist: Int32; let icon: UInt8; let next: UInt16; let cur: UInt16; let nxtRoad: UInt16; let after: UInt8; let stage: String }
+    private func script() -> [Step] {
+        var s: [Step] = []
+        for d in stride(from: 800, through: 520, by: -10) { s.append(Step(dist: Int32(d), icon: 23, next: 0, cur: 0, nxtRoad: 0, after: 0xff, stage: "① 800→520m：遠箭頭，沒有圖")) }
+        for d in stride(from: 500, through: 360, by: -10) { s.append(Step(dist: Int32(d), icon: 24, next: 1, cur: 2, nxtRoad: 3, after: 0xff, stage: "② 500→360m：官方路線圖＋假路名")) }
+        for d in stride(from: 340, through: 220, by: -10) { s.append(Step(dist: Int32(d), icon: 24, next: 1, cur: 0, nxtRoad: 0, after: 0xff, stage: "③ 340→220m：只有官方路線圖")) }
+        for d in stride(from: 200, through: 100, by: -10) { s.append(Step(dist: Int32(d), icon: 24, next: 4, cur: 0, nxtRoad: 0, after: 0xff, stage: "④ 200→100m：我們畫的連續彎路線圖")) }
+        for d in stride(from: 80, through: 0, by: -10) { s.append(Step(dist: Int32(d), icon: 24, next: 4, cur: 0, nxtRoad: 0, after: 22, stage: "⑤ 80→0m：連續彎路線圖＋轉彎後圖示（左轉）")) }
+        return s
+    }
 
-        // 0.7：照官方，導航前讀騎乘狀態（順便確認鑰匙 ON）＋校時（GPS 精度照官方填 0x19）
+    @MainActor func navTest() async {
+        busy = true; defer { busy = false; stage = "" }
+        guard await connect() else { return }
+        // 照官方，握手只在連線時做一次
+        if handshakeDone { add("（這次連線已握手過，照官方不再重送）") } else { await handshake(); await sleep(2) }
+        if testImages.isEmpty {
+            testImages = [
+                (1, TestImages.officialJunction, "官方路線圖"),
+                (2, roadNameImage("測試路一段", w: 251, h: 77, color: UIColor(red: 170/255, green: 170/255, blue: 170/255, alpha: 1)), "假目前路名"),
+                (3, roadNameImage("示範街二巷", w: 265, h: 92, color: UIColor(red: 0, green: 145/255, blue: 1, alpha: 1)), "假下一路名"),
+                (4, junctionImage(), "我們畫的連續彎路線圖"),
+            ]
+            for (id, d, l) in testImages { add("圖片 \(id) \(l)：\(d.count)B") }
+        }
+        startLocation()
+        navActive = true; navPaused = false
+        defer { navActive = false; navPaused = false; stopLocation() }
+        guard await startNav() else { add("❌ 開始導航協商失敗，測試中止"); return }
+
+        var n = 0
+        for st in script() {
+            while navPaused && navActive { await sleep(0.2) }
+            guard navActive else { break }
+            if stage != st.stage { stage = st.stage; add("—— \(st.stage) ——") }
+            send(8, NOTIFY, nav(st.dist, 0, st.icon, nextTurn: st.next, curRoad: st.cur, nextRoad: st.nxtRoad, after: st.after))
+            await sleep(1)
+            n += 1
+            if n % 10 == 0 { send(12, READ, Data()); add("📍 定位更新累計 \(locCount) 次") }   // 照官方，導航中每 10 秒讀騎乘狀態
+        }
+        guard navActive else { add("❌ 測試中止"); return }
+        stage = "⑥ 到達 → 結束"
+        send(8, NOTIFY, nav(0, 0, 106)); await sleep(2)             // 到達
+        send(8, NOTIFY, nav(0, 0, 104)); await sleep(1)             // 導航結束
+        await endNav()
+        add("— 測試流程完成，請按「複製紀錄」—")
+    }
+
+    /// 0.8：讀騎乘狀態＋校時 → 開 data 通道 → 協商（逾時／被拒絕自動再問，最多 3 次）→ 成功後送載入中並傳圖
+    @MainActor private func startNav() async -> Bool {
         if let r = await request(12, READ, Data()), r.count >= 3 {
-            if r[r.startIndex + 2] == 0 { add("❌ 儀表回報鑰匙 OFF：請把鑰匙轉 ON 再按"); return }
+            if r[r.startIndex + 2] == 0 { add("❌ 儀表回報鑰匙 OFF：請把鑰匙轉 ON 再按"); return false }
             add("✅ 儀表回報鑰匙 ON")
         } else { add("⚠️ 騎乘狀態沒有回覆（仍繼續）") }
         send(2, WRITE, mobileStatus(gpsAccuracy: 0x19))
-
-        if direct {
-            add("🧪 免同意測試：協商尾段 NavStartUIType＝1，看儀表會不會不問就直接開始（若還是跳出詢問，照樣馬上按同意）")
-        } else {
-            add("👉 現在請盯著儀表，詢問一跳出就馬上按「同意」")
-        }
+        add("👉 現在請盯著儀表，詢問一跳出就馬上按「同意」")
         var task = nextTask()
-        var ok = false
         for attempt in 1...3 {
-            openData()   // 0.7：照官方，每個導航任務協商前才開 data 通道
-            add("開始協商 taskId \(task)（第 \(attempt) 次）" + (direct ? "（免同意）" : ""))
-            guard let r = await request(10, WRITE, negotiate(task, 1, direct: direct), timeout: 30), r.count >= 2 else {
-                add("開始協商 30 秒沒回覆"); closeData(); break
+            openData()   // 照官方，每個導航任務協商前才開 data 通道
+            add("開始協商 taskId \(task)（第 \(attempt) 次）")
+            guard let r = await request(10, WRITE, negotiate(task, 1), timeout: 30), r.count >= 2 else {
+                add("開始協商 30 秒沒回覆"); closeData(); return false
             }
             let st = status(r)
-            if st == 0 { ok = true; break }
-            closeData()   // 0.7：照官方，任務失敗就關 data 通道
+            if st == 0 {
+                curTask = task
+                add("✅ 開始導航協商成功（taskId \(task)）")
+                send(8, NOTIFY, nav(-1, -1, 105))           // 載入中（照官方：成功後馬上送）
+                await sleep(0.5)
+                for (id, d, l) in testImages { _ = await sendImage(task, fileId: id, d, label: l) }
+                return true
+            }
+            closeData()   // 照官方，任務失敗就關 data 通道
             if (st == 10 || st == 15) && attempt < 3 {
                 add("狀態 \(st)（\(statusName(st))）→ 3 秒後換編號再問一次：請盯著儀表，跳出詢問馬上按「同意」")
                 await sleep(3); task = nextTask(); continue
             }
-            add("開始協商回狀態 \(st)（\(statusName(st))），停止"); break
+            add("開始協商回狀態 \(st)（\(statusName(st))），停止"); return false
         }
-        guard ok else { add("❌ 開始導航協商失敗，測試中止"); return }
-        add("✅ 開始導航協商成功（taskId \(task)）" + (direct ? "：免同意模式" : ""))
+        return false
+    }
 
-        send(8, NOTIFY, nav(-1, -1, 105)); await sleep(1)           // 載入中
-        var n = 0
-        for d in stride(from: 300, through: 0, by: -10) {
-            send(8, NOTIFY, nav(Int32(d), 0, 24)); await sleep(1)   // 右轉（近）
-            n += 1
-            if n % 10 == 0 { send(12, READ, Data()) }              // 0.7：照官方，導航中每 10 秒讀騎乘狀態
+    /// 0.8：照官方傳一張圖（走 data 通道）：控制 11 op1 → 資料 13（每段 16384B，序號 1、2…）→ 控制 11 op2
+    @MainActor private func sendImage(_ task: UInt16, fileId: UInt16, _ img: Data, label: String) async -> Bool {
+        guard !img.isEmpty else { add("❌ 圖片 \(label) 是空的，略過"); return false }
+        ftCounter = ftCounter >= 30000 ? 14 : ftCounter + 1
+        let ft = ftCounter
+        let crc = crc32Padded(img)
+        func ctrl(_ op: UInt16) -> Data {
+            var d = Data(); d.le(task); d.le(op); d.le(ft); d.le(fileId); d.append(Data(count: 14))
+            d.le(crc); d.le(Int32(img.count)); d.le(UInt16(0))
+            return d   // 32B
         }
-        send(8, NOTIFY, nav(0, 0, 106)); await sleep(2)             // 到達
-        send(8, NOTIFY, nav(0, 0, 104)); await sleep(1)             // 導航結束
-        // 結束協商的屬性 3 放在第 11 byte（照官方側錄 … ff ff ff ff 03 …）
-        if let r = await request(10, WRITE, negotiate(task, 3)), r.count >= 2 {
+        add("🖼 傳圖 \(label)：fileId \(fileId)、ftid \(ft)、\(img.count)B、CRC \(String(format: "%08x", crc))")
+        guard let r1 = await request(11, WRITE, ctrl(1), timeout: 5, toData: true), r1.count >= 2, status(r1) == 0 else {
+            add("❌ 傳圖開始（op1）沒有成功：\(label)"); return false
+        }
+        var seq: UInt16 = 1
+        var off = 0
+        while off < img.count {
+            let n = min(16384, img.count - off)
+            var d = Data(); d.le(task); d.le(ft); d.le(seq)
+            d.append(img.subdata(in: (img.startIndex + off)..<(img.startIndex + off + n)))
+            guard let r = await request(13, WRITE, d, timeout: 5, toData: true), r.count >= 2, status(r) == 0 else {
+                add("❌ 傳圖資料第 \(seq) 段沒有成功：\(label)"); return false
+            }
+            off += n; seq += 1
+        }
+        guard let r2 = await request(11, WRITE, ctrl(2), timeout: 5, toData: true), r2.count >= 2, status(r2) == 0 else {
+            add("❌ 傳圖完成（op2）沒有成功：\(label)"); return false
+        }
+        fileFt[fileId] = ft
+        add("✅ 傳圖完成：\(label)")
+        return true
+    }
+
+    /// 0.8：照官方，結束時先刪圖（op3，用原本的 ftid），再送結束協商，最後關 data 通道
+    @MainActor private func endNav() async {
+        for (id, _, l) in testImages {
+            guard let ft = fileFt[id] else { continue }
+            var d = Data(); d.le(curTask); d.le(UInt16(3)); d.le(ft); d.le(id); d.append(Data(count: 14))
+            d.le(UInt32(0)); d.le(Int32(0)); d.le(UInt16(0))
+            if let r = await request(11, WRITE, d, timeout: 3, toData: true), r.count >= 2 {
+                add("刪除圖片 \(l)：狀態 \(status(r))（\(statusName(status(r)))）")
+            } else { add("刪除圖片 \(l)：沒有回覆") }
+            fileFt[id] = nil
+        }
+        if let r = await request(10, WRITE, negotiate(curTask, 3)), r.count >= 2 {
             let st = status(r)
             add(st == 0 ? "✅ 結束協商成功" : "⚠️ 結束協商回狀態 \(st)（\(statusName(st))）")
         } else { add("⚠️ 結束協商沒有回覆") }
-        closeData()   // 0.7：照官方，導航結束就關 data 通道
-        add("— 測試流程完成，請按「複製紀錄」—")
+        closeData()
+    }
+
+    /// 0.8：鑰匙 OFF（照官方）：讀騎乘狀態＋校時 → 刪圖 → 結束協商 → 關 data 通道；之後等鑰匙 ON
+    @MainActor private func onKeyOff() async {
+        add("⏸ 鑰匙 OFF：照官方結束這次導航，等鑰匙 ON 後自動重新開始")
+        stage = "⏸ 鑰匙 OFF：等你轉回 ON"
+        send(12, READ, Data()); send(2, WRITE, mobileStatus())
+        await endNav()
+    }
+
+    /// 0.8：鑰匙 ON：照官方重新協商（要再按同意），重傳圖片後接著倒數
+    @MainActor private func onKeyOn() async {
+        guard navActive, navPaused, !resuming else { return }
+        resuming = true; defer { resuming = false }
+        add("▶️ 鑰匙 ON：1 秒後重新開始導航（照官方，要再按一次同意）")
+        stage = "▶️ 重新開始導航：請按同意"
+        await sleep(1)
+        if await startNav() { navPaused = false; add("▶️ 已接回導航，繼續倒數") }
+        else { add("❌ 重新開始導航失敗，測試中止"); navActive = false }
+    }
+
+    /// 0.8：導航中配件斷線又連上：重新連線、握手後照鑰匙 ON 的流程接回
+    @MainActor func resumeAfterReconnect() async {
+        guard navActive, navPaused, !resuming else { return }
+        add("🔌 導航中配件重新連上：2 秒後重新連線、握手，再重新開始導航")
+        await sleep(2)
+        guard await connect() else { add("❌ 重新連線失敗，測試中止"); navActive = false; return }
+        await handshake()
+        await onKeyOn()
+    }
+
+    // MARK: 0.8 圖片（用 iPhone 內建繪圖產生 PNG，格式和官方一樣：RGBA、圓形外透明）
+    private func roadNameImage(_ text: String, w: CGFloat, h: CGFloat, color: UIColor) -> Data {
+        let fmt = UIGraphicsImageRendererFormat(); fmt.scale = 1; fmt.opaque = false
+        let img = UIGraphicsImageRenderer(size: CGSize(width: w, height: h), format: fmt).image { _ in
+            let attrs: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: h * 0.45, weight: .medium), .foregroundColor: color]
+            let str = NSAttributedString(string: text, attributes: attrs)
+            let sz = str.size()
+            str.draw(at: CGPoint(x: (w - sz.width) / 2, y: (h - sz.height) / 2))
+        }
+        return img.pngData() ?? Data()
+    }
+
+    /// 連續彎路線圖：從下方往上 → 右轉 → 馬上左轉往上（配色取自官方圖）
+    private func junctionImage() -> Data {
+        let S: CGFloat = 265
+        let fmt = UIGraphicsImageRendererFormat(); fmt.scale = 1; fmt.opaque = false
+        let bg = UIColor(red: 50/255, green: 50/255, blue: 50/255, alpha: 1)
+        let road = UIColor(red: 84/255, green: 84/255, blue: 84/255, alpha: 1)
+        let routeC = UIColor(red: 39/255, green: 89/255, blue: 132/255, alpha: 1)
+        let light = UIColor(red: 79/255, green: 211/255, blue: 1, alpha: 1)
+        let img = UIGraphicsImageRenderer(size: CGSize(width: S, height: S), format: fmt).image { _ in
+            let circle = UIBezierPath(ovalIn: CGRect(x: 0, y: 0, width: S, height: S))
+            circle.addClip()
+            bg.setFill(); circle.fill()
+            road.setStroke()
+            for (a, b) in [(CGPoint(x: 0, y: 150), CGPoint(x: S, y: 150)), (CGPoint(x: 0, y: 70), CGPoint(x: S, y: 70)),
+                           (CGPoint(x: 120, y: 0), CGPoint(x: 120, y: S)), (CGPoint(x: 195, y: 0), CGPoint(x: 195, y: S))] {
+                let l = UIBezierPath(); l.move(to: a); l.addLine(to: b); l.lineWidth = 12; l.stroke()
+            }
+            let route = UIBezierPath()
+            route.move(to: CGPoint(x: 120, y: S)); route.addLine(to: CGPoint(x: 120, y: 150))
+            route.addLine(to: CGPoint(x: 195, y: 150)); route.addLine(to: CGPoint(x: 195, y: 20))
+            route.lineWidth = 26; route.lineJoinStyle = .miter
+            routeC.setStroke(); route.stroke()
+            let arrow = UIBezierPath()
+            arrow.move(to: CGPoint(x: 120, y: 195)); arrow.addLine(to: CGPoint(x: 120, y: 150))
+            arrow.addLine(to: CGPoint(x: 195, y: 150)); arrow.addLine(to: CGPoint(x: 195, y: 75))
+            arrow.lineWidth = 16; arrow.lineJoinStyle = .miter
+            light.setStroke(); arrow.stroke()
+            let head = UIBezierPath()
+            head.move(to: CGPoint(x: 195, y: 40)); head.addLine(to: CGPoint(x: 173, y: 78)); head.addLine(to: CGPoint(x: 217, y: 78)); head.close()
+            light.setFill(); head.fill()
+        }
+        return img.pngData() ?? Data()
+    }
+
+    // MARK: 0.8 CRC：官方＝檔案補 0 到 4 的倍數後算標準 CRC32（已用官方 4 個檔驗證）
+    private static let crcTable: [UInt32] = (0..<256).map { i -> UInt32 in
+        var c = UInt32(i)
+        for _ in 0..<8 { c = (c & 1) != 0 ? 0xEDB88320 ^ (c >> 1) : c >> 1 }
+        return c
+    }
+    private func crc32Padded(_ d: Data) -> UInt32 {
+        var c: UInt32 = 0xFFFFFFFF
+        for b in d { c = Meter.crcTable[Int((c ^ UInt32(b)) & 0xFF)] ^ (c >> 8) }
+        for _ in 0..<((4 - d.count % 4) % 4) { c = Meter.crcTable[Int(c & 0xFF)] ^ (c >> 8) }
+        return c ^ 0xFFFFFFFF
+    }
+
+    // MARK: 0.8 背景定位（照官方 UIBackgroundModes 含 location）
+    private func startLocation() {
+        loc.desiredAccuracy = kCLLocationAccuracyBest
+        loc.activityType = .otherNavigation
+        loc.pausesLocationUpdatesAutomatically = false
+        let st = loc.authorizationStatus
+        if st == .authorizedWhenInUse || st == .authorizedAlways {
+            loc.allowsBackgroundLocationUpdates = true
+            loc.showsBackgroundLocationIndicator = true
+            loc.startUpdatingLocation()
+            add("📍 開始背景定位（照官方：導航時用定位，讓 App 鎖螢幕也繼續跑）")
+        } else {
+            add("⚠️ 沒有定位權限（\(st.rawValue)）：鎖螢幕時可能會停。請到 設定 → NoodoeTest → 位置 → 使用 App 期間")
+            loc.requestWhenInUseAuthorization()
+        }
+    }
+
+    private func stopLocation() {
+        loc.stopUpdatingLocation()
+        loc.allowsBackgroundLocationUpdates = false
     }
 
     // 0.7：照官方，data 通道只在導航任務期間開著
@@ -469,12 +697,25 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         for st in [d.inputStream as Stream?, d.outputStream as Stream?] {
             st?.delegate = nil; st?.close(); st?.remove(from: .main, forMode: .default)
         }
-        dataSession = nil
+        dataSession = nil; outQData = Data()
         add("關閉 sunray.data（照官方：導航任務結束或失敗就關）")
     }
 
     private func nextTask() -> UInt16 {
         taskCounter = taskCounter >= 30000 ? 1 : taskCounter + 1
         return taskCounter
+    }
+}
+
+// MARK: 0.8 定位代理
+extension Meter: CLLocationManagerDelegate {
+    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        locCount += 1
+    }
+    func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        add("⚠️ 定位錯誤：\(error.localizedDescription)")
+    }
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        add("📍 定位權限狀態：\(manager.authorizationStatus.rawValue)（4＝使用 App 期間、3＝永遠）")
     }
 }
