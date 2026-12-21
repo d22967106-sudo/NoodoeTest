@@ -17,7 +17,7 @@ struct ContentView: View {
     @EnvironmentObject var m: Meter
     var body: some View {
         VStack(spacing: 10) {
-            Text("NoodoeTest 0.8.1").font(.headline)
+            Text("NoodoeTest 0.8.2").font(.headline)
             if !m.stage.isEmpty { Text(m.stage).font(.title3).bold().multilineTextAlignment(.center) }
             HStack {
                 Button("開始測試") { Task { await m.navTest() } }
@@ -29,7 +29,7 @@ struct ContentView: View {
                 Button("重送握手") { Task { await m.resendHandshake() } }
                     .buttonStyle(.bordered).disabled(m.busy)
                 Button("重新連線") { Task { await m.reconnect() } }
-                    .buttonStyle(.bordered).disabled(m.busy)
+                    .buttonStyle(.bordered).disabled(m.busy && !m.paused)   // 0.8.2：熄火暫停時也能按
                 Button("複製紀錄") { UIPasteboard.general.string = m.log.joined(separator: "\n") }
                     .buttonStyle(.bordered)
             }
@@ -74,7 +74,10 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
     private var outQData = Data()            // 0.8：data 通道輸出佇列（傳圖）
     private var ftCounter: UInt16 = 13       // 0.8：fileTransferId 累加（官方晚上從 14 起）
     private var fileFt: [UInt16: UInt16] = [:]   // 0.8：fileId → 傳送時的 ftid（刪除時要用同一個）
-    private var navActive = false, navPaused = false, resuming = false   // 0.8：熄火重接
+    private var navActive = false, resuming = false   // 0.8：熄火重接
+    private var navPaused = false { didSet { if paused != navPaused { paused = navPaused } } }
+    @Published var paused = false                     // 0.8.2：熄火暫停中（讓「重新連線」可以按）
+    private var taskOpen = false                      // 0.8.2：導航任務還沒結束（手動重新連線前先結束）
     private var curTask: UInt16 = 0
     private var testImages: [(Data, String)] = []   // 0.8.1：圖片本身；fileId 每次導航任務重新分配
     private var curIds: [UInt16] = []                 // 0.8.1：目前這次任務各張圖的 fileId
@@ -104,7 +107,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         }
         loc.delegate = self
         loc.requestWhenInUseAuthorization()
-        add("App 啟動（0.8.1）；鑰匙 ON 後等「🔌 配件連上」再按按鈕")
+        add("App 啟動（0.8.2）；鑰匙 ON 後等「🔌 配件連上」再按按鈕")
     }
 
     // 指令與屬性
@@ -381,7 +384,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         handshakeDone = got
         statusTimer?.invalidate()
         statusTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
-            guard let self = self, self.session != nil else { return }
+            guard let self = self, self.session != nil, !self.navActive else { return }   // 0.8.2：照官方，導航中不送
             self.send(2, self.WRITE, self.mobileStatus())
         }
     }
@@ -425,6 +428,20 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
     }
 
     @MainActor func reconnect() async {
+        if navActive {   // 0.8.2：測試中（例如熄火後一直沒接回）按「重新連線」
+            if resuming { add("（正在重新開始導航：請看儀表，跳出詢問就按同意）"); return }
+            add("🔄 測試中手動重新連線：先結束舊任務，再重新連線、重新開始導航")
+            navPaused = true; resuming = true
+            if session != nil && taskOpen { await endNav() }
+            if session != nil { close("手動重新連線") }
+            await sleep(1)
+            let ok = await connect()
+            if ok { await handshake() }
+            resuming = false
+            guard ok else { add("❌ 重新連線失敗，測試中止"); navActive = false; return }
+            await onKeyOn()
+            return
+        }
         busy = true; defer { busy = false }
         if session != nil { close("手動重新連線") }
         await sleep(1)
@@ -511,7 +528,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
             }
             let st = status(r)
             if st == 0 {
-                curTask = task
+                curTask = task; taskOpen = true
                 add("✅ 開始導航協商成功（taskId \(task)）")
                 send(8, NOTIFY, nav(-1, -1, 105))           // 載入中（照官方：成功後馬上送）
                 await sleep(0.5)
@@ -579,6 +596,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
             let st = status(r)
             add(st == 0 ? "✅ 結束協商成功" : "⚠️ 結束協商回狀態 \(st)（\(statusName(st))）")
         } else { add("⚠️ 結束協商沒有回覆") }
+        taskOpen = false
         closeData()
     }
 
