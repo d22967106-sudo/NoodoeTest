@@ -490,10 +490,16 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
 
     /// 0.8：讀騎乘狀態＋校時 → 開 data 通道 → 協商（逾時／被拒絕自動再問，最多 3 次）→ 成功後送載入中並傳圖
     @MainActor private func startNav() async -> Bool {
-        if let r = await request(12, READ, Data()), r.count >= 3 {
-            if r[r.startIndex + 2] == 0 { add("❌ 儀表回報鑰匙 OFF：請把鑰匙轉 ON 再按"); return false }
-            add("✅ 儀表回報鑰匙 ON")
-        } else { add("⚠️ 騎乘狀態沒有回覆（仍繼續）") }
+        var keyOn: UInt8? = nil
+        for i in 1...3 {   // 0.8.1：讀到 OFF 就 1 秒後再確認，最多 3 次
+            guard let r = await request(12, READ, Data()), r.count >= 3 else { break }
+            keyOn = r[r.startIndex + 2]
+            if keyOn != 0 || i == 3 { break }
+            add("儀表回報鑰匙 OFF，1 秒後再確認（第 \(i) 次）")
+            await sleep(1)
+        }
+        if keyOn == 0 { add("❌ 儀表回報鑰匙 OFF：請把鑰匙轉 ON 再按"); return false }
+        add(keyOn == nil ? "⚠️ 騎乘狀態沒有回覆（仍繼續）" : "✅ 儀表回報鑰匙 ON")
         send(2, WRITE, mobileStatus(gpsAccuracy: 0x19))
         add("👉 現在請盯著儀表，詢問一跳出就馬上按「同意」")
         var task = nextTask()
@@ -592,6 +598,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         while ending { await sleep(0.2) }   // 0.8.1：等鑰匙 OFF 的刪圖、結束協商做完
         add("▶️ 鑰匙 ON：1 秒後重新開始導航（照官方，要再按一次同意）")
         stage = "▶️ 重新開始導航：請按同意"
+        send(2, WRITE, mobileStatus())   // 0.8.1：照官方，鑰匙 ON 時先送一次手機狀態
         await sleep(1)
         if await startNav() { navPaused = false; add("▶️ 已接回導航，繼續倒數") }
         else { add("❌ 重新開始導航失敗，測試中止"); navActive = false }
@@ -710,7 +717,9 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
 
     /// 0.8.1：第幾張圖（1 起算）→ 目前的 fileId；0＝不用
     private func fid(_ slot: UInt16) -> UInt16 {
-        slot == 0 || Int(slot) > curIds.count ? 0 : curIds[Int(slot) - 1]
+        guard slot > 0, Int(slot) <= curIds.count else { return 0 }
+        let id = curIds[Int(slot) - 1]
+        return fileFt[id] == nil ? 0 : id   // 0.8.1：傳圖失敗的不引用
     }
 
     private func nextFileId() -> UInt16 {
