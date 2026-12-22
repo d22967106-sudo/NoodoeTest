@@ -2,16 +2,16 @@
 import collections, json, os, pickle, re, sys, time, valhalla
 from twlib import why
 from search import Search, km
+from plan import OPT, plan, hooks
+import sqlite3
 out = sys.argv[1]; here = os.path.dirname(os.path.abspath(__file__)); rt = sys.argv[2] if len(sys.argv) > 2 else f'{here}/routes.tsv'; st = sys.argv[3] if len(sys.argv) > 3 else f'{here}/search.tsv'
-ways = pickle.load(open(f'{out}/ways.pkl', 'rb')); deck = set(pickle.load(open(f'{out}/deck.pkl', 'rb'))); cfg = json.load(open(f'{out}/valhalla.json')); cfg['mjolnir'].pop('tile_dir', None); act = valhalla.Actor(cfg)
-OPT = {'motorcycle': {'top_speed': 80, 'use_ferry': 0.1, 'use_tracks': 0, 'use_trails': 0, 'use_living_streets': 0.1, 'use_tolls': 0}}
+ways = pickle.load(open(f'{out}/ways.pkl', 'rb')); deck = set(pickle.load(open(f'{out}/deck.pkl', 'rb'))); cfg = json.load(open(f'{out}/valhalla.json')); cfg['mjolnir'].pop('tile_dir', None); act = valhalla.Actor(cfg); HK = hooks(sqlite3.connect(f'{out}/search.sqlite'))
 SUS = re.compile('快速|高架|國道|交流道|匝道|車行地下道|環東大道|堤頂|麥帥|淡江大橋|北外環')
 rows = lambda f: [l.rstrip('\n').split('\t') for l in open(f, encoding='utf8') if l.strip() and l[0] != '#']
 def run(a, b):
-    t = time.time(); r = act.route({'locations': [{'lat': a[0], 'lon': a[1], 'radius': 40}, {'lat': b[0], 'lon': b[1], 'radius': 40}], 'costing': 'motorcycle', 'costing_options': OPT, 'directions_type': 'maneuvers'}); dt = time.time() - t
-    leg = r['trip']['legs'][0]
+    t = time.time(); r, L, ms = plan(act, a, b, HK); dt = time.time() - t; leg = r['legs'][0]
     e = act.trace_attributes({'encoded_polyline': leg['shape'], 'shape_match': 'edge_walk', 'costing': 'motorcycle', 'costing_options': OPT, 'filters': {'attributes': ['edge.way_id', 'edge.names', 'edge.length', 'edge.road_class', 'edge.use'], 'action': 'include'}})['edges']
-    return r['trip']['summary'], leg['maneuvers'], e, dt
+    return r['summary'], ms, e, dt
 def explain(a, b):
     """汽車（不走高速）會怎麼走、其中哪些路段機車不能走"""
     r = act.route({'locations': [{'lat': a[0], 'lon': a[1], 'radius': 40}, {'lat': b[0], 'lon': b[1], 'radius': 40}], 'costing': 'auto', 'costing_options': {'auto': {'use_highways': 0}}, 'directions_type': 'none'})['trip']
@@ -39,8 +39,8 @@ for r in rows(rt):
             if e.get('use') == 'ferry': sus['渡輪'] += L
             if w and tag == '橋' and w[6] and L > .1 and (e['way_id'] in deck or w[4] or w[11]): br.append(('主線！' if e['way_id'] in deck else '') + f'{w[1] or w[2]}[{w[0]} mc={w[4]} mp={w[11]} car={w[9]} 車道{w[8]} {w[5]} #{e["way_id"]}] {L:.2f}km')
         bad += bool(no); f = lambda c, k=4: '、'.join(f'{n} {v:.1f}' for n, v in c.most_common(k))
-        ut = sum(m['type'] in (12, 13) for m in mv)
-        print(f"{'✗' if no else '？' if sus else '✓'} {title} {s['length']:.1f}km {s['time']/60:.0f}分 彎{len(mv)-2} 算{dt*1000:.0f}ms" + (f' 迴轉{ut}' if ut else '') + f"｜{f(nm)}" + (f'｜✗{f(no)}' if no else '') + (f'｜？{f(sus, 6)}' if sus else ''))
+        ut = sum(m['type'] in (12, 13) for m in mv); hk = sum(m['hook'] for m in mv)
+        print(f"{'✗' if no else '？' if sus else '✓'} {title} {s['length']:.1f}km {s['time']/60:.0f}分 彎{len(mv)-2} 算{dt*1000:.0f}ms" + (f' 迴轉{ut}' if ut else '') + (f' 兩段{hk}' if hk else '') + f"｜{f(nm)}" + (f'｜✗{f(no)}' if no else '') + (f'｜？{f(sus, 6)}' if sus else ''))
         for x in br: print('     橋：', x)
         if tag == '橋' or s['length'] > 1.0:
             try: cl, cc = explain(a, b)

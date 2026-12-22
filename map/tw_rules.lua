@@ -38,6 +38,7 @@ end
 local TW_FAST = { "快速道路", "快速公路", "高架道路", "環快" }
 local TW_SIDE = { "側車", "平面", "便道", "輔道", "慢車" }
 
+local TW_BUS = { "公車專用", "客車專用", "客運專用", "計程車專用", "接客專用", "下客專用", "洗車專用" }   -- 名稱就寫明不是給機車走的
 local TW_LANE = { "機車道", "機慢車", "機車專用", "機踏車" }
 
 function tw_scooter(kv)
@@ -63,6 +64,8 @@ function tw_scooter(kv)
   elseif small == "yes" then
     allow = true
   elseif small == "no" or mp == "no" or kv["motorroad"] == "yes" or tw_time_ban(kv["motorcycle:conditional"]) then
+    ban = true
+  elseif tw_has(name, TW_BUS) and not tw_has(name, { "機車", "機慢車" }) then
     ban = true
   elseif tag == nil and tw_has(name, TW_LANE) then
     allow = true                                 -- 名稱是機車道，但只標 vehicle=no

@@ -38,6 +38,7 @@ def cc_rule(v):
     return 'yes' if hit else 'no'
 
 FAST = ('快速道路', '快速公路', '高架道路', '環快'); SIDE = ('側車', '平面', '便道', '輔道', '慢車')
+BUS = ('公車專用', '客車專用', '客運專用', '計程車專用', '接客專用', '下客專用', '洗車專用')
 LANE = ('機車道', '機慢車', '機車專用', '機踏車')
 def banned(hw, name, motorroad, mc, cond, mp=''):
     """回傳這條路為什麼不能走；可以走回傳 None"""
@@ -50,6 +51,7 @@ def banned(hw, name, motorroad, mc, cond, mp=''):
     if mp == 'no': return '禁行機車'
     if motorroad == 'yes': return '快速公路'
     if cond and re.match(r'\s*no\s*@', cond.lower()) and re.search(r'\d\d:\d\d', cond): return '分時段禁行'
+    if any(w in name for w in BUS) and '機車' not in name and '機慢車' not in name: return '大客車等專用道'
     if not mc and any(w in name for w in LANE): return None
     if mc == 'no': return '禁行機車'
     if mc == 'designated': return None

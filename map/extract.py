@@ -4,7 +4,7 @@ import collections, gzip, math, os, pickle, re, sqlite3, struct, sys, time, zlib
 import numpy as np, osmium, shapely
 from osmium.osm import NODE, WAY, AREA
 from osmium.filter import KeyFilter, EntityFilter
-from twlib import norm, norm_addr, norm_num, banned, why, cc_rule, kind_of, station, UNNAMED, FAST
+from twlib import norm, norm_addr, norm_num, banned, why, cc_rule, kind_of, station, UNNAMED, FAST, BUS
 pbf, out = sys.argv[1], sys.argv[2]
 os.makedirs(out, exist_ok=True); T0 = time.time()
 def log(*a): print(f'[{time.time()-T0:5.0f}s]', *a, flush=True)
@@ -83,7 +83,7 @@ for o in osmium.FileProcessor(pbf, NODE | WAY).with_locations().with_filter(KeyF
         nm, mr, mc, cd, mp = g('name') or '', g('motorroad') or '', g('motorcycle') or '', g('motorcycle:conditional') or '', g('moped') or g('mofa') or ''
         car = g('motorcar') or g('motor_vehicle') or g('vehicle') or g('access') or ''
         L = osmium.geom.haversine_distance(o.nodes)
-        if hw in LINK or mr or mc or cd or mp or g('bridge') or g('tunnel') or any(w in nm for w in FAST):
+        if hw in LINK or mr or mc or cd or mp or g('bridge') or g('tunnel') or any(w in nm for w in FAST + BUS) or '專用' in nm:
             ways[o.id] = (hw, nm, g('ref') or '', mr, mc, cd, g('bridge') or '', g('tunnel') or '', g('lanes') or '', car, L, mp)
         lane = ((mc in ('yes', 'designated') or mp in ('yes', 'designated')) and car == 'no') or any(x in nm for x in ('機車道', '機慢車', '機車專用', '機踏車'))
         if mc or cd or mp: tagged[o.id] = (g('oneway') == 'yes', pts)
@@ -169,6 +169,7 @@ W = [(w, why(w)) for w in ways.values()]
 table('擋掉的原因 × 道路等級', [((r, w[0]), w[10]) for w, r in W if r], 16)
 table('trunk 放行的路', [((w[0], w[2], w[1], 'mc=' + w[4], w[5]), w[10]) for w, r in W if w[0] in ('trunk', 'trunk_link') and not r], 20)
 table('moped 標示', [((w[11], 'mc=' + w[4], '汽車=' + w[9], w[0], w[1] if w[11] == 'no' else ''), w[10]) for w, r in W if w[11]], 34)
+table('名稱有「專用」但沒擋的路', [((w[1], w[0], '汽車=' + w[9]), w[10]) for w, r in W if '專用' in w[1] and not r and '機' not in w[1]], 24)
 table('分時段禁行', [((w[0], w[1], w[5]), w[10]) for w, r in W if r == '分時段禁行'], 12)
 # 旁邊就有同方向機車道（或同名慢車道）的主線：不擋死，只提高成本。快速公路不適用
 XY = lambda p: [(b * 101700, a * 110574) for a, b in p]
@@ -188,7 +189,7 @@ for i, (lane, ow, pts) in geo.items():
     w = ways.get(i)
     if lane or not w or w[6] in ('', 'no') or (w[3] == 'yes' and '橋' not in w[1]) or w[0] in ('motorway', 'motorway_link') or w[4] == 'designated' or w[11] in ('yes', 'designated'): continue
     r = why(w)
-    if (r and any(x in w[1] for x in FAST)) or (w[0] in ('trunk', 'trunk_link') and '橋' not in w[1]) or (EXP.match(w[2]) and '橋' not in w[1]): continue
+    if r == '大客車等專用道' or (r and any(x in w[1] for x in FAST)) or (w[0] in ('trunk', 'trunk_link') and '橋' not in w[1]) or (EXP.match(w[2]) and '橋' not in w[1]): continue
     f, j = beside(pts, near, 18, lambda j: ln[j][1][1] != 'yes')
     if f > .6: soft[i] = '旁邊機車道 ' + (ways.get(ln[j][0], ('', ''))[1] or '(無名)')
 todo = {i: tagged[i] for i, w in ways.items() if i not in soft and i in tagged and w[0] not in LINK and w[3] != 'yes' and why(w) in ('禁行機車', '限250cc以上', '分時段禁行') and not any(x in w[1] for x in FAST) and not EXP.match(w[2]) and w[2] != '63'
