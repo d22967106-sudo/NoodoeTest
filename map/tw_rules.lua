@@ -43,10 +43,11 @@ local TW_LANE = { "機車道", "機慢車", "機車專用", "機踏車" }
 function tw_scooter(kv)
   local hw = kv["highway"]
   if hw == nil then return end
-  if kv["tw_deck"] == "soft" then
+  if kv["tw_deck"] == "soft" or kv["tw_deck"] == "side" then
     -- 旁邊就有機車道或同名慢車道的主線：圖上的機車道常有斷點，所以不擋死，改成「要多花成本」
     -- （借用收費道路的標記；台灣只有國道收費，機車本來就不能走。搭配 use_tolls=0）
-    kv["motorcycle"], kv["toll"], kv["maxspeed"] = "designated", "yes", "30"
+    kv["motorcycle"], kv["toll"] = "designated", "yes"
+    if kv["tw_deck"] == "soft" then kv["maxspeed"] = "30" end   -- 橋：機車道的入口常和主線不同，再多避開一點
     kv["motorcycle:conditional"], kv["motorroad"] = nil, nil
     return
   end

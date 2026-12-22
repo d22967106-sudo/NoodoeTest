@@ -210,7 +210,7 @@ for i, (one, pts) in todo.items():
         if f > .6: soft[i] = '旁邊一般道路'
 log('明文禁行的路', len(todo), '附近道路', len(al))
 table('主線改成提高成本（不擋死）', [((x.split(' ')[0], ways[i][0], ways[i][2], ways[i][1], why(ways[i]) or '沒標'), ways[i][10]) for i, x in soft.items()], 12)
-pickle.dump(sorted(soft), open(f'{out}/deck.pkl', 'wb'))
+pickle.dump({i: 'soft' if x.startswith('旁邊機車道') else 'side' for i, x in soft.items()}, open(f'{out}/deck.pkl', 'wb'))
 last = None
 for a in sorted(areas, key=lambda x: (x[0], x[1], -x[3])):
     if a[0] != last: print(f'== 區域 {a[0]}'); last = a[0]; seen_a = collections.Counter()

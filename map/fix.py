@@ -3,8 +3,8 @@ import os, pickle, shutil, subprocess, sys, osmium
 pbf, out, new = sys.argv[1:4]; here = os.path.dirname(os.path.abspath(__file__)); f = {}
 for l in open(f'{here}/fixes.tsv', encoding='utf8'):
     if l.strip() and l[0] != '#': c = [x for x in l.rstrip('\n').split('\t') if x and x[0] != '#']; f[int(c[0])] = dict(x.split('=', 1) for x in c[1:])
-deck = [i for i in pickle.load(open(f'{out}/deck.pkl', 'rb')) if i not in f]; pickle.dump(deck + [i for i, t in f.items() if t.get('tw_deck') == 'soft'], open(f'{out}/deck.pkl', 'wb'))
-for i in deck: f[i] = {'tw_deck': 'soft'}
+deck = {i: v for i, v in pickle.load(open(f'{out}/deck.pkl', 'rb')).items() if i not in f}; pickle.dump(list(deck) + [i for i, t in f.items() if t.get('tw_deck')], open(f'{out}/deck.pkl', 'wb'))
+for i, v in deck.items(): f[i] = {'tw_deck': v}
 osc = f'{out}/fix.osc'; w = osmium.SimpleWriter(osc, overwrite=True); n = 0
 if f:
     for o in osmium.FileProcessor(pbf, osmium.osm.WAY).with_filter(osmium.filter.IdFilter(f)):
