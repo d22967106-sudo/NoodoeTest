@@ -26,6 +26,7 @@ final class Planner: NSObject, ObservableObject, CLLocationManagerDelegate {
     private let lm = CLLocationManager()
     private let net = NWPathMonitor()
     private var job = 0
+    private var stale = false                  // here 是上次的舊位置
 
     override init() {
         saved = Self.read("saved")
@@ -48,6 +49,7 @@ final class Planner: NSObject, ObservableObject, CLLocationManagerDelegate {
 
     func start() {
         lm.requestWhenInUseAuthorization()
+        if here == nil, let x = lm.location { here = x.coordinate; stale = true }   // 室內沒網路時定位很慢，先用上次的位置
         lm.startUpdatingLocation()
     }
 
@@ -55,8 +57,10 @@ final class Planner: NSObject, ObservableObject, CLLocationManagerDelegate {
         guard let x = locations.last, x.horizontalAccuracy >= 0, x.horizontalAccuracy < 500 else { return }
         let c = x.coordinate
         Task { @MainActor in
+            let old = self.here, was = self.stale
             self.here = c
-            if self.waiting { self.go() }
+            self.stale = false
+            if self.waiting { self.go() } else if was, self.from == nil, self.to != nil, let o = old, kmBetween(o.latitude, o.longitude, c.latitude, c.longitude) > 0.2 { self.go() }
         }
     }
     nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {}
@@ -126,7 +130,7 @@ enum OnlineSearch {
     /// 沒網路或 4 秒沒回應時回傳 nil
     static func find(_ q: String, _ near: CLLocationCoordinate2D) async -> [Place]? {
         #if targetEnvironment(simulator)
-        if SelfTest.env["NT_OFFLINE"] != nil { return nil }
+        if SelfTest.offline { return nil }
         #endif
         let rq = MKLocalSearch.Request()
         rq.naturalLanguageQuery = q
@@ -178,7 +182,7 @@ struct SearchView: View {
             .toolbar { ToolbarItem(placement: .topBarLeading) { Button("關閉") { dismiss() } } }
             .task(id: q) { await look() }
             #if targetEnvironment(simulator)
-            .onAppear { if let t = SelfTest.env["NT_Q"] { focus = false; q = t } }
+            .onAppear { if let t = SelfTest.query { focus = false; q = t } }
             #endif
         }
     }
@@ -411,7 +415,10 @@ struct RouteHome: View {
         if let k = picking {
             pickBar(k)
         } else if p.waiting {
-            ProgressView("等定位中…").padding(.top, 40)
+            VStack(spacing: 10) {
+                ProgressView("等定位中…")
+                Text("室內收不到時，可以點上面的起點自己選。").font(.footnote).foregroundStyle(.secondary)
+            }.padding(.top, 40)
         } else if p.busy {
             ProgressView("算路線中…").padding(.top, 40)
         } else if let e = p.error {
@@ -463,8 +470,8 @@ struct RouteHome: View {
         List {
             VStack(alignment: .leading, spacing: 8) {
                 Text("\(kmText(r.km))・約 \(minText(r.minutes))").font(.title2).bold()
-                Text("\(r.turnCount) 個轉彎・手機算了 \(String(format: "%.2f", Double(r.ms) / 1000)) 秒").font(.caption).foregroundStyle(.secondary)
-                if r.main { warn("有一段圖上的機車道沒接好，路線先畫在主線。騎到那裡請照標誌走機車道。") }
+                Text("\(r.turnCount) 個轉彎・時間不含紅燈和塞車・手機算了 \(String(format: "%.2f", Double(r.ms) / 1000)) 秒").font(.caption).foregroundStyle(.secondary)
+                if r.main { warn("有一段圖上的機車道沒接好，路線先畫在主線。騎到那裡請照標誌走機車道或慢車道。") }
                 if r.ferry { warn("這條路線要搭渡輪。") }
                 if r.gapB > 0.15 { warn("目的地旁邊沒有路，路線只到最近的路，離目的地約 \(kmText(r.gapB))。") }
                 if r.gapA > 0.15 { warn("起點離最近的路約 \(kmText(r.gapA))。") }
@@ -487,7 +494,7 @@ struct RouteHome: View {
             Image(systemName: t.symbol).font(.title3).frame(width: 30).foregroundStyle(Color.accentColor)
             VStack(alignment: .leading, spacing: 2) {
                 Text(t.road.isEmpty ? t.text : "\(t.text)　\(t.road)").foregroundStyle(Color.primary)
-                if t.main { Text("這段請照標誌走機車道").font(.caption).foregroundStyle(Color.orange) }
+                if t.main { Text("這段請走機車道或慢車道").font(.caption).foregroundStyle(Color.orange) }
             }
             Spacer()
             if t.km > 0 { Text("走 \(kmText(t.km))").font(.caption).foregroundStyle(Color.secondary) }
@@ -530,25 +537,39 @@ struct RouteHome: View {
     }
 
     #if targetEnvironment(simulator)
+    /// 走過每個畫面，每張等 GitHub 拍完截圖再換下一張
     private func simulate() async {
-        await SelfTest.run(d)
-        guard let u = SelfTest.env["NT_UI"] else { return }
+        guard SelfTest.env["NT_DIR"] != nil else { return }
         func nap(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1e9)) }
-        await nap(2)
-        switch u {
-        case "route", "turn": p.setTo(Place(name: "台北101", detail: "台北市信義區・景點", lat: 25.0338, lon: 121.5645))
-        case "bridge": p.from = Place(name: "三重", detail: "", lat: 25.0620, lon: 121.4990); p.setTo(Place(name: "台北車站", detail: "台北市中正區・車站", lat: 25.0478, lon: 121.5170))
-        case "long": p.setTo(Place(name: "墾丁大街", detail: "屏東縣恆春鎮・景點", lat: 21.9450, lon: 120.7970))
-        case "sea": p.setTo(Place(name: "海上", detail: "", lat: 25.5, lon: 120.6))
-        case "search": sheet = .to
-        case "pick": picking = .to
-        case "about": about = true
-        default: break
+        SelfTest.say(String(format: "啟動到畫面出現 %.1f 秒，其中開圖檔 %d 毫秒", SelfTest.sinceStart(), d.loadMs))
+        let t0 = Date()
+        await nap(1)
+        SelfTest.say(String(format: "主執行緒延遲 %.1f 秒", -t0.timeIntervalSinceNow - 1))
+        if d.ready { await nap(3); await SelfTest.shot("12again"); SelfTest.say("完成"); exit(0) }
+        await SelfTest.shot("01first")
+        await SelfTest.run(d)
+        func go(_ n: String, _ la: Double, _ lo: Double, _ s: String) async {
+            p.setTo(Place(name: n, detail: "", lat: la, lon: lo))
+            for _ in 0..<60 { await nap(0.5); if p.result != nil || p.error != nil { break } }
+            await nap(5)
+            await SelfTest.shot(s)
         }
-        if u == "turn" {
-            await nap(4)
-            if let t = p.result?.turns.first(where: \.isTurn) { show(t) }
+        await go("台北101", 25.0338, 121.5645, "02route")
+        if let r = p.result {
+            if let t = r.turns.first(where: { $0.main }) ?? r.turns.first(where: \.isTurn) { show(t); await nap(4); await SelfTest.shot("03turn") }
+            report(r); await nap(1)
+            SelfTest.say("回報：" + (UIPasteboard.general.string ?? "沒有").replacingOccurrences(of: "\n", with: "⏎").prefix(420))
         }
+        SelfTest.query = "民權西路站"; sheet = .to; await nap(8); await SelfTest.shot("04search"); sheet = nil; await nap(1.5)
+        SelfTest.offline = true; SelfTest.query = "加油站"; sheet = .to; await nap(4); await SelfTest.shot("05offline"); sheet = nil; await nap(1.5)
+        SelfTest.query = nil; sheet = .from; await nap(3); await SelfTest.shot("06from"); sheet = nil; await nap(1.5)
+        await go("墾丁大街", 21.9450, 120.7970, "07long")
+        await go("海上", 25.5, 120.6, "08sea")
+        await go("綠島", 22.6620, 121.4900, "09nopath")
+        picking = .to; cam = .region(MKCoordinateRegion(center: .init(latitude: 25.0880, longitude: 121.5241), latitudinalMeters: 600, longitudinalMeters: 600)); await nap(5); await SelfTest.shot("10pick"); picking = nil
+        about = true; await nap(2); await SelfTest.shot("11about")
+        SelfTest.say("完成")
+        exit(0)
     }
     #endif
 }

@@ -8,6 +8,22 @@ enum SelfTest {
     static let env = ProcessInfo.processInfo.environment
     static func say(_ s: String) { print("T| " + s); fflush(stdout) }
 
+    static var offline = false
+    static var query: String?
+    /// 通知外面拍截圖，等拍完再繼續
+    static func shot(_ n: String) async {
+        say("SHOT \(n)")
+        let f = (env["NT_DIR"] ?? "") + "/nt_\(n).ok"
+        for _ in 0..<120 { if FileManager.default.fileExists(atPath: f) { return }; try? await Task.sleep(nanoseconds: 500_000_000) }
+    }
+    static func sinceStart() -> Double {
+        var k = kinfo_proc(), n = MemoryLayout<kinfo_proc>.stride
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
+        sysctl(&mib, 4, &k, &n, nil, 0)
+        let t = k.kp_proc.p_un.__p_starttime
+        return Date().timeIntervalSince1970 - Double(t.tv_sec) - Double(t.tv_usec) / 1e6
+    }
+
     static func mem() -> Int {
         var i = task_vm_info_data_t()
         var n = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
@@ -28,7 +44,10 @@ enum SelfTest {
         let watch = d.$state.sink { s in
             if case .working(let a, let v) = s { let x = "\(a)\(Int(v * 10) * 10)%"; if steps.last != x { steps.append(x) } }
         }
-        await d.download()
+        let dl = Task { await d.download() }
+        try? await Task.sleep(nanoseconds: 4_000_000_000)
+        if case .working = d.state { await shot("01down") }
+        await dl.value
         watch.cancel()
         say("下載：\(steps.joined(separator: " → "))")
         say("結果 \(d.state)，花 \(Int(-t0.timeIntervalSinceNow)) 秒，記憶體 \(mem()) MB")
@@ -76,8 +95,6 @@ enum SelfTest {
             say("道路編號：" + Router.shared.ways(z).prefix(200))
         }
         say("最近地點：\(s.nearest(25.0338, 121.5645) ?? "沒有")；記憶體 \(mem()) MB")
-        say("完成")
-        exit(0)
     }
 }
 #endif

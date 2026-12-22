@@ -11,23 +11,18 @@ xcrun simctl install "$D" "$APP" || exit 1
 xcrun simctl privacy "$D" grant location "$ID"; xcrun simctl privacy "$D" grant location-always "$ID"
 xcrun simctl location "$D" set 25.0478,121.5170; xcrun simctl status_bar "$D" override --time 9:41
 L=(-AppleLanguages "(zh-Hant-TW)" -AppleLocale zh_TW)
-shot() { xcrun simctl io "$D" screenshot --type=jpeg "/tmp/$1.jpg" >/dev/null 2>&1; sips -Z 1000 -s formatOptions 50 "/tmp/$1.jpg" --out "/tmp/$1.s.jpg" >/dev/null 2>&1; base64 -i "/tmp/$1.s.jpg" | tr -d '\n' | fold -w 3000 | sed "s/^/IMG $1 /"; echo; }
-ui() { local n=$1 s=$2; shift 2; xcrun simctl terminate "$D" $ID >/dev/null 2>&1; env "$@" xcrun simctl launch "$D" $ID "${L[@]}" >/dev/null || echo "✗ $n 打不開"; sleep "$s"; shot "$n"; }
-ui 01first 8 A=1
-xcrun simctl terminate "$D" $ID >/dev/null 2>&1
-echo "=== 自動測試"
-(sleep 7; shot 01down > /tmp/down.txt) &
-SIMCTL_CHILD_NT_DIR="$PWD/map" perl -e 'alarm 1200; exec @ARGV' xcrun simctl launch --console-pty "$D" $ID "${L[@]}" 2>&1 | grep -v '^$' | tee /tmp/t.txt | cut -c1-1500
-wait; cat /tmp/down.txt
-echo "=== 畫面"
-ui 02route 14 SIMCTL_CHILD_NT_UI=route
-ui 03turn 16 SIMCTL_CHILD_NT_UI=turn
-ui 04search 12 SIMCTL_CHILD_NT_UI=search SIMCTL_CHILD_NT_Q=民權西路站
-ui 05offline 10 SIMCTL_CHILD_NT_UI=search SIMCTL_CHILD_NT_Q=加油站 SIMCTL_CHILD_NT_OFFLINE=1
-ui 06home 8 A=1
-ui 07long 14 SIMCTL_CHILD_NT_UI=long
-ui 08pick 9 SIMCTL_CHILD_NT_UI=pick
-ui 09bridge 12 SIMCTL_CHILD_NT_UI=bridge
-ui 10sea 9 SIMCTL_CHILD_NT_UI=sea
+shot() { xcrun simctl io "$D" screenshot --type=jpeg "/tmp/$1.jpg" >/dev/null 2>&1 </dev/null; sips -Z 1000 -s formatOptions 50 "/tmp/$1.jpg" --out "/tmp/$1.s.jpg" >/dev/null 2>&1 </dev/null; base64 -i "/tmp/$1.s.jpg" | tr -d '\n' | fold -w 3000 | sed "s/^/IMG $1 /"; echo; }
+run() {
+  SIMCTL_CHILD_NT_DIR="$PWD/map" perl -e 'alarm 900; exec @ARGV' xcrun simctl launch --console-pty "$D" $ID "${L[@]}" 2>&1 </dev/null | tr -d '\r' | while IFS= read -r l; do
+    case "$l" in
+      "T| SHOT "*) n=${l#T| SHOT }; shot "$n"; touch "map/nt_$n.ok";;
+      "T|"*) echo "$l" | tee -a /tmp/t.txt | cut -c1-1500;;
+      ?*) echo "$l" | cut -c1-300 >> /tmp/other.txt;;
+    esac
+  done
+}
+echo "=== 自動測試"; run
+echo "=== 重新打開（圖檔已在手機裡）"; run
+echo "=== 其他輸出"; head -30 /tmp/other.txt
 for f in $(ls -t ~/Library/Logs/DiagnosticReports/NoodoeTest* 2>/dev/null | head -2); do echo "=== 閃退 $f"; head -c 6000 "$f"; done
-sleep 1; grep -q '完成' /tmp/t.txt && ! grep -q '✗' /tmp/t.txt
+[ "$(grep -c '完成' /tmp/t.txt)" = 2 ] && ! grep -q '✗' /tmp/t.txt

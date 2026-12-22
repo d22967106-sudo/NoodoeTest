@@ -38,8 +38,11 @@ final class MapData: ObservableObject {
 
     init() { load() }
 
+    private(set) var loadMs = 0
     /// 檢查手機裡有沒有完整的圖檔
     func load() {
+        let t0 = Date()
+        defer { loadMs = Int(-t0.timeIntervalSinceNow * 1000) }
         guard let d = try? Data(contentsOf: Self.metaURL), let m = try? JSONDecoder().decode(MapMeta.self, from: d) else { state = .none; return }
         for f in m.files where Self.size(Self.dir.appendingPathComponent(f.name)) != f.size { state = .none; return }
         OfflineSearch.shared = OfflineSearch(Self.db)
@@ -96,6 +99,9 @@ final class MapData: ObservableObject {
             load()
             if !ready { throw Err("圖檔不完整，請再下載一次") }
         } catch {
+            for n in (try? FileManager.default.contentsOfDirectory(atPath: Self.dir.path)) ?? [] where n.hasSuffix(".new") || n.hasSuffix(".gz") {
+                try? FileManager.default.removeItem(at: Self.dir.appendingPathComponent(n))   // 沒完成的暫存檔
+            }
             state = .failed(error.localizedDescription)
         }
     }
