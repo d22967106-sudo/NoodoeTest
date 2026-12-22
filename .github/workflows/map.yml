@@ -5,7 +5,7 @@ on:
   push:
     paths: ['map/**', '.github/workflows/map.yml']
 permissions:
-  contents: read
+  contents: write
 jobs:
   map:
     runs-on: ubuntu-latest
@@ -33,3 +33,9 @@ jobs:
           path: |
             out/tiles.tar.gz
             out/search.sqlite.gz
+      - name: 上架給 App 下載
+        env: {GH_TOKEN: '${{ github.token }}'}
+        run: |
+          python map/meta.py out
+          gh release view map >/dev/null 2>&1 || gh release create map --latest=false --title "台灣離線圖檔" --notes "NoodoeTest 的離線路線圖和地點資料，由 GitHub Actions 自動產生。資料 © OpenStreetMap contributors，ODbL 1.0。"
+          gh release upload map out/tiles.tar.gz out/search.sqlite.gz out/map.json --clobber

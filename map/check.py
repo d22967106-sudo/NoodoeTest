@@ -80,3 +80,4 @@ for r in rows(st):
     ok = [i for i, x in enumerate(res) if km(la, lo, x[4], x[5]) <= tol]; m = '◯' if ok and ok[0] == 0 else '△' if ok else '✗'; cnt[m] += 1
     print(m, q, '｜', '；'.join(f'{x[1]}〔{x[3]}{x[2]} {km(la, lo, x[4], x[5]):.1f}km〕' for x in res[:1 if m == '◯' else 3]))
 print('搜尋', dict(cnt), f'平均 {1000*sum(ts)/max(1,len(ts)):.0f}ms 最慢 {1000*max(ts or [0]):.0f}ms')
+if bad or cnt['✗'] > 2: sys.exit('檢查沒過，不上架')
