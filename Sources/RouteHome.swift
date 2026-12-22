@@ -392,6 +392,9 @@ struct RouteHome: View {
         .sheet(item: $sheet) { k in SearchView(kind: k, p: p) { picking = k; tall = false } }
         .sheet(isPresented: $about) { AboutView(d: d).presentationDetents([.medium, .large]) }
         .onChange(of: p.result?.id) { _, _ in fit() }
+        .onChange(of: p.here == nil) { _, none in   // 第一次抓到位置就把地圖移過去
+            if !none, let h = p.here, p.result == nil, picking == nil { cam = .region(MKCoordinateRegion(center: h, latitudinalMeters: 1500, longitudinalMeters: 1500)) }
+        }
         #if targetEnvironment(simulator)
         .task { await simulate() }
         #endif
@@ -451,8 +454,8 @@ struct RouteHome: View {
         Map(position: $cam) {
             UserAnnotation()
             if let r = p.result {
-                MapPolyline(coordinates: r.line).stroke(.white, lineWidth: 10)
-                MapPolyline(coordinates: r.line).stroke(Tea.accent, lineWidth: 6)
+                MapPolyline(coordinates: r.line).stroke(.white, style: StrokeStyle(lineWidth: 10, lineCap: .round, lineJoin: .round))
+                MapPolyline(coordinates: r.line).stroke(Tea.accent, style: StrokeStyle(lineWidth: 6, lineCap: .round, lineJoin: .round))
                 ForEach(r.turns.filter(\.isTurn)) { t in
                     Annotation("", coordinate: t.at) { Circle().fill(.white).frame(width: 9, height: 9).overlay(Circle().stroke(Tea.accent, lineWidth: 2.5)) }
                 }

@@ -27,7 +27,7 @@ struct ContentView: View {
             Text("儀表測試（0.8.2 的功能）").font(.headline)
             if !m.stage.isEmpty { Text(m.stage).font(.title3).bold().multilineTextAlignment(.center) }
             HStack {
-                Button("開始測試") { Task { await m.navTest() } }
+                Button { Task { await m.navTest() } } label: { Text("開始測試").foregroundStyle(.white) }
                     .buttonStyle(.borderedProminent).disabled(m.busy)
                 Button("只校時") { Task { await m.syncOnly() } }
                     .buttonStyle(.bordered).disabled(m.busy)
