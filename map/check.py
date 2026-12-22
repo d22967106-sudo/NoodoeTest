@@ -62,8 +62,8 @@ def survey(title, P, N):
             far += 1; worst.append((m - cl, m, cl, lab(a[2]), lab(b[2]), [f'{k[0]} {k[1]}#{k[2]}' for k, v in cc.most_common(4)]))
             for k in {(k[0], k[1]) for k in cc}: names[k] += 1; ex.setdefault(k, set()).update(x[2] for x in cc if x[:2] == k)
     print(f'== {title}抽查 {n} 組（2–12 公里）：機車比汽車多繞 30% 且 2km 以上 {far} 組；走到主線（機車道沒接上）{main} 組')
-    for k, v in names.most_common(22): print(f'  {v:3d} {k[0]} {k[1]} 例#{sorted(ex[k])[:3]}')
-    for x in sorted(worst, reverse=True)[:14]: print(f'  多{x[0]:.1f}km（{x[1]:.1f}／{x[2]:.1f}）{x[3]}→{x[4]}：' + '；'.join(x[5]))
+    for k, v in names.most_common(16): print(f'  {v:3d} {k[0]} {k[1]} 例#{sorted(ex[k])[:3]}')
+    for x in sorted(worst, reverse=True)[:12]: print(f'  多{x[0]:.1f}km（{x[1]:.1f}／{x[2]:.1f}）{x[3]}→{x[4]}：' + '；'.join(x[5]))
 survey('全台', P, 3000); survey('大台北', [p for p in P if 24.95 < p[0] < 25.1 and 121.38 < p[1] < 121.62], 2000)
 print('== 離線搜尋（◯＝第 1 筆就對、△＝前 5 筆有、✗＝沒找到）'); S = Search(f'{out}/search.sqlite'); cnt = collections.Counter(); ts = []
 for r in rows(st):

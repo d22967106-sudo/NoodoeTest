@@ -59,7 +59,7 @@ def locate(xs, ys):
     return res
 
 # 2. 掃描門牌、地點、道路
-addr, roads, ways, geo, byname, areas, n_addr, samples = {}, {}, {}, {}, {}, [], 0, []
+addr, roads, ways, geo, tagged, areas, n_addr, samples = {}, {}, {}, {}, {}, [], 0, []
 AREAS = [l.split('\t') for l in open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'areas.tsv'), encoding='utf8').read().splitlines() if l and l[0] != '#']
 SKIP_WAY = {'platform', 'proposed', 'construction', 'bus_stop', 'services', 'rest_area'}
 LINK = ('motorway', 'motorway_link', 'trunk', 'trunk_link')
@@ -86,7 +86,7 @@ for o in osmium.FileProcessor(pbf, NODE | WAY).with_locations().with_filter(KeyF
         if hw in LINK or mr or mc or cd or mp or g('bridge') or g('tunnel') or any(w in nm for w in FAST):
             ways[o.id] = (hw, nm, g('ref') or '', mr, mc, cd, g('bridge') or '', g('tunnel') or '', g('lanes') or '', car, L, mp)
         lane = ((mc in ('yes', 'designated') or mp in ('yes', 'designated')) and car == 'no') or any(x in nm for x in ('機車道', '機慢車', '機車專用', '機踏車'))
-        if nm and g('oneway') in ('yes', '-1') and hw not in LINK and hw not in ('footway', 'steps', 'cycleway', 'path'): byname.setdefault(nm, []).append((o.id, pts, not banned(hw, nm, mr, mc, cd, mp)))
+        if mc or cd or mp: tagged[o.id] = (g('oneway') == 'yes', pts)
         if lane or (g('bridge') and L > 60 and hw in ('primary', 'secondary', 'tertiary', 'trunk', 'primary_link', 'secondary_link')): geo[o.id] = (lane, g('oneway') or '', pts)
         for a in AREAS:
             m = pts[len(pts) // 2]
@@ -186,18 +186,28 @@ ln = [(i, v) for i, v in geo.items() if v[0]]; gl = [shapely.LineString(XY(v[2])
 near = lambda p, d: ((j, gl[j]) for j in tree.query(p, 'dwithin', d))
 for i, (lane, ow, pts) in geo.items():
     w = ways.get(i)
-    if lane or not w or w[6] in ('', 'no') or w[3] == 'yes' or w[0] in ('motorway', 'motorway_link') or w[4] == 'designated' or w[11] in ('yes', 'designated'): continue
+    if lane or not w or w[6] in ('', 'no') or (w[3] == 'yes' and '橋' not in w[1]) or w[0] in ('motorway', 'motorway_link') or w[4] == 'designated' or w[11] in ('yes', 'designated'): continue
     r = why(w)
     if (r and any(x in w[1] for x in FAST)) or (w[0] in ('trunk', 'trunk_link') and '橋' not in w[1]) or (EXP.match(w[2]) and '橋' not in w[1]): continue
     f, j = beside(pts, near, 18, lambda j: ln[j][1][1] != 'yes')
     if f > .6: soft[i] = '旁邊機車道 ' + (ways.get(ln[j][0], ('', ''))[1] or '(無名)')
-for i, w in ways.items():
-    if i in soft or w[0] in LINK or w[3] == 'yes' or why(w) not in ('禁行機車', '限250cc以上', '分時段禁行') or w[1] not in byname or any(x in w[1] for x in FAST) or EXP.match(w[2]) or w[2] == '63': continue
-    me = [v for v in byname[w[1]] if v[0] == i]; ok = [(v[0], shapely.LineString(XY(v[1]))) for v in byname[w[1]] if v[2]]
-    if me and ok:
-        f, j = beside(me[0][1], lambda p, d: ((k, l) for k, l in ok if l.distance(p) <= d), 32, lambda j: False)
-        if f > .6: soft[i] = '同名慢車道'
-table('主線改成提高成本（不擋死）', [((x.split(' ')[0], ways[i][0], ways[i][2], ways[i][1], why(ways[i]) or '沒標'), ways[i][10]) for i, x in soft.items()], 45)
+todo = {i: tagged[i] for i, w in ways.items() if i not in soft and i in tagged and w[0] not in LINK and w[3] != 'yes' and why(w) in ('禁行機車', '限250cc以上', '分時段禁行') and not any(x in w[1] for x in FAST) and not EXP.match(w[2]) and w[2] != '63'}
+cell = lambda p: (int(p[0] * 200), int(p[1] * 200)); cells = {(a + x, b + y) for _, pts in todo.values() for a, b in map(cell, pts) for x in (-1, 0, 1) for y in (-1, 0, 1)}; al = []
+ROAD = {'primary', 'secondary', 'tertiary', 'unclassified', 'residential', 'service', 'living_street', 'primary_link', 'secondary_link', 'tertiary_link'}
+for o in osmium.FileProcessor(pbf, NODE | WAY).with_locations().with_filter(EntityFilter(WAY)).with_filter(KeyFilter('highway')):
+    g = o.tags.get
+    if g('highway') not in ROAD or len(o.nodes) < 2 or o.id in soft: continue
+    try: pts = [(n.lat, n.lon) for n in o.nodes]
+    except osmium.InvalidLocationError: continue
+    if (cell(pts[0]) in cells or cell(pts[-1]) in cells or cell(pts[len(pts) // 2]) in cells) and g('access') not in ('no', 'private') and not banned(g('highway'), g('name') or '', g('motorroad') or '', g('motorcycle') or '', g('motorcycle:conditional') or '', g('moped') or ''):
+        al.append((g('oneway') == 'yes', shapely.LineString(XY(pts))))
+al = al or [(False, shapely.LineString([(0, 0), (1, 1)]))]; t2 = shapely.STRtree([l for _, l in al]); near2 = lambda p, d: ((j, al[j][1]) for j in t2.query(p, 'dwithin', d))
+for i, (one, pts) in todo.items():
+    if len(pts) > 1:
+        f, j = beside(pts, near2, 35, (lambda j: not al[j][0]) if one else (lambda j: True))
+        if f > .6: soft[i] = '旁邊一般道路'
+log('明文禁行的路', len(todo), '附近道路', len(al))
+table('主線改成提高成本（不擋死）', [((x.split(' ')[0], ways[i][0], ways[i][2], ways[i][1], why(ways[i]) or '沒標'), ways[i][10]) for i, x in soft.items()], 12)
 pickle.dump(sorted(soft), open(f'{out}/deck.pkl', 'wb'))
 last = None
 for a in sorted(areas, key=lambda x: (x[0], x[1], -x[3])):

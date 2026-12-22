@@ -69,6 +69,13 @@ function tw_scooter(kv)
     -- 快速公路、市區快速道路（trunk）只有標明機車專用才放行；標 yes 的多半是指大型重機
     ban = hw == "trunk" or hw == "trunk_link" or (tw_has(name, TW_FAST) and not tw_has(name, TW_SIDE))
   end
+  local car = kv["motorcar"] or kv["motor_vehicle"] or kv["vehicle"]
+  if not ban and kv["service"] == nil and kv["access"] ~= "private"
+     and (tw_has(name, TW_LANE) or (car == "no" and (mp == "designated" or mp == "yes" or tag == "designated" or tag == "yes")))
+     and (hw == "service" or hw == "unclassified" or hw == "residential" or hw == "living_street") then
+    kv["highway"] = "tertiary"                   -- 機車道常畫成 service，速度會被低估，改用一般道路計算
+    if kv["maxspeed"] == nil then kv["maxspeed"] = "40" end
+  end
   if ban or allow then
     kv["motorcycle"] = ban and "no" or "designated"
     kv["motorcycle:forward"] = nil
