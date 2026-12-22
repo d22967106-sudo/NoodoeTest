@@ -1,5 +1,5 @@
 """算路線＋整理轉彎。App 的 Sources/Router.swift 照這份寫，兩邊要一起改。
-1. 有迴轉時，避開迴轉點重算；多走不遠就用新的（機車在大路迴轉多半不行）
+1. 有迴轉（包括在路口連兩個左轉繞回同一條路）時，避開迴轉點重算；多走不遠就用新的（機車在大路迴轉多半不行）
 2. 30 公尺內「左轉又右轉」回到同一條路（快慢車道互換）併成直走；15 公尺內連兩個彎併成一個"""
 import math
 OPT = {'motorcycle': {'top_speed': 80, 'use_ferry': 0.1, 'use_tracks': 0, 'use_trails': 0, 'use_living_streets': 0.1, 'use_tolls': 0}}
@@ -29,17 +29,22 @@ def ask(act, a, b, avoid=()):
     q = {'locations': [{'lat': a[0], 'lon': a[1], 'radius': 40}, {'lat': b[0], 'lon': b[1], 'radius': 40}], 'costing': 'motorcycle', 'costing_options': OPT, 'directions_type': 'maneuvers', 'roundabout_exits': False}
     if avoid: q['exclude_locations'] = [{'lat': x[0], 'lon': x[1]} for x in avoid]
     return act.route(q)['trip']
+def names(m): return set((m.get('begin_street_names') or []) + (m.get('street_names') or []))
+def back(p, m, z, L):
+    """m、z 兩個彎同方向、隔不到 60 公尺，又回到同一條路＝其實是迴轉"""
+    return m['type'] in SIDE and z['type'] in SIDE and SIDE[m['type']] == SIDE[z['type']] and m['length'] <= .06 and bool(names(p) & names(z)) and abs(diff(bearing(L[z['begin_shape_index']], along(L, z['begin_shape_index'], 1)), bearing(along(L, m['begin_shape_index'], -1), L[m['begin_shape_index']]))) > 150
 def uturns(t, L):
     """每個迴轉「橫越分隔島」那一小段的中點"""
-    o = []
-    for m in t['legs'][0]['maneuvers']:
+    o = []; ms = t['legs'][0]['maneuvers']; mid = lambda j: ((L[j][0] + L[j + 1][0]) / 2, (L[j][1] + L[j + 1][1]) / 2) if j + 1 < len(L) else L[j]
+    for i, m in enumerate(ms):
+        k = j = m['begin_shape_index']
+        if 0 < i < len(ms) - 2 and back(ms[i - 1], m, ms[i + 1], L): o.append(mid(k)); continue
         if m['type'] not in (12, 13): continue
-        k = j = m['begin_shape_index']; h = bearing(along(L, k, -1), L[k]); s = 0; hit = False
+        h = bearing(along(L, k, -1), L[k]); s = 0; hit = False
         while j + 1 < len(L) and s < .06:
             if 50 < abs(diff(bearing(L[j], L[j + 1]), h)) < 130: hit = True; break
             s += km(*L[j], *L[j + 1]); j += 1
-        if not hit: j = k
-        o.append(((L[j][0] + L[j + 1][0]) / 2, (L[j][1] + L[j + 1][1]) / 2) if j + 1 < len(L) else L[k])
+        o.append(mid(j if hit else k))
     return o
 def best(act, a, b):
     t = ask(act, a, b); L = decode(t['legs'][0]['shape']); u = uturns(t, L)
@@ -58,17 +63,19 @@ def kind(d):
     a = abs(d); r = d > 0
     return 8 if a < 25 else (9 if r else 16) if a < 55 else (10 if r else 15) if a <= 130 else (11 if r else 14)
 def tidy(ms, L):
-    ms = [dict(type=m['type'], length=m['length'], b=m['begin_shape_index'], names=set((m.get('begin_street_names') or []) + (m.get('street_names') or [])), all=(m.get('begin_street_names') or []) + (m.get('street_names') or []), main=bool(m.get('toll')), exit=m.get('roundabout_exit_count')) for m in ms]
+    ms = [dict(m, b=m['begin_shape_index'], names=names(m), all=(m.get('begin_street_names') or []) + (m.get('street_names') or []), main=bool(m.get('toll')), exit=m.get('roundabout_exit_count')) for m in ms]
     out = [ms[0]]; i = 1; last = len(ms) - 1
     while i <= last:
         m = ms[i]; z = ms[i + 1] if i + 1 < last else None
+        if z and back(out[-1], m, z, L):
+            ms[i + 1] = dict(z, type=12 if SIDE[m['type']] > 0 else 13, b=m['b'], begin_shape_index=m['b'], length=m['length'] + z['length'], main=m['main'] | z['main']); i += 1; continue
         if z and m['type'] in SIDE and z['type'] in SIDE and m['length'] <= .0305:
             p = out[-1]; same = bool(p['names'] & z['names']); d = diff(bearing(L[z['b']], along(L, z['b'], 1)), bearing(along(L, m['b'], -1), L[m['b']])); fork = m['type'] in FORK or z['type'] in FORK
             if same and not fork and SIDE[m['type']] != SIDE[z['type']] and abs(d) < 40:
                 p['length'] += m['length'] + z['length']; p['main'] |= m['main'] | z['main']; i += 2; continue
             k = kind(d)
             if m['length'] <= .0155 and abs(d) <= 165 and not (k == 8 and fork):
-                ms[i + 1] = dict(z, type=k, b=m['b'], length=m['length'] + z['length'], main=m['main'] | z['main']); i += 1; continue
+                ms[i + 1] = dict(z, type=k, b=m['b'], begin_shape_index=m['b'], length=m['length'] + z['length'], main=m['main'] | z['main']); i += 1; continue
         out.append(m); i += 1
     return out
 def hooks(db):

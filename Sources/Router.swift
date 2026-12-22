@@ -96,19 +96,34 @@ final class Router: @unchecked Sendable {
     private static let side: [Int: Int] = [9: 1, 10: 1, 11: 1, 18: 1, 20: 1, 23: 1, 14: -1, 15: -1, 16: -1, 19: -1, 21: -1, 24: -1]
     private static let fork: Set<Int> = [18, 19, 20, 21, 23, 24]
 
+    private struct Step { var type: Int, km: Double, b: Int, names: [String], main: Bool, exit: Int? }
+    private static func steps(_ m: [Resp.Man]) -> [Step] {
+        m.map { Step(type: $0.type, km: $0.length, b: $0.begin_shape_index, names: ($0.begin_street_names ?? []) + ($0.street_names ?? []), main: $0.toll ?? false, exit: $0.roundabout_exit_count) }
+    }
+    /// 兩個彎同方向、隔不到 60 公尺，又回到同一條路＝其實是迴轉
+    private static func back(_ p: Step, _ m: Step, _ z: Step, _ l: [CLLocationCoordinate2D]) -> Bool {
+        guard let a = side[m.type], let b = side[z.type], a == b, m.km <= 0.06, !Set(p.names).isDisjoint(with: z.names) else { return false }
+        return abs(diff(bearing(l[z.b], along(l, z.b, 1)), bearing(along(l, m.b, -1), l[m.b]))) > 150
+    }
     /// 每個迴轉「橫越分隔島」那一小段的中點
-    private static func uturns(_ m: [Resp.Man], _ l: [CLLocationCoordinate2D]) -> [CLLocationCoordinate2D] {
-        m.filter { $0.type == 12 || $0.type == 13 }.map { (x: Resp.Man) -> CLLocationCoordinate2D in
-            let k = x.begin_shape_index, h = bearing(along(l, k, -1), l[k])
-            var j = k, s = 0.0, hit = false
+    private static func uturns(_ ms: [Step], _ l: [CLLocationCoordinate2D]) -> [CLLocationCoordinate2D] {
+        func mid(_ j: Int) -> CLLocationCoordinate2D {
+            j + 1 < l.count ? CLLocationCoordinate2D(latitude: (l[j].latitude + l[j + 1].latitude) / 2, longitude: (l[j].longitude + l[j + 1].longitude) / 2) : l[j]
+        }
+        var o: [CLLocationCoordinate2D] = []
+        for (i, m) in ms.enumerated() {
+            if i > 0, i < ms.count - 2, back(ms[i - 1], m, ms[i + 1], l) { o.append(mid(m.b)); continue }
+            guard m.type == 12 || m.type == 13 else { continue }
+            let h = bearing(along(l, m.b, -1), l[m.b])
+            var j = m.b, s = 0.0, hit = false
             while j + 1 < l.count, s < 0.06 {
                 let d = abs(diff(bearing(l[j], l[j + 1]), h))
                 if d > 50, d < 130 { hit = true; break }
                 s += km(l[j], l[j + 1]); j += 1
             }
-            if !hit { j = k }
-            return j + 1 < l.count ? .init(latitude: (l[j].latitude + l[j + 1].latitude) / 2, longitude: (l[j].longitude + l[j + 1].longitude) / 2) : l[k]
+            o.append(mid(hit ? j : m.b))
         }
+        return o
     }
 
     /// 有迴轉時避開迴轉點重算，多走不遠就用新的
@@ -117,7 +132,7 @@ final class Router: @unchecked Sendable {
         guard let g = t.legs.first else { throw Err("算路線失敗：沒有結果") }
         let l = Self.decode(g.shape)
         guard let end = l.last else { throw Err("算路線失敗：沒有結果") }
-        var u = Self.uturns(g.maneuvers, l)
+        var u = Self.uturns(Self.steps(g.maneuvers), l)
         if u.isEmpty { return (t, l) }
         let far = Self.km(b, end)
         var top = (n: u.count, time: 0.0, trip: t, line: l), avoid: [CLLocationCoordinate2D] = []
@@ -126,7 +141,7 @@ final class Router: @unchecked Sendable {
             guard let x = try? ask(a, b, avoid), let xg = x.legs.first else { break }
             let m = Self.decode(xg.shape)
             guard let e = m.last else { break }
-            u = Self.uturns(xg.maneuvers, m)
+            u = Self.uturns(Self.steps(xg.maneuvers), m)
             let ok = x.summary.length <= t.summary.length + 1.5 && x.summary.time <= t.summary.time + 180 && Self.km(b, e) <= far + 0.03
             if ok, (u.count, x.summary.time) < (top.n, top.time) { top = (u.count, x.summary.time, x, m) }
             if u.isEmpty { break }
@@ -134,18 +149,23 @@ final class Router: @unchecked Sendable {
         return (top.trip, top.line)
     }
 
-    private struct Step { var type: Int, km: Double, b: Int, names: [String], main: Bool, exit: Int? }
     private static func kind(_ d: Double) -> Int {
         let a = abs(d), r = d > 0
         return a < 25 ? 8 : a < 55 ? (r ? 9 : 16) : a <= 130 ? (r ? 10 : 15) : (r ? 11 : 14)
     }
     /// 快慢車道互換（30 公尺內左轉又右轉回同一條路）併成直走；15 公尺內連兩個彎併成一個
     private static func tidy(_ m: [Resp.Man], _ l: [CLLocationCoordinate2D]) -> [Step] {
-        var ms = m.map { Step(type: $0.type, km: $0.length, b: $0.begin_shape_index, names: ($0.begin_street_names ?? []) + ($0.street_names ?? []), main: $0.toll ?? false, exit: $0.roundabout_exit_count) }
+        var ms = steps(m)
         guard var last = ms.first else { return [] }
         var out: [Step] = [], i = 1
         while i < ms.count {
             let x = ms[i]
+            if i + 1 < ms.count - 1, back(last, x, ms[i + 1], l) {
+                let z = ms[i + 1]
+                ms[i + 1] = Step(type: side[x.type] == 1 ? 12 : 13, km: x.km + z.km, b: x.b, names: z.names, main: x.main || z.main, exit: z.exit)
+                i += 1
+                continue
+            }
             if i + 1 < ms.count - 1, x.km <= 0.0305, let sx = side[x.type], let sz = side[ms[i + 1].type] {
                 let z = ms[i + 1], same = !Set(last.names).isDisjoint(with: z.names), f = fork.contains(x.type) || fork.contains(z.type)
                 let d = diff(bearing(l[z.b], along(l, z.b, 1)), bearing(along(l, x.b, -1), l[x.b]))
