@@ -1,10 +1,10 @@
 """從 OpenStreetMap 台灣資料抽出離線搜尋資料庫和道路限制表，並印出機車規則統計
 用法：extract.py 資料.osm.pbf 輸出資料夾"""
-import collections, gzip, os, pickle, sqlite3, struct, sys, time, zlib
+import collections, gzip, math, os, pickle, re, sqlite3, struct, sys, time, zlib
 import numpy as np, osmium, shapely
 from osmium.osm import NODE, WAY, AREA
 from osmium.filter import KeyFilter, EntityFilter
-from twlib import norm, norm_addr, norm_num, banned, cc_rule, kind_of, UNNAMED, FAST
+from twlib import norm, norm_addr, norm_num, banned, cc_rule, kind_of, station, UNNAMED, FAST
 pbf, out = sys.argv[1], sys.argv[2]
 os.makedirs(out, exist_ok=True); T0 = time.time()
 def log(*a): print(f'[{time.time()-T0:5.0f}s]', *a, flush=True)
@@ -28,6 +28,8 @@ def add_place(t, lat, lon):
     k = kind_of(t)
     if not k: return
     n, key = names(t)
+    if k[0] == '車站' and t.get('name'):
+        n, ks = station(t); key = '|'.join(dict.fromkeys([norm(x) for x in ks] + key.split('|')))
     if not n:
         if k[0] not in UNNAMED: return
         n, key = k[0], norm(k[0])
@@ -57,7 +59,8 @@ def locate(xs, ys):
     return res
 
 # 2. 掃描門牌、地點、道路
-addr, roads, ways, n_addr, samples = {}, {}, {}, 0, []
+addr, roads, ways, geo, areas, n_addr, samples = {}, {}, {}, {}, [], 0, []
+AREAS = [l.split('\t') for l in open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'areas.tsv'), encoding='utf8').read().splitlines() if l and l[0] != '#']
 SKIP_WAY = {'platform', 'proposed', 'construction', 'bus_stop', 'services', 'rest_area'}
 LINK = ('motorway', 'motorway_link', 'trunk', 'trunk_link')
 for o in osmium.FileProcessor(pbf, NODE | WAY).with_locations().with_filter(KeyFilter('name', 'addr:housenumber', 'highway', 'amenity', 'shop')):
@@ -81,6 +84,12 @@ for o in osmium.FileProcessor(pbf, NODE | WAY).with_locations().with_filter(KeyF
         L = osmium.geom.haversine_distance(o.nodes)
         if hw in LINK or mr or mc or cd or g('bridge') or g('tunnel') or any(w in nm for w in FAST):
             ways[o.id] = (hw, nm, g('ref') or '', mr, mc, cd, g('bridge') or '', g('tunnel') or '', g('lanes') or '', g('motorcar') or g('motor_vehicle') or '', L)
+        lane = (mc in ('yes', 'designated') and (g('motorcar') or g('motor_vehicle')) == 'no') or '機車道' in nm or '機慢車' in nm or '機車專用' in nm
+        if lane or (g('bridge') and L > 60 and hw in ('primary', 'secondary', 'tertiary', 'trunk', 'primary_link', 'secondary_link')): geo[o.id] = (lane, g('oneway') or '', pts)
+        for a in AREAS:
+            m = pts[len(pts) // 2]
+            if float(a[1]) <= m[0] <= float(a[3]) and float(a[2]) <= m[1] <= float(a[4]) and re.search(a[5], nm + '|' + (g('ref') or '') + ('|機' if lane else '')):
+                areas.append((a[0], nm or '(無名)', hw, L, o.id, ' '.join(f'{k}={g(k)}' for k in ('ref', 'lanes', 'oneway', 'motorcycle', 'motorcycle:conditional', 'motorroad', 'motorcar', 'motor_vehicle', 'access', 'vehicle', 'bicycle', 'service', 'bridge', 'layer') if g(k))))
         if nm and hw not in LINK and hw not in ('footway', 'steps', 'cycleway', 'path', 'corridor'):
             m = pts[len(pts) // 2]
             for p in nm.split(';'):
@@ -89,6 +98,12 @@ for o in osmium.FileProcessor(pbf, NODE | WAY).with_locations().with_filter(KeyF
         s = pts[::max(1, len(pts) // 40)]; add_place(t, sum(p[0] for p in s) / len(s), sum(p[1] for p in s) / len(s))
 log('門牌', f'{n_addr:,}', '街道鍵', f'{len(addr):,}', '不重複門牌', f'{sum(map(len, addr.values())):,}', '地點', f'{len(places):,}', '路名', f'{len(roads):,}')
 for s in samples[:3]: print('  門牌範例', {k: v for k, v in s.items() if k.startswith('addr:')})
+
+blank = {norm(d[0]): i for i, d in enumerate(dist) if not d[4]}; full = {}
+for ct, di, _ in addr:
+    if ct and (ct, di) not in D and di in blank: full[di] = ct
+for di, ct in full.items(): dist[blank[di]][4] = ct.replace('台', '臺', 1); D[(ct, di)] = blank[di]
+log('補上縣市的區', len(full), '還沒有縣市的區', [d[0] for d in dist if not d[4]][:8])
 
 # 3. 寫入資料庫
 db = f'{out}/search.sqlite'
@@ -141,10 +156,27 @@ def table(title, rows, top=40):
     print(f'== {title}：{len(g)} 組、{sum(g.values())/1000:.0f} km')
     for k, L in sorted(g.items(), key=lambda x: -x[1])[:top]: print(f'  {L/1000:6.1f}km', ' | '.join(k))
 W = [(w, banned(w[0], w[1], w[3], w[4], w[5])) for w in ways.values()]
-table('擋掉的原因 × 道路等級', [((r, w[0]), w[10]) for w, r in W if r], 30)
-table('快速公路（motorroad）卻標機車可走：規則會擋', [((w[0], w[2], w[1], w[4], w[5]), w[10]) for w, r in W if w[3] == 'yes' and w[4] in ('yes', 'designated', 'permissive')], 25)
-table('trunk 沒有擋掉的路', [((w[2], w[1], 'mc=' + w[4], w[5]), w[10]) for w, r in W if w[0] == 'trunk' and not r], 45)
-table('一般道路因 250cc 條件被擋', [((w[0], w[2], w[1], w[5]), w[10]) for w, r in W if r == '限250cc以上' and w[0] not in LINK], 25)
-table('只靠名稱擋掉', [((w[0], w[2], w[1]), w[10]) for w, r in W if r == '名稱是快速道路'], 25)
-table('排氣量條件：明確可以走', [((w[0], w[2], w[1], w[4], w[5]), w[10]) for w, r in W if cc_rule(w[5]) == 'yes'], 10)
+table('擋掉的原因 × 道路等級', [((r, w[0]), w[10]) for w, r in W if r], 16)
+table('trunk 放行的路', [((w[0], w[2], w[1], 'mc=' + w[4], w[5]), w[10]) for w, r in W if w[0] in ('trunk', 'trunk_link') and not r], 20)
+table('分時段禁行', [((w[0], w[1], w[5]), w[10]) for w, r in W if r == '分時段禁行'], 12)
+# 橋的主線旁邊另有同方向機車道：機車多半不能走主線
+XY = lambda p: [(b * 101700, a * 110574) for a, b in p]
+ln = [(i, v) for i, v in geo.items() if v[0]]; gl = [shapely.LineString(XY(v[2])) for _, v in ln]; tree = shapely.STRtree(gl); cand = []
+for i, (lane, ow, pts) in geo.items():
+    w = ways.get(i)
+    if lane or not w or banned(w[0], w[1], w[3], w[4], w[5]) or w[4] in ('yes', 'designated') or w[6] in ('', 'no'): continue
+    g = shapely.LineString(XY(pts)); n = max(3, int(g.length / 20)); hit = 0; who = collections.Counter()
+    for k in range(n):
+        d = g.length * (k + .5) / n; p, q = g.interpolate(d), g.interpolate(min(g.length, d + 5)); h = math.atan2(q.y - p.y, q.x - p.x)
+        for j in tree.query(p, 'dwithin', 16):
+            e = gl[j].project(p); a, b = gl[j].interpolate(max(0, e - 3)), gl[j].interpolate(e + 3); c = math.cos(h - math.atan2(b.y - a.y, b.x - a.x))
+            if c > .8 or (c < -.8 and ln[j][1][1] != 'yes'): hit += 1; who[ways.get(ln[j][0], ('', '?'))[1] or '(無名)'] += 1; break
+    if hit / n > .6: cand.append((i, w, who.most_common(1)[0][0]))
+table('主線旁另有機車道的橋（主線沒標禁行）', [((w[0], w[2], w[1], '旁邊：' + x), w[10]) for i, w, x in cand], 60)
+pickle.dump([i for i, _, _ in cand], open(f'{out}/deck.pkl', 'wb'))
+last = None
+for a in sorted(areas, key=lambda x: (x[0], x[1], -x[3])):
+    if a[0] != last: print(f'== 區域 {a[0]}'); last = a[0]; seen_a = collections.Counter()
+    seen_a[a[1:3] + (a[5],)] += 1
+    if seen_a[a[1:3] + (a[5],)] <= 2: print(f'  {a[1]} [{a[2]}] {a[3]:.0f}m #{a[4]} {a[5]}')
 log('完成')

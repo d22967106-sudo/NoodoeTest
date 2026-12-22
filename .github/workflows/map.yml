@@ -21,6 +21,8 @@ jobs:
           curl -fsSL --retry 5 -o tw.osm.pbf https://download.geofabrik.de/asia/taiwan-latest.osm.pbf
           curl -fsSL --retry 5 -o graph.lua https://raw.githubusercontent.com/valhalla/valhalla/$VALHALLA/lua/graph.lua
           ls -l tw.osm.pbf graph.lua
+      - name: 官方禁行清單
+        run: python map/official.py || true
       - name: 搜尋資料
         run: python map/extract.py tw.osm.pbf out
       - name: 圖檔

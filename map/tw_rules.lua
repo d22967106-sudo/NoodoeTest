@@ -23,6 +23,11 @@ local function tw_cc_rule(v)
   if hit then return "yes" else return "no" end
 end
 
+-- 分時段禁行（例如忠孝西路 06:00-23:00）：離線不看時間，一律當成禁行
+local function tw_time_ban(v)
+  return v ~= nil and string.match(string.lower(v), "^%s*no%s*@") ~= nil and string.find(v, "%d%d:%d%d") ~= nil
+end
+
 local function tw_has(s, list)
   for _, w in ipairs(list) do
     if string.find(s, w, 1, true) then return true end
@@ -30,7 +35,7 @@ local function tw_has(s, list)
   return false
 end
 
-local TW_FAST = { "快速道路", "快速公路", "高架道路" }
+local TW_FAST = { "快速道路", "快速公路", "高架道路", "環快" }
 local TW_SIDE = { "側車", "平面", "便道", "輔道", "慢車" }
 
 function tw_scooter(kv)
@@ -47,9 +52,12 @@ function tw_scooter(kv)
     kv["motorcycle"] = "yes"
   elseif kv["motorroad"] == "yes" then
     ban = true
-  elseif tag ~= "yes" and tag ~= "designated" then
+  elseif tw_time_ban(kv["motorcycle:conditional"]) then
+    ban = true
+  elseif tag ~= "designated" then
+    -- 快速公路、市區快速道路（trunk）只有標明機車專用才放行；標 yes 的多半是指大型重機
     local name = kv["name"] or ""
-    ban = tw_has(name, TW_FAST) and not tw_has(name, TW_SIDE)
+    ban = hw == "trunk" or hw == "trunk_link" or (tw_has(name, TW_FAST) and not tw_has(name, TW_SIDE))
   end
   if ban then
     kv["motorcycle"] = "no"

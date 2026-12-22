@@ -36,7 +36,7 @@ def cc_rule(v):
     if verb and verb.group(1) == 'no': return 'no' if hit else None
     return 'yes' if hit else 'no'
 
-FAST = ('快速道路', '快速公路', '高架道路'); SIDE = ('側車', '平面', '便道', '輔道', '慢車')
+FAST = ('快速道路', '快速公路', '高架道路', '環快'); SIDE = ('側車', '平面', '便道', '輔道', '慢車')
 def banned(hw, name, motorroad, mc, cond):
     """回傳這條路為什麼不能走；可以走回傳 None"""
     if hw in ('motorway', 'motorway_link'): return '國道'
@@ -45,7 +45,10 @@ def banned(hw, name, motorroad, mc, cond):
     if small == 'yes': return None
     if motorroad == 'yes': return '快速公路'
     if mc == 'no': return '禁行機車'
-    if mc not in ('yes', 'designated') and name and any(w in name for w in FAST) and not any(w in name for w in SIDE): return '名稱是快速道路'
+    if cond and re.match(r'\s*no\s*@', cond.lower()) and re.search(r'\d\d:\d\d', cond): return '分時段禁行'
+    if mc == 'designated': return None
+    if hw in ('trunk', 'trunk_link'): return '快速道路等級'
+    if name and any(w in name for w in FAST) and not any(w in name for w in SIDE): return '名稱是快速道路'
     return None
 
 SKIP_HW = {'bus_stop', 'milestone', 'speed_camera', 'traffic_signals', 'crossing', 'street_lamp', 'platform', 'motorway_junction', 'stop', 'give_way', 'turning_circle', 'elevator', 'emergency_access_point'}
@@ -58,6 +61,13 @@ S = {'convenience': ('便利商店', 46), 'supermarket': ('超市', 46), 'mall':
 T = {'attraction': 66, 'museum': 60, 'viewpoint': 58, 'zoo': 68, 'theme_park': 68, 'aquarium': 68, 'camp_site': 48, 'gallery': 40, 'picnic_site': 40}
 P = {'city': 80, 'county': 75, 'town': 74, 'borough': 70, 'suburb': 68, 'district': 68, 'village': 56, 'quarter': 48, 'neighbourhood': 44, 'hamlet': 44, 'locality': 34, 'island': 60, 'islet': 34, 'square': 45}
 UNNAMED = {'加油站', '便利商店', '廁所', '警察局', '醫院'}
+def station(t):
+    """車站：分出台鐵、高鐵、捷運，回傳 (顯示名稱, 搜尋字)"""
+    g = t.get; n = g('name') or ''; b = re.sub(r'(火車|捷運|高鐵|臺鐵|台鐵)?車?站$', '', re.sub(r'^(捷運|高鐵|台鐵|臺鐵)', '', n)) or n
+    net = ' '.join(g(k) or '' for k in ('network', 'operator', 'name', 'name:en'))
+    if '高速' in net or '高鐵' in net or 'High Speed' in net or g('highspeed') == 'yes': return f'高鐵{b}站', [f'高鐵{b}站', f'{b}高鐵站', f'高鐵{b}', f'{b}高鐵']
+    if g('station') in ('subway', 'light_rail', 'monorail') or g('subway') == 'yes' or g('light_rail') == 'yes' or '捷運' in net or '輕軌' in net: return f'捷運{b}站', [f'捷運{b}站', f'{b}捷運站', f'捷運{b}', f'{b}站']
+    return f'{b}車站', [f'{b}車站', f'{b}火車站', f'台鐵{b}', f'{b}站', b]
 def kind_of(t):
     """回傳 (分類, 重要度) 或 None"""
     g = t.get

@@ -33,20 +33,23 @@ class Search:
             r.append((100 if exact and num else 80 if num is None else 40, f'{st}{num2}{"號" if num2 else ""}' + ('' if exact else '（最近的門牌）'), '地址', s.label(d), hit[0] / 1e5, hit[1] / 1e5))
         return r
     def places(s, text, lat, lon):
-        q = norm(text); q = ALIAS.get(text.strip().lower(), ALIAS.get(q, q)); r = {}
-        def add(sql, arg, key, ids=None):
-            for i, n, k, kd, w, d, la, lo in s.c.execute('SELECT id,name,key,kind,w,d,lat,lon FROM place WHERE ' + sql, arg):
-                if ids is not None and d not in ids: continue
-                la, lo = la / 1e5, lo / 1e5; far = 9 * math.log10(1 + km(lat, lon, la, lo))
-                if key:
-                    ks = k.split('|'); m = 100 if key in ks else max((62 - min(20, len(x) - len(key)) if x.startswith(key) else 46 - min(20, len(x) - len(key))) for x in ks if key in x)
-                else: m, far = 60, 4 * far
-                sc = m + .6 * w - far
-                if i not in r or r[i][0] < sc: r[i] = (sc, n, kd, s.label(d), la, lo)
-        qs = [q] + [q.replace('火車站', '車站'), q.replace('火車站', '')] * ('火車站' in q) + [q[:-2]] * (q.endswith('車站') and len(q) > 3)
-        for x in dict.fromkeys(qs): add('key LIKE ?', (f'%{x}%',), x)
-        rest, ids = s.region(q)
-        if ids and rest != q: add('key LIKE ?', (f'%{rest}%',), rest, ids)
-        if q in KIND: add('kind=?', (KIND[q],), None)
-        return list(r.values())
+        q = norm(text); q = norm(ALIAS.get(text.strip().lower(), ALIAS.get(q, q)))
+        far = lambda la, lo: km(lat, lon, la / 1e5, lo / 1e5); out = lambda sc, n, kd, d, la, lo: (sc, n, kd, s.label(d), la / 1e5, lo / 1e5)
+        if q in KIND:  # 分類：只看遠近
+            return [out(200 - far(la, lo), n, kd, d, la, lo) for n, kd, d, la, lo in s.c.execute('SELECT name,kind,d,lat,lon FROM place WHERE kind=?', (KIND[q],))]
+        def match(k, x):
+            b = 0
+            for j, a in enumerate(k.split('|')):
+                if x in a: b = max(b, (100 if a == x else (64 if a.startswith(x) else 62 if a.endswith(x) else 46) - min(20, len(a) - len(x))) - (12 if j else 0) * (a != x))
+            return b
+        c = {}
+        def add(x, ids=None):
+            for i, n, k, kd, w, d, la, lo in s.c.execute('SELECT id,name,key,kind,w,d,lat,lon FROM place WHERE key LIKE ?', (f'%{x}%',)):
+                if ids is None or d in ids:
+                    m = match(k, x)
+                    if i not in c or m > c[i][0]: c[i] = (m, n, kd, w, d, la, lo)
+        add(q); rest, ids = s.region(q)
+        if ids and rest != q: add(rest, ids)
+        chain = sum(v[0] >= 44 and v[2] in ('便利商店', '加油站', '超市', '商店', '餐廳', '咖啡飲料', '銀行', '郵局', '藥局') for v in c.values()) > 15  # 連鎖店：近的優先
+        return [out(150 - far(la, lo) if chain and m >= 44 else m + .6 * w - 9 * math.log10(1 + far(la, lo)), n, kd, d, la, lo) for m, n, kd, w, d, la, lo in c.values()]
     def find(s, text, lat=23.9, lon=120.7, n=5): return sorted(s.address(text) + s.places(text, lat, lon), key=lambda x: -x[0])[:n]
