@@ -4,7 +4,7 @@ import MapKit
 import CoreLocation
 import Network
 
-let appVersion = "0.9.0"
+let appVersion = "0.9.1"
 
 func kmText(_ k: Double) -> String { k < 0.995 ? "\(Int((k * 100).rounded()) * 10) 公尺" : String(format: "%.1f 公里", k) }
 func minText(_ m: Int) -> String { m < 60 ? "\(m) 分" : "\(m / 60) 小時 \(m % 60) 分" }
