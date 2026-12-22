@@ -9,6 +9,7 @@ struct Turn: Identifiable {
     let km: Double                       // 走完這一步的距離
     let at: CLLocationCoordinate2D
     let main: Bool                       // 圖上機車道沒接好，暫時沿主線算
+    let hook: Bool                       // 禁止直接左轉的路口，要兩段式左轉
     var isTurn: Bool { ![0, 1, 2, 3, 4, 5, 6, 7, 8, 22].contains(type) }
 }
 
@@ -61,11 +62,11 @@ final class Router: @unchecked Sendable {
         let trip: Trip
     }
 
-    func route(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D) throws -> RouteResult {
-        let t0 = Date()
-        let rq: [String: Any] = [
+    private func ask(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D, _ avoid: [CLLocationCoordinate2D] = []) throws -> Resp.Trip {
+        var rq: [String: Any] = [
             "locations": [["lat": a.latitude, "lon": a.longitude, "radius": 40], ["lat": b.latitude, "lon": b.longitude, "radius": 40]],
-            "costing": "motorcycle", "costing_options": Self.options, "directions_type": "maneuvers", "units": "kilometers"]
+            "costing": "motorcycle", "costing_options": Self.options, "directions_type": "maneuvers", "units": "kilometers", "roundabout_exits": false]
+        if !avoid.isEmpty { rq["exclude_locations"] = avoid.map { ["lat": $0.latitude, "lon": $0.longitude] } }
         let raw: String
         do { raw = try engine().route(rawRequest: try json(rq)) } catch let e as Err { throw e } catch {
             let s = String(describing: error)
@@ -73,18 +74,119 @@ final class Router: @unchecked Sendable {
             if s.contains("171") || s.contains("No suitable edges") { throw Err("起點或終點附近沒有機車可以騎的路") }
             throw Err("算路線失敗：\(s.prefix(160))")
         }
-        let r = try JSONDecoder().decode(Resp.self, from: Data(raw.utf8))
-        guard let leg = r.trip.legs.first else { throw Err("算路線失敗：沒有結果") }
-        let line = Self.decode(leg.shape)
-        let turns = leg.maneuvers.enumerated().map { i, m -> Turn in
-            let road = Self.road((m.begin_street_names ?? []) + (m.street_names ?? []))
-            let (t, s) = Self.words(m.type, m.roundabout_exit_count)
-            return Turn(id: i, type: m.type, text: t, road: road, symbol: s, km: m.length, at: line.indices.contains(m.begin_shape_index) ? line[m.begin_shape_index] : b, main: m.toll ?? false)
+        return try JSONDecoder().decode(Resp.self, from: Data(raw.utf8)).trip
+    }
+
+    // ---- 以下照 map/plan.py，兩邊要一起改 ----
+    static func km(_ p: CLLocationCoordinate2D, _ q: CLLocationCoordinate2D) -> Double { kmBetween(p.latitude, p.longitude, q.latitude, q.longitude) }
+    static func bearing(_ p: CLLocationCoordinate2D, _ q: CLLocationCoordinate2D) -> Double {
+        atan2((q.longitude - p.longitude) * cos(p.latitude * .pi / 180), q.latitude - p.latitude) * 180 / .pi
+    }
+    static func diff(_ a: Double, _ b: Double) -> Double {
+        var d = (a - b + 540).truncatingRemainder(dividingBy: 360)
+        if d < 0 { d += 360 }
+        return d - 180
+    }
+    /// 從第 i 點往前或往後走約 18 公尺的點
+    static func along(_ l: [CLLocationCoordinate2D], _ i: Int, _ step: Int) -> CLLocationCoordinate2D {
+        var i = i, s = 0.0
+        while i + step >= 0, i + step < l.count, s < 0.018 { s += km(l[i], l[i + step]); i += step }
+        return l[i]
+    }
+    private static let side: [Int: Int] = [9: 1, 10: 1, 11: 1, 18: 1, 20: 1, 23: 1, 14: -1, 15: -1, 16: -1, 19: -1, 21: -1, 24: -1]
+    private static let fork: Set<Int> = [18, 19, 20, 21, 23, 24]
+
+    /// 每個迴轉「橫越分隔島」那一小段的中點
+    private static func uturns(_ m: [Resp.Man], _ l: [CLLocationCoordinate2D]) -> [CLLocationCoordinate2D] {
+        m.filter { $0.type == 12 || $0.type == 13 }.map { (x: Resp.Man) -> CLLocationCoordinate2D in
+            let k = x.begin_shape_index, h = bearing(along(l, k, -1), l[k])
+            var j = k, s = 0.0, hit = false
+            while j + 1 < l.count, s < 0.06 {
+                let d = abs(diff(bearing(l[j], l[j + 1]), h))
+                if d > 50, d < 130 { hit = true; break }
+                s += km(l[j], l[j + 1]); j += 1
+            }
+            if !hit { j = k }
+            return j + 1 < l.count ? .init(latitude: (l[j].latitude + l[j + 1].latitude) / 2, longitude: (l[j].longitude + l[j + 1].longitude) / 2) : l[k]
         }
-        return RouteResult(km: r.trip.summary.length, minutes: max(1, Int((r.trip.summary.time / 60).rounded())), ms: Int(Date().timeIntervalSince(t0) * 1000),
-                           turns: turns, line: line, shape: leg.shape, main: r.trip.summary.has_toll ?? false, ferry: r.trip.summary.has_ferry ?? false,
-                           gapA: line.first.map { kmBetween(a.latitude, a.longitude, $0.latitude, $0.longitude) } ?? 0,
-                           gapB: line.last.map { kmBetween(b.latitude, b.longitude, $0.latitude, $0.longitude) } ?? 0)
+    }
+
+    /// 有迴轉時避開迴轉點重算，多走不遠就用新的
+    private func best(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D) throws -> (Resp.Trip, [CLLocationCoordinate2D]) {
+        let t = try ask(a, b)
+        guard let g = t.legs.first else { throw Err("算路線失敗：沒有結果") }
+        let l = Self.decode(g.shape)
+        guard let end = l.last else { throw Err("算路線失敗：沒有結果") }
+        var u = Self.uturns(g.maneuvers, l)
+        if u.isEmpty { return (t, l) }
+        let far = Self.km(b, end)
+        var top = (n: u.count, time: 0.0, trip: t, line: l), avoid: [CLLocationCoordinate2D] = []
+        for _ in 0..<4 {
+            avoid += u
+            guard let x = try? ask(a, b, avoid), let xg = x.legs.first else { break }
+            let m = Self.decode(xg.shape)
+            guard let e = m.last else { break }
+            u = Self.uturns(xg.maneuvers, m)
+            let ok = x.summary.length <= t.summary.length + 1.5 && x.summary.time <= t.summary.time + 180 && Self.km(b, e) <= far + 0.03
+            if ok, (u.count, x.summary.time) < (top.n, top.time) { top = (u.count, x.summary.time, x, m) }
+            if u.isEmpty { break }
+        }
+        return (top.trip, top.line)
+    }
+
+    private struct Step { var type: Int, km: Double, b: Int, names: [String], main: Bool, exit: Int? }
+    private static func kind(_ d: Double) -> Int {
+        let a = abs(d), r = d > 0
+        return a < 25 ? 8 : a < 55 ? (r ? 9 : 16) : a <= 130 ? (r ? 10 : 15) : (r ? 11 : 14)
+    }
+    /// 快慢車道互換（30 公尺內左轉又右轉回同一條路）併成直走；15 公尺內連兩個彎併成一個
+    private static func tidy(_ m: [Resp.Man], _ l: [CLLocationCoordinate2D]) -> [Step] {
+        var ms = m.map { Step(type: $0.type, km: $0.length, b: $0.begin_shape_index, names: ($0.begin_street_names ?? []) + ($0.street_names ?? []), main: $0.toll ?? false, exit: $0.roundabout_exit_count) }
+        guard var last = ms.first else { return [] }
+        var out: [Step] = [], i = 1
+        while i < ms.count {
+            let x = ms[i]
+            if i + 1 < ms.count - 1, x.km <= 0.0305, let sx = side[x.type], let sz = side[ms[i + 1].type] {
+                let z = ms[i + 1], same = !Set(last.names).isDisjoint(with: z.names), f = fork.contains(x.type) || fork.contains(z.type)
+                let d = diff(bearing(l[z.b], along(l, z.b, 1)), bearing(along(l, x.b, -1), l[x.b]))
+                if same, !f, sx != sz, abs(d) < 40 {
+                    last.km += x.km + z.km; last.main = last.main || x.main || z.main
+                    i += 2
+                    continue
+                }
+                let k = kind(d)
+                if x.km <= 0.0155, abs(d) <= 165, !(k == 8 && f) {
+                    ms[i + 1] = Step(type: k, km: x.km + z.km, b: x.b, names: z.names, main: x.main || z.main, exit: z.exit)
+                    i += 1
+                    continue
+                }
+            }
+            out.append(last); last = x
+            i += 1
+        }
+        out.append(last)
+        return out
+    }
+    // ---- 以上照 map/plan.py ----
+
+    func route(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D) throws -> RouteResult {
+        let t0 = Date()
+        let (t, line) = try best(a, b)
+        guard let g = t.legs.first else { throw Err("算路線失敗：沒有結果") }
+        let hooks = OfflineSearch.shared?.hooks ?? []
+        let turns = Self.tidy(g.maneuvers, line).enumerated().map { i, m -> Turn in
+            let p = line.indices.contains(m.b) ? line[m.b] : b
+            var hook = false
+            if [14, 15, 16].contains(m.type), line.indices.contains(m.b) {
+                let h = Self.bearing(Self.along(line, m.b, -1), p)
+                hook = hooks.contains { kmBetween(p.latitude, p.longitude, $0.lat, $0.lon) < 0.045 && ($0.dir < 0 || abs(Self.diff(h, $0.dir)) < 40) }
+            }
+            let (s, icon) = Self.words(m.type, m.exit)
+            return Turn(id: i, type: m.type, text: s, road: Self.road(m.names), symbol: icon, km: m.km, at: p, main: m.main, hook: hook)
+        }
+        return RouteResult(km: t.summary.length, minutes: max(1, Int((t.summary.time / 60).rounded())), ms: Int(Date().timeIntervalSince(t0) * 1000),
+                           turns: turns, line: line, shape: g.shape, main: t.summary.has_toll ?? false, ferry: t.summary.has_ferry ?? false,
+                           gapA: line.first.map { Self.km(a, $0) } ?? 0, gapB: line.last.map { Self.km(b, $0) } ?? 0)
     }
 
     /// 路線經過的道路編號，回報問題時用

@@ -51,6 +51,8 @@ final class OfflineSearch: @unchecked Sendable {
     private var db: OpaquePointer?
     private var dist: [Int: String] = [:]
     private var pre: [String: Set<Int>] = [:]
+    /// 有號誌、禁止直接左轉的路口（機車要兩段式左轉）；dir＝進路口的方向，-1＝不分方向
+    private(set) var hooks: [(lat: Double, lon: Double, dir: Double)] = []
     private static let alias = ["小七": "7eleven", "711": "7eleven", "7-11": "7eleven", "7-eleven": "7eleven", "統一超商": "7eleven", "中油": "台灣中油"]
     private static let kinds = ["加油站": "加油站", "超商": "便利商店", "便利商店": "便利商店", "廁所": "廁所", "停車場": "停車場", "機車行": "機車行", "醫院": "醫院", "警察局": "警察局", "藥局": "藥局"]
     private static let shops: Set<String> = ["便利商店", "加油站", "超市", "商店", "餐廳", "咖啡飲料", "銀行", "郵局", "藥局"]
@@ -64,6 +66,7 @@ final class OfflineSearch: @unchecked Sendable {
             for p in Set([c + n, short + n, n, c, short]) where p.count > 1 { self.pre[p, default: []].insert(i) }
         }
         if dist.isEmpty { sqlite3_close(db); db = nil; return nil }
+        rows("SELECT lat,lon,b FROM hook", []) { s in self.hooks.append((Double(Self.int(s, 0)) / 1e5, Double(Self.int(s, 1)) / 1e5, Double(Self.int(s, 2)))) }
     }
     deinit { if db != nil { sqlite3_close(db) } }
 

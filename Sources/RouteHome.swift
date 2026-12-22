@@ -494,6 +494,7 @@ struct RouteHome: View {
             Image(systemName: t.symbol).font(.title3).frame(width: 30).foregroundStyle(Color.accentColor)
             VStack(alignment: .leading, spacing: 2) {
                 Text(t.road.isEmpty ? t.text : "\(t.text)　\(t.road)").foregroundStyle(Color.primary)
+                if t.hook { Text("這裡禁止直接左轉，請看標誌兩段式左轉").font(.caption).foregroundStyle(Color.orange) }
                 if t.main { Text("這段請走機車道或慢車道").font(.caption).foregroundStyle(Color.orange) }
             }
             Spacer()
@@ -526,7 +527,7 @@ struct RouteHome: View {
         let f: (CLLocationCoordinate2D?) -> String = { c in c.map { String(format: "%.5f,%.5f", $0.latitude, $0.longitude) } ?? "?" }
         var s = "NoodoeTest \(appVersion) 路線回報｜圖檔 \(built)\n起點 \(p.from?.name ?? "目前位置") \(f(r.line.first))\n終點 \(p.to?.name ?? "") \(f(r.line.last))\n"
         s += "\(kmText(r.km))、\(minText(r.minutes))、主線 \(r.main ? "有" : "無")、計算 \(r.ms) 毫秒\n"
-        for t in r.turns { s += "\(t.id + 1). \(t.text) \(t.road) \(kmText(t.km))\(t.main ? "（主線）" : "")\n" }
+        for t in r.turns { s += "\(t.id + 1). \(t.text) \(t.road) \(kmText(t.km))\(t.main ? "（主線）" : "")\(t.hook ? "（兩段式）" : "")\n" }
         Task {
             let w = await Task.detached { Router.shared.ways(r) }.value
             UIPasteboard.general.string = s + "道路編號 " + w

@@ -76,7 +76,7 @@ enum SelfTest {
                 do {
                     let z = try Router.shared.route(x, y)
                     if last == nil { last = z }
-                    say("路 \(name) \(String(format: "%.1f", z.km))km \(z.minutes)分 彎\(z.turns.count - 2) \(z.ms)ms\(z.main ? " 主線" : "")")
+                    say("路 \(name) \(String(format: "%.1f", z.km))km \(z.minutes)分 彎\(z.turns.count - 2) \(z.ms)ms 迴轉\(z.turns.filter { $0.type == 12 || $0.type == 13 }.count) 兩段\(z.turns.filter(\.hook).count)\(z.main ? " 主線" : "")")
                 } catch { bad += 1; say("✗ 路 \(name)：\(error.localizedDescription)") }
             }
         }
