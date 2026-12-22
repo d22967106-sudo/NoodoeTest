@@ -191,7 +191,8 @@ for i, (lane, ow, pts) in geo.items():
     if (r and any(x in w[1] for x in FAST)) or (w[0] in ('trunk', 'trunk_link') and '橋' not in w[1]) or (EXP.match(w[2]) and '橋' not in w[1]): continue
     f, j = beside(pts, near, 18, lambda j: ln[j][1][1] != 'yes')
     if f > .6: soft[i] = '旁邊機車道 ' + (ways.get(ln[j][0], ('', ''))[1] or '(無名)')
-todo = {i: tagged[i] for i, w in ways.items() if i not in soft and i in tagged and w[0] not in LINK and w[3] != 'yes' and why(w) in ('禁行機車', '限250cc以上', '分時段禁行') and not any(x in w[1] for x in FAST) and not EXP.match(w[2]) and w[2] != '63'}
+todo = {i: tagged[i] for i, w in ways.items() if i not in soft and i in tagged and w[0] not in LINK and w[3] != 'yes' and why(w) in ('禁行機車', '限250cc以上', '分時段禁行') and not any(x in w[1] for x in FAST) and not EXP.match(w[2]) and w[2] != '63'
+        and (w[6] in ('', 'no') or '陸橋' in w[1]) and w[7] in ('', 'no')}   # 橋和隧道不算：旁邊那條可能是另一座橋（例如華翠大橋旁的萬板大橋）
 cell = lambda p: (int(p[0] * 200), int(p[1] * 200)); cells = {(a + x, b + y) for _, pts in todo.values() for a, b in map(cell, pts) for x in (-1, 0, 1) for y in (-1, 0, 1)}; al = []
 ROAD = {'primary', 'secondary', 'tertiary', 'unclassified', 'residential', 'service', 'living_street', 'primary_link', 'secondary_link', 'tertiary_link'}
 for o in osmium.FileProcessor(pbf, NODE | WAY).with_locations().with_filter(EntityFilter(WAY)).with_filter(KeyFilter('highway')):
@@ -200,11 +201,12 @@ for o in osmium.FileProcessor(pbf, NODE | WAY).with_locations().with_filter(Enti
     try: pts = [(n.lat, n.lon) for n in o.nodes]
     except osmium.InvalidLocationError: continue
     if (cell(pts[0]) in cells or cell(pts[-1]) in cells or cell(pts[len(pts) // 2]) in cells) and g('access') not in ('no', 'private') and not banned(g('highway'), g('name') or '', g('motorroad') or '', g('motorcycle') or '', g('motorcycle:conditional') or '', g('moped') or ''):
-        al.append((g('oneway') == 'yes', shapely.LineString(XY(pts))))
-al = al or [(False, shapely.LineString([(0, 0), (1, 1)]))]; t2 = shapely.STRtree([l for _, l in al]); near2 = lambda p, d: ((j, al[j][1]) for j in t2.query(p, 'dwithin', d))
+        al.append((g('oneway') == 'yes', shapely.LineString(XY(pts)), g('name') or ''))
+al = al or [(False, shapely.LineString([(0, 0), (1, 1)]), '')]; t2 = shapely.STRtree([l for _, l, _ in al]); near2 = lambda p, d: ((j, al[j][1]) for j in t2.query(p, 'dwithin', d))
 for i, (one, pts) in todo.items():
     if len(pts) > 1:
-        f, j = beside(pts, near2, 35, (lambda j: not al[j][0]) if one else (lambda j: True))
+        big, nm = why(ways[i]) == '限250cc以上', ways[i][1]   # 限 250cc 以上的路，只認同名的慢車道
+        f, j = beside(pts, (lambda p, d: ((j, l) for j, l in near2(p, d) if al[j][2] == nm)) if big else near2, 35, (lambda j: not al[j][0]) if one else (lambda j: True))
         if f > .6: soft[i] = '旁邊一般道路'
 log('明文禁行的路', len(todo), '附近道路', len(al))
 table('主線改成提高成本（不擋死）', [((x.split(' ')[0], ways[i][0], ways[i][2], ways[i][1], why(ways[i]) or '沒標'), ways[i][10]) for i, x in soft.items()], 12)

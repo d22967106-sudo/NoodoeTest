@@ -46,7 +46,7 @@ function tw_scooter(kv)
   if kv["tw_deck"] == "soft" then
     -- 旁邊就有機車道或同名慢車道的主線：圖上的機車道常有斷點，所以不擋死，改成「要多花成本」
     -- （借用收費道路的標記；台灣只有國道收費，機車本來就不能走。搭配 use_tolls=0）
-    kv["motorcycle"], kv["toll"] = "designated", "yes"
+    kv["motorcycle"], kv["toll"], kv["maxspeed"] = "designated", "yes", "30"
     kv["motorcycle:conditional"], kv["motorroad"] = nil, nil
     return
   end
