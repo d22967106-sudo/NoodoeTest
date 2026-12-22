@@ -9,7 +9,12 @@ import CoreLocation
 struct NoodoeTestApp: App {
     @StateObject private var meter = Meter()
     var body: some Scene {
-        WindowGroup { ContentView().environmentObject(meter) }
+        WindowGroup {
+            TabView {
+                RouteHome().tabItem { Label("路線", systemImage: "map") }
+                ContentView().environmentObject(meter).tabItem { Label("儀表測試", systemImage: "gauge") }
+            }
+        }
     }
 }
 
@@ -17,7 +22,7 @@ struct ContentView: View {
     @EnvironmentObject var m: Meter
     var body: some View {
         VStack(spacing: 10) {
-            Text("NoodoeTest 0.8.2").font(.headline)
+            Text("儀表測試（0.8.2 的功能）").font(.headline)
             if !m.stage.isEmpty { Text(m.stage).font(.title3).bold().multilineTextAlignment(.center) }
             HStack {
                 Button("開始測試") { Task { await m.navTest() } }

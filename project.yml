@@ -2,28 +2,40 @@ name: NoodoeTest
 options:
   bundleIdPrefix: com.d22967106
   deploymentTarget:
-    iOS: "16.0"
+    iOS: "17.0"
+packages:
+  ValhallaMobile:
+    url: https://github.com/Rallista/valhalla-mobile
+    exactVersion: 0.6.6
 targets:
   NoodoeTest:
     type: application
     platform: iOS
-    sources: [Sources]
+    sources: [Sources, Resources]
+    dependencies:
+      - package: ValhallaMobile
+        product: Valhalla
     info:
       path: Info.plist
       properties:
         CFBundleDisplayName: NoodoeTest
+        CFBundleDevelopmentRegion: zh-Hant
+        CFBundleLocalizations: [zh-Hant]
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         UILaunchScreen: {}
         UISupportedExternalAccessoryProtocols: [sunray.control, sunray.data]
         UIBackgroundModes: [external-accessory, location]
-        NSLocationWhenInUseUsageDescription: 測試導航時使用位置，讓鎖螢幕後也能繼續送資料給儀表（照官方 App 的做法）
+        NSLocationWhenInUseUsageDescription: 用目前位置當路線起點；導航時鎖螢幕也能繼續送資料給儀表
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.d22967106.noodoetest
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1"
-        MARKETING_VERSION: "0.2"
+        MARKETING_VERSION: "0.9.0"
         CURRENT_PROJECT_VERSION: "1"
         CODE_SIGNING_ALLOWED: "NO"
         CODE_SIGNING_REQUIRED: "NO"
         CODE_SIGN_IDENTITY: ""
+        OTHER_LDFLAGS: ["$(inherited)", "-lc++"]
