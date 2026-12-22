@@ -466,6 +466,8 @@ struct RouteHome: View {
                 Text("\(r.turnCount) 個轉彎・手機算了 \(String(format: "%.2f", Double(r.ms) / 1000)) 秒").font(.caption).foregroundStyle(.secondary)
                 if r.main { warn("有一段圖上的機車道沒接好，路線先畫在主線。騎到那裡請照標誌走機車道。") }
                 if r.ferry { warn("這條路線要搭渡輪。") }
+                if r.gapB > 0.15 { warn("目的地旁邊沒有路，路線只到最近的路，離目的地約 \(kmText(r.gapB))。") }
+                if r.gapA > 0.15 { warn("起點離最近的路約 \(kmText(r.gapA))。") }
                 HStack {
                     Button("Google 地圖比對") { google(r) }
                     Button(copied ? "已複製" : "回報路線") { report(r) }

@@ -177,9 +177,12 @@ final class OfflineSearch: @unchecked Sendable {
     }
 
     func find(_ text: String, _ lat: Double = 23.9, _ lon: Double = 120.7, _ n: Int = 5) -> [Place] {
-        var seen = Set<String>()
-        let all = (address(text) + places(text, lat, lon)).sorted { $0.score > $1.score }
-            .lazy.map { Place(name: $0.name, detail: "\($0.area)・\($0.kind)", lat: $0.lat, lon: $0.lon) }.filter { seen.insert($0.id).inserted }
-        return Array(all.prefix(n))
+        var out: [Place] = []
+        for h in (address(text) + places(text, lat, lon)).sorted(by: { $0.score > $1.score }) {
+            let x = Place(name: h.name, detail: "\(h.area)・\(h.kind)", lat: h.lat, lon: h.lon)
+            if !out.contains(x) { out.append(x) }
+            if out.count == n { break }
+        }
+        return out
     }
 }

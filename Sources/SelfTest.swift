@@ -64,7 +64,12 @@ enum SelfTest {
         say("路線 \(all) 條，失敗 \(bad) 條，記憶體 \(mem()) MB")
         let tp = CLLocationCoordinate2D(latitude: 25.0478, longitude: 121.5170)
         for (name, la, lo) in [("墾丁", 21.9450, 120.7970), ("同一個點", 25.0478, 121.5170), ("海上", 25.5, 120.6), ("綠島", 22.6620, 121.4900), ("馬祖", 26.1600, 119.9500)] {
-            do { let z = try Router.shared.route(tp, .init(latitude: la, longitude: lo)); say("特例 \(name) \(kmText(z.km)) \(z.ms)ms 渡輪\(z.ferry) 點數\(z.line.count)") } catch { say("特例 \(name)：\(error.localizedDescription)") }
+            do { let z = try Router.shared.route(tp, .init(latitude: la, longitude: lo)); say("特例 \(name) \(kmText(z.km)) \(z.ms)ms 渡輪\(z.ferry) 點數\(z.line.count) 離終點 \(kmText(z.gapB))") } catch { say("特例 \(name)：\(error.localizedDescription)") }
+        }
+        for (name, la, lo) in [("台北101", 25.0338, 121.5645), ("士林夜市", 25.0880, 121.5241), ("板橋車站", 25.0143, 121.4637), ("新莊廟街", 25.0360, 121.4520), ("南港展覽館", 25.0556, 121.6175)] {
+            if let z = try? Router.shared.route(tp, .init(latitude: la, longitude: lo)) {
+                say("主線 \(name) \(kmText(z.km)) \(z.minutes)分：" + z.turns.filter(\.main).map { "\($0.text) \($0.road) \(kmText($0.km))" }.joined(separator: "｜"))
+            }
         }
         if let z = last {
             say("清單：" + z.turns.map { "\($0.text) \($0.road) \(kmText($0.km))" }.joined(separator: "｜"))

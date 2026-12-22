@@ -19,6 +19,7 @@ struct RouteResult: Identifiable {
     let line: [CLLocationCoordinate2D]
     let shape: String
     let main: Bool, ferry: Bool
+    let gapA: Double, gapB: Double       // 起點、終點離最近的路多遠（公里）
     var turnCount: Int { turns.filter(\.isTurn).count }
 }
 
@@ -81,7 +82,9 @@ final class Router: @unchecked Sendable {
             return Turn(id: i, type: m.type, text: t, road: road, symbol: s, km: m.length, at: line.indices.contains(m.begin_shape_index) ? line[m.begin_shape_index] : b, main: m.toll ?? false)
         }
         return RouteResult(km: r.trip.summary.length, minutes: max(1, Int((r.trip.summary.time / 60).rounded())), ms: Int(Date().timeIntervalSince(t0) * 1000),
-                           turns: turns, line: line, shape: leg.shape, main: r.trip.summary.has_toll ?? false, ferry: r.trip.summary.has_ferry ?? false)
+                           turns: turns, line: line, shape: leg.shape, main: r.trip.summary.has_toll ?? false, ferry: r.trip.summary.has_ferry ?? false,
+                           gapA: line.first.map { kmBetween(a.latitude, a.longitude, $0.latitude, $0.longitude) } ?? 0,
+                           gapB: line.last.map { kmBetween(b.latitude, b.longitude, $0.latitude, $0.longitude) } ?? 0)
     }
 
     /// 路線經過的道路編號，回報問題時用

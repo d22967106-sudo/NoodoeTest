@@ -9,7 +9,7 @@ jobs:
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
-      - run: brew install xcodegen
+      - run: HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install xcodegen
       - run: xcodegen generate
       - run: |
           xcodebuild -project NoodoeTest.xcodeproj -scheme NoodoeTest -configuration Release \
@@ -30,7 +30,7 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-      - run: brew install xcodegen
+      - run: HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install xcodegen
       - run: xcodegen generate
       - run: |
           xcodebuild -project NoodoeTest.xcodeproj -scheme NoodoeTest -configuration Release \
