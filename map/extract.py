@@ -59,7 +59,7 @@ def locate(xs, ys):
     return res
 
 # 2. 掃描門牌、地點、道路
-addr, roads, ways, geo, areas, n_addr, samples = {}, {}, {}, {}, [], 0, []
+addr, roads, ways, geo, byname, areas, n_addr, samples = {}, {}, {}, {}, {}, [], 0, []
 AREAS = [l.split('\t') for l in open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'areas.tsv'), encoding='utf8').read().splitlines() if l and l[0] != '#']
 SKIP_WAY = {'platform', 'proposed', 'construction', 'bus_stop', 'services', 'rest_area'}
 LINK = ('motorway', 'motorway_link', 'trunk', 'trunk_link')
@@ -86,6 +86,7 @@ for o in osmium.FileProcessor(pbf, NODE | WAY).with_locations().with_filter(KeyF
         if hw in LINK or mr or mc or cd or mp or g('bridge') or g('tunnel') or any(w in nm for w in FAST):
             ways[o.id] = (hw, nm, g('ref') or '', mr, mc, cd, g('bridge') or '', g('tunnel') or '', g('lanes') or '', car, L, mp)
         lane = ((mc in ('yes', 'designated') or mp in ('yes', 'designated')) and car == 'no') or any(x in nm for x in ('機車道', '機慢車', '機車專用', '機踏車'))
+        if nm and g('oneway') in ('yes', '-1') and hw not in LINK and hw not in ('footway', 'steps', 'cycleway', 'path'): byname.setdefault(nm, []).append((o.id, pts, not banned(hw, nm, mr, mc, cd, mp)))
         if lane or (g('bridge') and L > 60 and hw in ('primary', 'secondary', 'tertiary', 'trunk', 'primary_link', 'secondary_link')): geo[o.id] = (lane, g('oneway') or '', pts)
         for a in AREAS:
             m = pts[len(pts) // 2]
@@ -169,21 +170,35 @@ table('擋掉的原因 × 道路等級', [((r, w[0]), w[10]) for w, r in W if r]
 table('trunk 放行的路', [((w[0], w[2], w[1], 'mc=' + w[4], w[5]), w[10]) for w, r in W if w[0] in ('trunk', 'trunk_link') and not r], 20)
 table('moped 標示', [((w[11], 'mc=' + w[4], '汽車=' + w[9], w[0], w[1] if w[11] == 'no' else ''), w[10]) for w, r in W if w[11]], 34)
 table('分時段禁行', [((w[0], w[1], w[5]), w[10]) for w, r in W if r == '分時段禁行'], 12)
-# 橋的主線旁邊另有同方向機車道：機車多半不能走主線
+# 旁邊就有同方向機車道（或同名慢車道）的主線：不擋死，只提高成本。快速公路不適用
 XY = lambda p: [(b * 101700, a * 110574) for a, b in p]
-ln = [(i, v) for i, v in geo.items() if v[0]]; gl = [shapely.LineString(XY(v[2])) for _, v in ln] or [shapely.LineString([(0, 0), (1, 1)])]; tree = shapely.STRtree(gl); cand = []
-for i, (lane, ow, pts) in geo.items():
-    w = ways.get(i)
-    if lane or not w or why(w) or w[4] in ('yes', 'designated') or w[6] in ('', 'no'): continue
+EXP = re.compile(r'^(6[1-8]|7[2-8]|8[2-8])[甲乙]?$')
+def beside(pts, lines, dist, both):
+    """pts 這條路有多少比例，旁邊 dist 公尺內有同方向的 lines"""
     g = shapely.LineString(XY(pts)); n = max(3, int(g.length / 20)); hit = 0; who = collections.Counter()
     for k in range(n):
         d = g.length * (k + .5) / n; p, q = g.interpolate(d), g.interpolate(min(g.length, d + 5)); h = math.atan2(q.y - p.y, q.x - p.x)
-        for j in tree.query(p, 'dwithin', 16):
-            e = gl[j].project(p); a, b = gl[j].interpolate(max(0, e - 3)), gl[j].interpolate(e + 3); c = math.cos(h - math.atan2(b.y - a.y, b.x - a.x))
-            if c > .8 or (c < -.8 and ln[j][1][1] != 'yes'): hit += 1; who[ways.get(ln[j][0], ('', '?'))[1] or '(無名)'] += 1; break
-    if hit / n > .6: cand.append((i, w, who.most_common(1)[0][0]))
-table('主線旁另有機車道的橋（主線沒標禁行）', [((w[0], w[2], w[1], '旁邊：' + x), w[10]) for i, w, x in cand], 60)
-pickle.dump([i for i, _, _ in cand], open(f'{out}/deck.pkl', 'wb'))
+        for i, l in lines(p, dist):
+            e = l.project(p); a, b = l.interpolate(max(0, e - 3)), l.interpolate(e + 3); c = math.cos(h - math.atan2(b.y - a.y, b.x - a.x))
+            if c > .8 or (c < -.8 and both(i)): hit += 1; who[i] += 1; break
+    return hit / n, (who.most_common(1)[0][0] if who else None)
+ln = [(i, v) for i, v in geo.items() if v[0]]; gl = [shapely.LineString(XY(v[2])) for _, v in ln] or [shapely.LineString([(0, 0), (1, 1)])]; tree = shapely.STRtree(gl); soft = {}
+near = lambda p, d: ((j, gl[j]) for j in tree.query(p, 'dwithin', d))
+for i, (lane, ow, pts) in geo.items():
+    w = ways.get(i)
+    if lane or not w or w[6] in ('', 'no') or w[3] == 'yes' or w[0] in ('motorway', 'motorway_link') or w[4] == 'designated' or w[11] in ('yes', 'designated'): continue
+    r = why(w)
+    if (r and any(x in w[1] for x in FAST)) or (w[0] in ('trunk', 'trunk_link') and '橋' not in w[1]) or (EXP.match(w[2]) and '橋' not in w[1]): continue
+    f, j = beside(pts, near, 18, lambda j: ln[j][1][1] != 'yes')
+    if f > .6: soft[i] = '旁邊機車道 ' + (ways.get(ln[j][0], ('', ''))[1] or '(無名)')
+for i, w in ways.items():
+    if i in soft or w[0] in LINK or w[3] == 'yes' or why(w) not in ('禁行機車', '限250cc以上', '分時段禁行') or w[1] not in byname or any(x in w[1] for x in FAST) or EXP.match(w[2]) or w[2] == '63': continue
+    me = [v for v in byname[w[1]] if v[0] == i]; ok = [(v[0], shapely.LineString(XY(v[1]))) for v in byname[w[1]] if v[2]]
+    if me and ok:
+        f, j = beside(me[0][1], lambda p, d: ((k, l) for k, l in ok if l.distance(p) <= d), 32, lambda j: False)
+        if f > .6: soft[i] = '同名慢車道'
+table('主線改成提高成本（不擋死）', [((x.split(' ')[0], ways[i][0], ways[i][2], ways[i][1], why(ways[i]) or '沒標'), ways[i][10]) for i, x in soft.items()], 45)
+pickle.dump(sorted(soft), open(f'{out}/deck.pkl', 'wb'))
 last = None
 for a in sorted(areas, key=lambda x: (x[0], x[1], -x[3])):
     if a[0] != last: print(f'== 區域 {a[0]}'); last = a[0]; seen_a = collections.Counter()

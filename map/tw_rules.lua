@@ -43,12 +43,19 @@ local TW_LANE = { "機車道", "機慢車", "機車專用", "機踏車" }
 function tw_scooter(kv)
   local hw = kv["highway"]
   if hw == nil then return end
+  if kv["tw_deck"] == "soft" then
+    -- 旁邊就有機車道或同名慢車道的主線：圖上的機車道常有斷點，所以不擋死，改成「要多花成本」
+    -- （借用收費道路的標記；台灣只有國道收費，機車本來就不能走。搭配 use_tolls=0）
+    kv["motorcycle"], kv["toll"] = "designated", "yes"
+    kv["motorcycle:conditional"], kv["motorroad"] = nil, nil
+    return
+  end
   local tag, name = kv["motorcycle"], kv["name"] or ""
   local mp = kv["moped"] or kv["mofa"]          -- 台灣的圖常用 moped 表示一般機車
   if mp and string.find(mp, "|", 1, true) then mp = nil end
   local small = tw_cc_rule(kv["motorcycle:conditional"]) or tw_cc_rule(tag)
   local ban, allow = false, false
-  if hw == "motorway" or hw == "motorway_link" or kv["tw_deck"] == "yes" then
+  if hw == "motorway" or hw == "motorway_link" then
     ban = true
   elseif mp == "designated" or mp == "yes" then
     allow = true                                 -- 機慢車道常標 motorcycle=no（禁大型重機）＋ moped=designated

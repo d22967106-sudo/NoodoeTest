@@ -39,10 +39,9 @@ def cc_rule(v):
 
 FAST = ('快速道路', '快速公路', '高架道路', '環快'); SIDE = ('側車', '平面', '便道', '輔道', '慢車')
 LANE = ('機車道', '機慢車', '機車專用', '機踏車')
-def banned(hw, name, motorroad, mc, cond, mp='', deck=False):
+def banned(hw, name, motorroad, mc, cond, mp=''):
     """回傳這條路為什麼不能走；可以走回傳 None"""
     if hw in ('motorway', 'motorway_link'): return '國道'
-    if deck: return '旁邊有機車道'
     if '|' in mp: mp = ''
     if mp in ('designated', 'yes'): return None
     small = cc_rule(cond) or cc_rule(mc)
@@ -58,7 +57,7 @@ def banned(hw, name, motorroad, mc, cond, mp='', deck=False):
     if any(w in name for w in FAST) and not any(w in name for w in SIDE): return '名稱是快速道路'
     return None
 # 道路紀錄 w＝(等級, 名稱, 編號, motorroad, motorcycle, conditional, bridge, tunnel, lanes, 汽車, 長度, moped)
-def why(w, deck=False): return banned(w[0], w[1], w[3], w[4], w[5], w[11], deck)
+def why(w): return banned(w[0], w[1], w[3], w[4], w[5], w[11])
 
 SKIP_HW = {'bus_stop', 'milestone', 'speed_camera', 'traffic_signals', 'crossing', 'street_lamp', 'platform', 'motorway_junction', 'stop', 'give_way', 'turning_circle', 'elevator', 'emergency_access_point'}
 A = {'fuel': ('加油站', 60), 'marketplace': ('市場夜市', 78), 'hospital': ('醫院', 62), 'clinic': ('診所', 35), 'doctors': ('診所', 33), 'dentist': ('診所', 30), 'pharmacy': ('藥局', 38),
