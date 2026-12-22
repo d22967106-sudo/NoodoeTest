@@ -8,12 +8,13 @@ import CoreLocation
 @main
 struct NoodoeTestApp: App {
     @StateObject private var meter = Meter()
+    init() { Tea.apply() }
     var body: some Scene {
         WindowGroup {
             TabView {
-                RouteHome().tabItem { Label("路線", systemImage: "map") }
-                ContentView().environmentObject(meter).tabItem { Label("儀表測試", systemImage: "gauge") }
-            }
+                RouteHome().tabItem { Label("路線", systemImage: "map").environment(\.symbolVariants, .none) }
+                ContentView().environmentObject(meter).tabItem { Label("儀表測試", systemImage: "speedometer").environment(\.symbolVariants, .none) }
+            }.tint(Tea.accent)
         }
     }
 }
@@ -44,11 +45,13 @@ struct ContentView: View {
                         ForEach(Array(m.log.enumerated()), id: \.offset) { i, s in
                             Text(s).font(.system(size: 11, design: .monospaced)).id(i)
                         }
-                    }.frame(maxWidth: .infinity, alignment: .leading)
+                    }.frame(maxWidth: .infinity, alignment: .leading).padding(12)
                 }
+                .background(Tea.paper, in: RoundedRectangle(cornerRadius: 16)).overlay(RoundedRectangle(cornerRadius: 16).stroke(Tea.line, lineWidth: 1))
                 .onChange(of: m.log.count) { n in p.scrollTo(n - 1, anchor: .bottom) }
             }
-        }.padding()
+        }
+        .padding().frame(maxWidth: .infinity, maxHeight: .infinity).foregroundStyle(Tea.ink).background(Tea.page)
     }
 }
 

@@ -161,83 +161,102 @@ struct SearchView: View {
     @ObservedObject var p: Planner
     let onMap: () -> Void
     @Environment(\.dismiss) private var dismiss
+    @FocusState private var focus: Bool
     @State private var q = ""
-    @State private var focus = true
     @State private var off: [Place] = []
     @State private var on: [Place] = []
     @State private var note = ""
     @State private var looking = false
-    private let quick = ["加油站", "便利商店", "廁所", "停車場", "機車行", "醫院"]
+    private let quick = [("加油站", "fuelpump"), ("便利商店", "storefront"), ("廁所", "toilet"), ("停車場", "parkingsign"), ("機車行", "wrench.adjustable"), ("醫院", "cross.case")]
     private var text: String { q.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
-        NavigationStack {
-            List {
-                if text.isEmpty { start } else { results }
+        VStack(spacing: 14) {
+            ZStack {
+                Text(kind == .to ? "選目的地" : "選起點").font(.headline).foregroundStyle(Tea.ink)
+                HStack { Button("關閉") { dismiss() }.foregroundStyle(Tea.sub); Spacer() }
+            }.padding(.top, 18)
+            HStack(spacing: 10) {
+                Image(systemName: "magnifyingglass").foregroundStyle(Tea.sub)
+                TextField("", text: $q, prompt: Text("地址、店名、地標").foregroundColor(Tea.sub.opacity(0.7))).focused($focus).foregroundStyle(Tea.ink).autocorrectionDisabled().submitLabel(.search)
+                if !q.isEmpty { Button { q = ""; focus = true } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(Tea.line) } }
             }
-            .searchable(text: $q, isPresented: $focus, placement: .navigationBarDrawer(displayMode: .always), prompt: "地址、店名、地標")
-            .autocorrectionDisabled()
-            .navigationTitle(kind == .to ? "選目的地" : "選起點")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .topBarLeading) { Button("關閉") { dismiss() } } }
-            .task(id: q) { await look() }
+            .padding(.horizontal, 14).padding(.vertical, 13)
+            .background(Color.white, in: RoundedRectangle(cornerRadius: 14)).overlay(RoundedRectangle(cornerRadius: 14).stroke(Tea.line, lineWidth: 1))
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 18) {
+                    if text.isEmpty { start } else { results }
+                }.padding(.top, 4).padding(.bottom, 30)
+            }.scrollDismissesKeyboard(.immediately).scrollIndicators(.hidden)
+        }
+        .padding(.horizontal, 20)
+        .background(Tea.paper)
+        .presentationCornerRadius(24)
+        .task(id: q) { await look() }
+        .onAppear {
+            focus = true
             #if targetEnvironment(simulator)
-            .onAppear { if let t = SelfTest.query { focus = false; q = t } }
+            if let t = SelfTest.query { focus = false; q = t }
             #endif
         }
     }
 
     @ViewBuilder private var start: some View {
-        Section {
-            if kind == .from {
-                Button { p.from = nil; p.go(); dismiss() } label: { Label("目前位置", systemImage: "location.fill") }
-            }
-            mapRow
+        VStack(spacing: 10) {
+            if kind == .from { line("location", "目前位置") { p.from = nil; p.go(); dismiss() } }
+            line("hand.tap", "在地圖上選") { dismiss(); onMap() }
         }
-        Section("附近的") {
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 3), spacing: 8) {
-                ForEach(quick, id: \.self) { k in
-                    Button { focus = false; q = k } label: { Text(k).lineLimit(1).minimumScaleFactor(0.8).frame(maxWidth: .infinity) }.buttonStyle(.bordered)
+        VStack(alignment: .leading, spacing: 10) {
+            title("附近的")
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3), spacing: 10) {
+                ForEach(quick, id: \.0) { k in
+                    Button { focus = false; q = k.0 } label: {
+                        VStack(spacing: 6) {
+                            Image(systemName: k.1).font(.system(size: 19)).frame(height: 24)
+                            Text(k.0).font(.footnote.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
+                        }
+                        .foregroundStyle(Tea.ink).frame(maxWidth: .infinity).padding(.vertical, 12)
+                        .background(Tea.paper, in: RoundedRectangle(cornerRadius: 14)).overlay(RoundedRectangle(cornerRadius: 14).stroke(Tea.line, lineWidth: 1))
+                    }
                 }
             }
         }
-        if !p.saved.isEmpty {
-            Section("常用地點") { ForEach(p.saved) { row($0) }.onDelete { p.saved.remove(atOffsets: $0) } }
-        }
-        if !p.recent.isEmpty {
-            Section("最近選過") { ForEach(p.recent) { row($0) }.onDelete { p.recent.remove(atOffsets: $0) } }
-        }
+        if !p.saved.isEmpty { VStack(alignment: .leading, spacing: 4) { title("常用地點"); ForEach(p.saved) { x in row(x, "star") { p.saved.removeAll { $0.id == x.id } } } } }
+        if !p.recent.isEmpty { VStack(alignment: .leading, spacing: 4) { title("最近選過"); ForEach(p.recent) { x in row(x, "clock") { p.recent.removeAll { $0.id == x.id } } } } }
     }
 
     @ViewBuilder private var results: some View {
-        Section("手機裡的資料（沒網路也能用）") {
-            if off.isEmpty { Text(looking ? "搜尋中…" : "沒有找到。可以換個說法，或在地圖上選。").foregroundStyle(.secondary) }
-            ForEach(off) { row($0) }
+        VStack(alignment: .leading, spacing: 4) {
+            title("手機裡的資料（沒網路也能用）")
+            if off.isEmpty { Text(looking ? "搜尋中…" : "沒有找到。可以換個說法，或在地圖上選。").font(.subheadline).foregroundStyle(Tea.sub).padding(.vertical, 6) }
+            ForEach(off) { row($0, "mappin") }
         }
-        Section("Apple 搜尋（要網路）") {
-            if !note.isEmpty { Text(note).foregroundStyle(.secondary) }
-            ForEach(on) { row($0) }
+        VStack(alignment: .leading, spacing: 4) {
+            title("Apple 搜尋（要網路）")
+            if !note.isEmpty { Text(note).font(.subheadline).foregroundStyle(Tea.sub).padding(.vertical, 6) }
+            ForEach(on) { row($0, "mappin") }
         }
-        Section { mapRow }
+        line("hand.tap", "在地圖上選") { dismiss(); onMap() }
     }
 
-    private var mapRow: some View {
-        Button { dismiss(); onMap() } label: { Label("在地圖上選", systemImage: "hand.tap") }
-    }
+    private func title(_ s: String) -> some View { Text(s).font(.footnote.weight(.semibold)).foregroundStyle(Tea.sub) }
 
-    private func row(_ x: Place) -> some View {
-        Button { pick(x) } label: {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(x.name).foregroundStyle(Color.primary)
-                    if !x.detail.isEmpty { Text(x.detail).font(.caption).foregroundStyle(Color.secondary).lineLimit(2) }
-                }
+    private func line(_ icon: String, _ s: String, _ act: @escaping () -> Void) -> some View {
+        Button(action: act) {
+            HStack(spacing: 12) {
+                Image(systemName: icon).foregroundStyle(Tea.accent).frame(width: 24)
+                Text(s).font(.subheadline.weight(.medium)).foregroundStyle(Tea.ink)
                 Spacer()
-                if let h = p.here {
-                    Text(kmText(kmBetween(h.latitude, h.longitude, x.lat, x.lon))).font(.caption).foregroundStyle(Color.secondary)
-                }
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Tea.line)
             }
+            .padding(14).background(Tea.paper, in: RoundedRectangle(cornerRadius: 16)).overlay(RoundedRectangle(cornerRadius: 16).stroke(Tea.line, lineWidth: 1))
         }
+    }
+
+    @ViewBuilder private func row(_ x: Place, _ icon: String, _ delete: (() -> Void)? = nil) -> some View {
+        let km = p.here.map { kmText(kmBetween($0.latitude, $0.longitude, x.lat, x.lon)) } ?? ""
+        let b = Button { pick(x) } label: { PlaceRow(x: x, icon: icon, right: km) }
+        if let delete { b.contextMenu { Button("從清單刪除", role: .destructive, action: delete) } } else { b }
     }
 
     private func pick(_ x: Place) {
@@ -268,29 +287,53 @@ struct SearchView: View {
     }
 }
 
+struct PlaceRow: View {
+    let x: Place
+    let icon: String
+    var right = ""
+    var body: some View {
+        HStack(spacing: 12) {
+            TeaIcon(name: icon)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(x.name).font(.subheadline.weight(.semibold)).foregroundStyle(Tea.ink).multilineTextAlignment(.leading)
+                if !x.detail.isEmpty { Text(x.detail).font(.caption).foregroundStyle(Tea.sub).lineLimit(2).multilineTextAlignment(.leading) }
+            }
+            Spacer(minLength: 6)
+            if !right.isEmpty { Text(right).font(.footnote).foregroundStyle(Tea.sub) }
+        }
+        .padding(.vertical, 6).contentShape(Rectangle())
+    }
+}
+
 // MARK: - 下載圖檔
 struct DownloadView: View {
     @ObservedObject var d: MapData
     var body: some View {
         VStack(spacing: 18) {
-            Image(systemName: "map.fill").font(.system(size: 52)).foregroundStyle(.tint)
-            Text("先下載台灣圖檔").font(.title2).bold()
-            Text("下載約 140 MB，放在手機裡約 320 MB。\n下載一次以後，沒網路也能選目的地、算路線。").multilineTextAlignment(.center).foregroundStyle(.secondary)
+            Spacer()
+            MiniMap().frame(width: 230, height: 170)
+            Text("先下載台灣圖檔").font(.title2.bold()).foregroundStyle(Tea.ink).padding(.top, 6)
+            Text("下載約 140 MB，放在手機裡約 320 MB。\n下載一次以後，沒網路也能選目的地、算路線。").font(.subheadline).multilineTextAlignment(.center).foregroundStyle(Tea.sub)
             switch d.state {
             case .working(let s, let v):
-                ProgressView(value: v)
-                Text("\(s) \(Int(v * 100))%").monospacedDigit()
-                Text("完成前請不要關掉或切到別的 App").font(.footnote).foregroundStyle(.secondary)
+                GeometryReader { g in
+                    Capsule().fill(Tea.soft).overlay(alignment: .leading) { Capsule().fill(Tea.accent).frame(width: max(8, g.size.width * v)) }
+                }.frame(height: 8)
+                Text("\(s) \(Int(v * 100))%").font(.subheadline.weight(.medium)).monospacedDigit().foregroundStyle(Tea.ink)
+                Text("完成前請不要關掉或切到別的 App").font(.footnote).foregroundStyle(Tea.sub)
             case .failed(let s):
-                Text(s).foregroundStyle(.red).multilineTextAlignment(.center)
-                Button("再試一次") { Task { await d.download() } }.buttonStyle(.borderedProminent).controlSize(.large)
-                if d.hasOld { Button("先用舊圖檔") { d.load() }.buttonStyle(.bordered) }
+                TeaNote(text: s, color: Tea.brick)
+                Button("再試一次") { Task { await d.download() } }.buttonStyle(TeaFill(wide: true))
+                if d.hasOld { Button("先用舊圖檔") { d.load() }.buttonStyle(TeaLine()) }
             default:
-                Button("下載") { Task { await d.download() } }.buttonStyle(.borderedProminent).controlSize(.large)
+                Button("下載") { Task { await d.download() } }.buttonStyle(TeaFill(wide: true))
             }
+            Spacer()
+            Text("NoodoeTest \(appVersion)").font(.caption).foregroundStyle(Tea.sub).padding(.bottom, 12)
         }
-        .padding(28)
+        .padding(.horizontal, 28)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Tea.page)
     }
 }
 
@@ -298,22 +341,32 @@ struct AboutView: View {
     @ObservedObject var d: MapData
     @Environment(\.dismiss) private var dismiss
     var body: some View {
-        NavigationStack {
-            List {
-                Section("圖檔") {
-                    if case .ready(let s) = d.state { LabeledContent("產生日期", value: s) }
-                    Button("更新圖檔（下載約 140 MB）") { dismiss(); Task { await d.download() } }
-                }
-                Section("資料來源") {
-                    Link("© OpenStreetMap contributors（ODbL）", destination: URL(string: "https://www.openstreetmap.org/copyright")!)
-                    Text("路線計算：Valhalla")
-                    Text("底圖：Apple 地圖")
-                }
-                Section("版本") { Text("NoodoeTest \(appVersion)") }
+        VStack(alignment: .leading, spacing: 16) {
+            ZStack {
+                Text("關於").font(.headline).foregroundStyle(Tea.ink).frame(maxWidth: .infinity)
+                HStack { Spacer(); Button("完成") { dismiss() }.fontWeight(.semibold).foregroundStyle(Tea.accent) }
             }
-            .navigationTitle("關於").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("完成") { dismiss() } } }
+            card {
+                item("版本", "NoodoeTest \(appVersion)")
+                if case .ready(let s) = d.state { item("圖檔日期", s) }
+                Button("更新圖檔（約 140 MB）") { dismiss(); Task { await d.download() } }.buttonStyle(TeaFill(wide: true)).padding(.top, 4)
+            }
+            card {
+                item("底圖", "Apple 地圖")
+                item("路線計算", "Valhalla")
+                Link(destination: URL(string: "https://www.openstreetmap.org/copyright")!) {
+                    HStack { Text("路線和地點").foregroundStyle(Tea.sub); Spacer(); Text("© OpenStreetMap contributors").foregroundStyle(Tea.accent) }.font(.subheadline)
+                }
+            }
+            Spacer()
         }
+        .padding(20).background(Tea.page).presentationCornerRadius(24)
+    }
+    private func item(_ a: String, _ b: String) -> some View {
+        HStack { Text(a).foregroundStyle(Tea.sub); Spacer(); Text(b).foregroundStyle(Tea.ink) }.font(.subheadline)
+    }
+    private func card<V: View>(@ViewBuilder _ v: () -> V) -> some View {
+        VStack(spacing: 14) { v() }.padding(16).background(Tea.paper, in: RoundedRectangle(cornerRadius: 20)).overlay(RoundedRectangle(cornerRadius: 20).stroke(Tea.line, lineWidth: 1))
     }
 }
 
@@ -321,29 +374,23 @@ struct AboutView: View {
 struct RouteHome: View {
     @StateObject private var d = MapData()
     @StateObject private var p = Planner()
-    @State private var cam: MapCameraPosition = .userLocation(fallback: .region(MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: 23.75, longitude: 120.95), span: MKCoordinateSpan(latitudeDelta: 3.8, longitudeDelta: 2.6))))
+    @State private var cam: MapCameraPosition = RouteHome.follow
     @State private var sel: Turn?
     @State private var sheet: SearchView.Kind?
     @State private var picking: SearchView.Kind?
-    @State private var center: CLLocationCoordinate2D?
     @State private var about = false
     @State private var copied = false
+    @State private var tall = false            // 面板拉高
+    @State private var pickAt: (() -> CLLocationCoordinate2D?)?
+    private static let follow: MapCameraPosition = .userLocation(fallback: .region(MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: 23.75, longitude: 120.95), span: MKCoordinateSpan(latitudeDelta: 3.8, longitudeDelta: 2.6))))
+    private let head: CGFloat = 108            // 上方卡片的高度
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if d.ready { main } else { DownloadView(d: d) }
-            }
-            .navigationTitle("路線 \(appVersion)")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    if d.ready { Button { about = true } label: { Image(systemName: "info.circle") } }
-                }
-            }
+        Group {
+            if d.ready { main } else { DownloadView(d: d) }
         }
-        .sheet(item: $sheet) { k in SearchView(kind: k, p: p) { picking = k } }
-        .sheet(isPresented: $about) { AboutView(d: d) }
+        .sheet(item: $sheet) { k in SearchView(kind: k, p: p) { picking = k; tall = false } }
+        .sheet(isPresented: $about) { AboutView(d: d).presentationDetents([.medium, .large]) }
         .onChange(of: p.result?.id) { _, _ in fit() }
         #if targetEnvironment(simulator)
         .task { await simulate() }
@@ -352,80 +399,115 @@ struct RouteHome: View {
 
     private var main: some View {
         GeometryReader { g in
-            VStack(spacing: 0) {
-                header
-                map.frame(height: g.size.height * 0.42)
-                bottom.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            let top = g.safeAreaInsets.top, all = g.size.height + top, h = all * (tall ? 0.34 : 0.52)
+            let cross = CGPoint(x: g.size.width / 2, y: top + head + (h - top - head - 24) / 2)
+            MapReader { proxy in
+                VStack(spacing: -24) {
+                    map(cross).frame(height: h).overlay(alignment: .top) { header.padding(.top, top + 6) }
+                    VStack(spacing: 0) {
+                        Capsule().fill(Tea.line).frame(width: 40, height: 5).padding(.vertical, 10).frame(maxWidth: .infinity).contentShape(Rectangle())
+                            .onTapGesture { withAnimation { tall.toggle() } }
+                            .gesture(DragGesture(minimumDistance: 8).onEnded { v in withAnimation { tall = v.translation.height < 0 } })
+                        bottom.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    }
+                    .background(Tea.paper, in: UnevenRoundedRectangle(topLeadingRadius: 24, topTrailingRadius: 24))
+                    .shadow(color: .black.opacity(0.08), radius: 9, y: -4)
+                }
+                .onAppear { pickAt = { proxy.convert(cross, from: .global) } }
+                .onChange(of: h) { _, _ in pickAt = { proxy.convert(cross, from: .global) } }
             }
+            .frame(height: all)
+            .ignoresSafeArea(edges: .top)
         }
+        .background(Tea.map)
         .onAppear { p.start() }
     }
 
     private var header: some View {
-        HStack(spacing: 10) {
-            VStack(spacing: 6) {
-                field("circle.circle.fill", .green, p.from?.name ?? "目前位置", false) { sheet = .from }
-                field("mappin.circle.fill", .red, p.to?.name ?? "點這裡選目的地", p.to == nil) { sheet = .to }
+        HStack(alignment: .center, spacing: 10) {
+            VStack(spacing: 0) {
+                field("circle.circle", p.from?.name ?? "目前位置", false) { sheet = .from }
+                Rectangle().fill(Tea.line).frame(height: 1).padding(.leading, 46).padding(.trailing, 16)
+                field("mappin.and.ellipse", p.to?.name ?? "選目的地", p.to == nil) { sheet = .to }
             }
-            Button { p.swap() } label: { Image(systemName: "arrow.up.arrow.down").frame(width: 36, height: 44) }.disabled(p.to == nil)
-        }
-        .padding(.horizontal, 14).padding(.vertical, 8)
+            .background(Tea.paper, in: RoundedRectangle(cornerRadius: 24)).shadow(color: .black.opacity(0.10), radius: 5, y: 2)
+            VStack(spacing: 8) {
+                Button { p.swap() } label: { Image(systemName: "arrow.up.arrow.down") }.buttonStyle(TeaRound()).disabled(p.to == nil)
+                Button { about = true } label: { Image(systemName: "info") }.buttonStyle(TeaRound())
+            }
+        }.padding(.horizontal, 14)
     }
 
-    private func field(_ icon: String, _ color: Color, _ text: String, _ hint: Bool, _ act: @escaping () -> Void) -> some View {
+    private func field(_ icon: String, _ text: String, _ hint: Bool, _ act: @escaping () -> Void) -> some View {
         Button(action: act) {
-            HStack {
-                Image(systemName: icon).foregroundStyle(color)
-                Text(text).lineLimit(1).foregroundStyle(hint ? Color.secondary : Color.primary)
-                Spacer()
-            }
-            .padding(.horizontal, 12).padding(.vertical, 10)
-            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
+            HStack(spacing: 12) {
+                Image(systemName: icon).font(.system(size: 16, weight: .semibold)).foregroundStyle(Tea.accent).frame(width: 20)
+                Text(text).font(.subheadline.weight(.semibold)).lineLimit(1).foregroundStyle(hint ? Tea.sub : Tea.ink)
+                Spacer(minLength: 0)
+            }.padding(.horizontal, 14).frame(height: 47).contentShape(Rectangle())
         }
     }
 
-    private var map: some View {
+    private func map(_ cross: CGPoint) -> some View {
         Map(position: $cam) {
             UserAnnotation()
             if let r = p.result {
-                MapPolyline(coordinates: r.line).stroke(.blue, lineWidth: 6)
-                if let a = r.line.first { Marker("起點", systemImage: "circle.fill", coordinate: a).tint(.green) }
-                if let b = r.line.last { Marker(p.to?.name ?? "終點", systemImage: "flag.checkered", coordinate: b).tint(.red) }
+                MapPolyline(coordinates: r.line).stroke(.white, lineWidth: 10)
+                MapPolyline(coordinates: r.line).stroke(Tea.accent, lineWidth: 6)
+                ForEach(r.turns.filter(\.isTurn)) { t in
+                    Annotation("", coordinate: t.at) { Circle().fill(.white).frame(width: 9, height: 9).overlay(Circle().stroke(Tea.accent, lineWidth: 2.5)) }
+                }
+                if let a = r.line.first { Annotation("", coordinate: a) { Circle().fill(.white).frame(width: 16, height: 16).overlay(Circle().stroke(Tea.accent, lineWidth: 4)) } }
+                if let b = r.line.last {
+                    Annotation("", coordinate: b) { Image(systemName: "flag.checkered").font(.system(size: 13, weight: .bold)).foregroundStyle(.white).frame(width: 30, height: 30).background(Tea.ink, in: Circle()) }
+                }
             }
             if let t = sel {
-                Annotation(t.text, coordinate: t.at) {
-                    Image(systemName: t.symbol).font(.headline).foregroundStyle(.white).padding(8).background(.orange, in: Circle())
+                Annotation("", coordinate: t.at) {
+                    Image(systemName: t.symbol).font(.system(size: 17, weight: .bold)).foregroundStyle(Tea.accent).frame(width: 38, height: 38).background(.white, in: Circle()).overlay(Circle().stroke(Tea.accent, lineWidth: 3))
                 }
             }
         }
-        .mapControls { MapUserLocationButton(); MapCompass(); MapScaleView() }
-        .onMapCameraChange(frequency: .onEnd) { center = $0.region.center }
-        .overlay { if picking != nil { Image(systemName: "plus").font(.largeTitle).foregroundStyle(.red).allowsHitTesting(false) } }
-        .overlay(alignment: .topLeading) {
-            if !p.online { tag("沒網路：底圖可能空白，路線照常") }
+        .mapStyle(.standard(elevation: .flat, emphasis: .muted, pointsOfInterest: .including([.gasStation, .parking, .publicTransport, .hospital, .police])))
+        .mapControls { EmptyView() }
+        .safeAreaPadding(.top, head)
+        .safeAreaPadding(.bottom, 26)
+        .saturation(0.6)
+        .colorMultiply(Tea.tint)
+        .overlay {
+            if picking != nil { Image(systemName: "plus").font(.system(size: 34, weight: .bold)).foregroundStyle(Tea.brick).position(cross).allowsHitTesting(false) }
         }
-        .overlay(alignment: .bottomTrailing) { tag("© OpenStreetMap contributors") }
+        .overlay(alignment: .bottomTrailing) {
+            Button { sel = nil; withAnimation { cam = Self.follow } } label: { Image(systemName: "location") }.buttonStyle(TeaRound()).padding(.trailing, 14).padding(.bottom, 38)
+        }
+        .overlay(alignment: .bottom) {
+            VStack(spacing: 4) {
+                if !p.online { tag("沒網路：底圖可能空白，路線照常") }
+                tag("© OpenStreetMap contributors")
+            }.padding(.bottom, 30)
+        }
     }
 
     private func tag(_ s: String) -> some View {
-        Text(s).font(.caption2).padding(.horizontal, 6).padding(.vertical, 3).background(.thinMaterial, in: RoundedRectangle(cornerRadius: 5)).padding(6).allowsHitTesting(false)
+        Text(s).font(.system(size: 10)).foregroundStyle(Tea.sub).padding(.horizontal, 7).padding(.vertical, 3).background(Tea.paper.opacity(0.85), in: Capsule()).allowsHitTesting(false)
     }
 
     @ViewBuilder private var bottom: some View {
         if let k = picking {
             pickBar(k)
         } else if p.waiting {
-            VStack(spacing: 10) {
-                ProgressView("等定位中…")
-                Text("室內收不到時，可以點上面的起點自己選。").font(.footnote).foregroundStyle(.secondary)
+            VStack(spacing: 12) {
+                ProgressView().tint(Tea.accent)
+                Text("等定位中…").font(.headline).foregroundStyle(Tea.ink)
+                Text("室內收不到時，可以點上面的起點自己選。").font(.footnote).foregroundStyle(Tea.sub)
             }.padding(.top, 40)
         } else if p.busy {
-            ProgressView("算路線中…").padding(.top, 40)
+            VStack(spacing: 12) { ProgressView().tint(Tea.accent); Text("算路線中…").font(.headline).foregroundStyle(Tea.ink) }.padding(.top, 40)
         } else if let e = p.error {
-            VStack(spacing: 14) {
-                Label(e, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red)
-                Button("再試一次") { p.go() }.buttonStyle(.bordered)
-            }.padding(24)
+            VStack(spacing: 16) {
+                TeaNote(text: e, color: Tea.brick)
+                Button("再試一次") { p.go() }.buttonStyle(TeaFill(wide: true))
+            }.padding(20)
         } else if let r = p.result {
             panel(r)
         } else {
@@ -434,79 +516,87 @@ struct RouteHome: View {
     }
 
     private var home: some View {
-        List {
-            Section { Button { sheet = .to } label: { Label("選目的地", systemImage: "magnifyingglass").font(.headline) } }
-            if !p.saved.isEmpty { Section("常用地點") { ForEach(p.saved) { x in placeRow(x) } } }
-            if !p.recent.isEmpty { Section("最近選過") { ForEach(p.recent.prefix(6)) { x in placeRow(x) } } }
-        }.listStyle(.insetGrouped)
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 16) {
+                Text("要去哪裡？").font(.title2.bold()).foregroundStyle(Tea.ink)
+                Button { sheet = .to } label: { Label("選目的地", systemImage: "magnifyingglass") }.buttonStyle(TeaFill(wide: true))
+                if !p.saved.isEmpty { list("常用地點", p.saved, "star") }
+                if !p.recent.isEmpty { list("最近選過", Array(p.recent.prefix(8)), "clock") }
+            }.padding(.horizontal, 20).padding(.top, 4).padding(.bottom, 20)
+        }.scrollIndicators(.hidden)
     }
 
-    private func placeRow(_ x: Place) -> some View {
-        Button { p.setTo(x) } label: {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(x.name).foregroundStyle(Color.primary)
-                if !x.detail.isEmpty { Text(x.detail).font(.caption).foregroundStyle(Color.secondary).lineLimit(1) }
-            }
+    private func list(_ s: String, _ v: [Place], _ icon: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(s).font(.footnote.weight(.semibold)).foregroundStyle(Tea.sub)
+            ForEach(v) { x in Button { p.setTo(x) } label: { PlaceRow(x: x, icon: icon) } }
         }
     }
 
     private func pickBar(_ k: SearchView.Kind) -> some View {
-        VStack(spacing: 14) {
-            Text("移動地圖，讓紅色十字對準\(k == .to ? "目的地" : "起點")").font(.headline)
-            HStack(spacing: 16) {
-                Button("取消") { picking = nil }.buttonStyle(.bordered)
+        VStack(spacing: 18) {
+            Text("移動地圖，讓十字對準\(k == .to ? "目的地" : "起點")").font(.headline).foregroundStyle(Tea.ink)
+            HStack(spacing: 14) {
+                Button("取消") { picking = nil }.buttonStyle(TeaLine())
                 Button("選這裡") {
-                    guard let c = center else { return }
+                    guard let c = pickAt?() else { return }
                     let n = OfflineSearch.shared?.nearest(c.latitude, c.longitude)
                     let x = Place(name: n.map { $0 + "附近" } ?? "地圖上的點", detail: "在地圖上選的", lat: c.latitude, lon: c.longitude)
                     picking = nil
                     if k == .to { p.setTo(x) } else { p.from = x; p.go() }
-                }.buttonStyle(.borderedProminent)
-            }.controlSize(.large)
-        }.padding(.top, 28)
+                }.buttonStyle(TeaFill())
+            }
+        }.padding(.top, 26)
     }
 
     private func panel(_ r: RouteResult) -> some View {
-        List {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("\(kmText(r.km))・約 \(minText(r.minutes))").font(.title2).bold()
-                Text("\(r.turnCount) 個轉彎・時間不含紅燈和塞車・手機算了 \(String(format: "%.2f", Double(r.ms) / 1000)) 秒").font(.caption).foregroundStyle(.secondary)
-                if r.main { warn("有一段圖上的機車道沒接好，路線先畫在主線。騎到那裡請照標誌走機車道或慢車道。") }
-                if r.ferry { warn("這條路線要搭渡輪。") }
-                if r.gapB > 0.15 { warn("目的地旁邊沒有路，路線只到最近的路，離目的地約 \(kmText(r.gapB))。") }
-                if r.gapA > 0.15 { warn("起點離最近的路約 \(kmText(r.gapA))。") }
-                HStack {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .bottom) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text("路線").font(.footnote).foregroundStyle(Tea.sub)
+                        Text(kmText(r.km)).font(.system(size: 30, weight: .bold)).foregroundStyle(Tea.ink)
+                    }
+                    Spacer()
+                    VStack(alignment: .trailing, spacing: 3) {
+                        Text("約 \(minText(r.minutes))・\(r.turnCount) 個轉彎").foregroundStyle(Tea.ink)
+                        Text("時間不含紅燈和塞車").foregroundStyle(Tea.sub)
+                    }.font(.footnote).padding(.bottom, 5)
+                }
+                if r.main { TeaNote(text: "有一段圖上的機車道沒接好，路線先畫在主線。騎到那裡請照標誌走機車道或慢車道。") }
+                if r.ferry { TeaNote(text: "這條路線要搭渡輪。", icon: "ferry") }
+                if r.gapB > 0.15 { TeaNote(text: "目的地旁邊沒有路，路線只到最近的路，離目的地約 \(kmText(r.gapB))。") }
+                if r.gapA > 0.15 { TeaNote(text: "起點離最近的路約 \(kmText(r.gapA))。") }
+                HStack(spacing: 8) {
+                    if let t = p.to { Button { p.toggle(t) } label: { Label("常用", systemImage: p.saved.contains { $0.id == t.id } ? "star.fill" : "star") } }
                     Button("Google 地圖比對") { google(r) }
                     Button(copied ? "已複製" : "回報路線") { report(r) }
-                    if let t = p.to { Button(p.saved.contains { $0.id == t.id } ? "★ 常用" : "☆ 常用") { p.toggle(t) } }
-                }.font(.footnote).buttonStyle(.bordered)
-            }
-            ForEach(r.turns) { t in
-                Button { show(t) } label: { turnRow(t) }.listRowBackground(sel?.id == t.id ? Color.orange.opacity(0.15) : Color.clear)
-            }
-        }.listStyle(.plain)
+                }.buttonStyle(TeaLine())
+                Rectangle().fill(Tea.line).frame(height: 1).padding(.top, 2)
+                ForEach(r.turns) { t in Button { show(t) } label: { turnRow(t) } }
+            }.padding(.horizontal, 20).padding(.bottom, 24)
+        }.scrollIndicators(.hidden)
     }
 
-    private func warn(_ s: String) -> some View { Label(s, systemImage: "exclamationmark.triangle.fill").font(.footnote).foregroundStyle(.orange) }
-
     private func turnRow(_ t: Turn) -> some View {
-        HStack(spacing: 14) {
-            Image(systemName: t.symbol).font(.title3).frame(width: 30).foregroundStyle(Color.accentColor)
+        HStack(spacing: 12) {
+            TeaIcon(name: t.symbol, on: sel?.id == t.id)
             VStack(alignment: .leading, spacing: 2) {
-                Text(t.road.isEmpty ? t.text : "\(t.text)　\(t.road)").foregroundStyle(Color.primary)
-                if t.hook { Text("這裡禁止直接左轉，請看標誌兩段式左轉").font(.caption).foregroundStyle(Color.orange) }
-                if t.main { Text("這段請走機車道或慢車道").font(.caption).foregroundStyle(Color.orange) }
+                Text(t.text).font(.subheadline.weight(.semibold)).foregroundStyle(Tea.ink)
+                if !t.road.isEmpty { Text(t.road).font(.footnote).foregroundStyle(Tea.sub).multilineTextAlignment(.leading) }
+                if t.hook { Text("禁止直接左轉，看標誌兩段式左轉").font(.caption.weight(.medium)).foregroundStyle(Tea.accent) }
+                if t.main { Text("這段請走機車道或慢車道").font(.caption.weight(.medium)).foregroundStyle(Tea.accent) }
             }
-            Spacer()
-            if t.km > 0 { Text("走 \(kmText(t.km))").font(.caption).foregroundStyle(Color.secondary) }
-        }
+            Spacer(minLength: 6)
+            if t.km > 0 { Text(kmText(t.km)).font(.subheadline).foregroundStyle(Tea.ink) }
+        }.contentShape(Rectangle())
     }
 
     private func fit() {
         sel = nil
         guard let r = p.result, !r.line.isEmpty else { return }
         let b = MKPolyline(coordinates: r.line, count: r.line.count).boundingMapRect
-        withAnimation { cam = .rect(b.insetBy(dx: -b.width * 0.15 - 800, dy: -b.height * 0.15 - 800)) }
+        withAnimation { cam = .rect(b.insetBy(dx: -b.width * 0.12 - 700, dy: -b.height * 0.12 - 700)) }
     }
 
     private func show(_ t: Turn) {
@@ -549,26 +639,31 @@ struct RouteHome: View {
         if d.ready { await nap(3); await SelfTest.shot("12again"); SelfTest.say("完成"); exit(0) }
         await SelfTest.shot("01first")
         await SelfTest.run(d)
-        func go(_ n: String, _ la: Double, _ lo: Double, _ s: String) async {
+        func go(_ n: String, _ la: Double, _ lo: Double, _ s: String?) async {
             p.setTo(Place(name: n, detail: "", lat: la, lon: lo))
             for _ in 0..<60 { await nap(0.5); if p.result != nil || p.error != nil { break } }
             await nap(5)
-            await SelfTest.shot(s)
+            if let s { await SelfTest.shot(s) }
         }
         await go("台北101", 25.0338, 121.5645, "02route")
         if let r = p.result {
-            if let t = r.turns.first(where: { $0.main }) ?? r.turns.first(where: \.isTurn) { show(t); await nap(4); await SelfTest.shot("03turn") }
             report(r); await nap(1)
             SelfTest.say("回報：" + (UIPasteboard.general.string ?? "沒有").replacingOccurrences(of: "\n", with: "⏎").prefix(420))
         }
+        await go("士林夜市", 25.0880, 121.5241, nil)
+        if let r = p.result, let t = r.turns.first(where: \.hook) ?? r.turns.first(where: \.isTurn) { tall = true; show(t); await nap(5); await SelfTest.shot("03turn"); tall = false }
         SelfTest.query = "民權西路站"; sheet = .to; await nap(8); await SelfTest.shot("04search"); sheet = nil; await nap(1.5)
         SelfTest.offline = true; SelfTest.query = "加油站"; sheet = .to; await nap(4); await SelfTest.shot("05offline"); sheet = nil; await nap(1.5)
         SelfTest.query = nil; sheet = .from; await nap(3); await SelfTest.shot("06from"); sheet = nil; await nap(1.5)
         await go("墾丁大街", 21.9450, 120.7970, "07long")
         await go("海上", 25.5, 120.6, "08sea")
         await go("綠島", 22.6620, 121.4900, "09nopath")
-        picking = .to; cam = .region(MKCoordinateRegion(center: .init(latitude: 25.0880, longitude: 121.5241), latitudinalMeters: 600, longitudinalMeters: 600)); await nap(5); await SelfTest.shot("10pick"); picking = nil
-        about = true; await nap(2); await SelfTest.shot("11about")
+        let c = CLLocationCoordinate2D(latitude: 25.0880, longitude: 121.5241)
+        picking = .to; cam = .region(MKCoordinateRegion(center: c, latitudinalMeters: 600, longitudinalMeters: 600)); await nap(5)
+        SelfTest.say("十字對準的點差 \(pickAt?().map { String(format: "%.0f 公尺", Router.km(c, $0) * 1000) } ?? "✗ 讀不到")")
+        await SelfTest.shot("10pick"); picking = nil
+        about = true; await nap(2); await SelfTest.shot("11about"); about = false
+        p.to = nil; p.go(); cam = Self.follow; await nap(4); await SelfTest.shot("13home")
         SelfTest.say("完成")
         exit(0)
     }
