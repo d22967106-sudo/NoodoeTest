@@ -8,12 +8,13 @@ import CoreLocation
 @main
 struct NoodoeTestApp: App {
     @StateObject private var meter = Meter()
+    @State private var tab = ProcessInfo.processInfo.environment["NT_TAB"] == nil ? 0 : 1   // 模擬器截圖用
     init() { Tea.apply() }
     var body: some Scene {
         WindowGroup {
-            TabView {
-                RouteHome().tabItem { Label("路線", systemImage: "map").environment(\.symbolVariants, .none) }
-                ContentView().environmentObject(meter).tabItem { Label("儀表測試", systemImage: "speedometer").environment(\.symbolVariants, .none) }
+            TabView(selection: $tab) {
+                RouteHome().tabItem { Label("路線", systemImage: "map").environment(\.symbolVariants, .none) }.tag(0)
+                ContentView().environmentObject(meter).tabItem { Label("儀表測試", systemImage: "speedometer").environment(\.symbolVariants, .none) }.tag(1)
             }.tint(Tea.accent)
         }
     }

@@ -127,7 +127,7 @@ enum OnlineSearch {
         init(_ c: CheckedContinuation<[Place]?, Never>) { self.c = c }
         func done(_ r: [Place]?) { c?.resume(returning: r); c = nil }
     }
-    /// 沒網路或 4 秒沒回應時回傳 nil
+    /// 沒網路或 8 秒沒回應時回傳 nil（手機裡的結果早就先顯示了）
     static func find(_ q: String, _ near: CLLocationCoordinate2D) async -> [Place]? {
         #if targetEnvironment(simulator)
         if SelfTest.offline { return nil }
@@ -149,7 +149,7 @@ enum OnlineSearch {
                 }
                 o.done(out)
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { s.cancel(); o.done(nil) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 8) { s.cancel(); o.done(nil) }
         }
     }
 }
@@ -403,15 +403,14 @@ struct RouteHome: View {
             let cross = CGPoint(x: g.size.width / 2, y: top + head + (h - top - head - 24) / 2)
             MapReader { proxy in
                 VStack(spacing: -24) {
-                    map(cross).frame(height: h).overlay(alignment: .top) { header.padding(.top, top + 6) }
+                    map(cross, top).frame(height: h).overlay(alignment: .top) { header.padding(.top, top + 6) }
                     VStack(spacing: 0) {
                         Capsule().fill(Tea.line).frame(width: 40, height: 5).padding(.vertical, 10).frame(maxWidth: .infinity).contentShape(Rectangle())
                             .onTapGesture { withAnimation { tall.toggle() } }
                             .gesture(DragGesture(minimumDistance: 8).onEnded { v in withAnimation { tall = v.translation.height < 0 } })
                         bottom.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     }
-                    .background(Tea.paper, in: UnevenRoundedRectangle(topLeadingRadius: 24, topTrailingRadius: 24))
-                    .shadow(color: .black.opacity(0.08), radius: 9, y: -4)
+                    .background { UnevenRoundedRectangle(topLeadingRadius: 24, topTrailingRadius: 24).fill(Tea.paper).shadow(color: .black.opacity(0.08), radius: 9, y: -4) }
                 }
                 .onAppear { pickAt = { proxy.convert(cross, from: .global) } }
                 .onChange(of: h) { _, _ in pickAt = { proxy.convert(cross, from: .global) } }
@@ -430,7 +429,7 @@ struct RouteHome: View {
                 Rectangle().fill(Tea.line).frame(height: 1).padding(.leading, 46).padding(.trailing, 16)
                 field("mappin.and.ellipse", p.to?.name ?? "選目的地", p.to == nil) { sheet = .to }
             }
-            .background(Tea.paper, in: RoundedRectangle(cornerRadius: 24)).shadow(color: .black.opacity(0.10), radius: 5, y: 2)
+            .background { RoundedRectangle(cornerRadius: 24).fill(Tea.paper).shadow(color: .black.opacity(0.10), radius: 5, y: 2) }
             VStack(spacing: 8) {
                 Button { p.swap() } label: { Image(systemName: "arrow.up.arrow.down") }.buttonStyle(TeaRound()).disabled(p.to == nil)
                 Button { about = true } label: { Image(systemName: "info") }.buttonStyle(TeaRound())
@@ -448,7 +447,7 @@ struct RouteHome: View {
         }
     }
 
-    private func map(_ cross: CGPoint) -> some View {
+    private func map(_ cross: CGPoint, _ top: CGFloat) -> some View {
         Map(position: $cam) {
             UserAnnotation()
             if let r = p.result {
@@ -470,7 +469,7 @@ struct RouteHome: View {
         }
         .mapStyle(.standard(elevation: .flat, emphasis: .muted, pointsOfInterest: .including([.gasStation, .parking, .publicTransport, .hospital, .police])))
         .mapControls { EmptyView() }
-        .safeAreaPadding(.top, head)
+        .safeAreaPadding(.top, top + head)
         .safeAreaPadding(.bottom, 26)
         .saturation(0.6)
         .colorMultiply(Tea.tint)
@@ -650,8 +649,10 @@ struct RouteHome: View {
             report(r); await nap(1)
             SelfTest.say("回報：" + (UIPasteboard.general.string ?? "沒有").replacingOccurrences(of: "\n", with: "⏎").prefix(420))
         }
-        await go("士林夜市", 25.0880, 121.5241, nil)
+        p.from = Place(name: "公館", detail: "", lat: 25.0149, lon: 121.5343)
+        await go("松山機場", 25.0631, 121.5519, nil)
         if let r = p.result, let t = r.turns.first(where: \.hook) ?? r.turns.first(where: \.isTurn) { tall = true; show(t); await nap(5); await SelfTest.shot("03turn"); tall = false }
+        p.from = nil
         SelfTest.query = "民權西路站"; sheet = .to; await nap(8); await SelfTest.shot("04search"); sheet = nil; await nap(1.5)
         SelfTest.offline = true; SelfTest.query = "加油站"; sheet = .to; await nap(4); await SelfTest.shot("05offline"); sheet = nil; await nap(1.5)
         SelfTest.query = nil; sheet = .from; await nap(3); await SelfTest.shot("06from"); sheet = nil; await nap(1.5)

@@ -18,7 +18,7 @@ enum Tea {
     static let ink = Color(hex: 0x3A2618)
     static let sub = Color(hex: 0x7D6450)
     static let brick = Color(hex: 0xAE5A4D)     // 錯誤
-    static let tint = Color(hex: 0xF8E6D0)      // 蓋在 Apple 地圖上，讓底圖變奶茶色
+    static let tint = Color(hex: 0xFBEEDD)      // 蓋在 Apple 地圖上，讓底圖變奶茶色
 
     static func apply() {
         let n = UINavigationBarAppearance()
@@ -68,8 +68,7 @@ struct TeaRound: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.font(.system(size: 17, weight: .semibold)).foregroundStyle(fill ? Color.white : on ? Tea.ink : Tea.line)
             .frame(width: 44, height: 44)
-            .background(fill ? Tea.accent : Tea.paper, in: Circle())
-            .shadow(color: .black.opacity(0.12), radius: 5, y: 2)
+            .background { Circle().fill(fill ? Tea.accent : Tea.paper).shadow(color: .black.opacity(0.12), radius: 5, y: 2) }
             .opacity(configuration.isPressed ? 0.7 : 1)
     }
 }

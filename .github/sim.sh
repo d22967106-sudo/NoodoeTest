@@ -24,6 +24,7 @@ run() {
 }
 echo "=== 自動測試"; run
 echo "=== 重新打開（圖檔已在手機裡）"; run
+SIMCTL_CHILD_NT_TAB=1 xcrun simctl launch "$D" $ID "${L[@]}" >/dev/null; sleep 9; shot 14meter
 echo "=== 其他輸出"; head -30 /tmp/other.txt
 for f in $(ls -t ~/Library/Logs/DiagnosticReports/NoodoeTest* 2>/dev/null | head -2); do echo "=== 閃退 $f"; head -c 6000 "$f"; done
 [ "$(grep -c '完成' /tmp/t.txt)" = 2 ] && ! grep -q '✗' /tmp/t.txt
