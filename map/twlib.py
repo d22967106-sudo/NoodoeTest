@@ -2,11 +2,12 @@
 import re, unicodedata
 from functools import lru_cache
 CC = 150
+VAR = str.maketrans('臺郷恒巿', '台鄉恆市')
 CN = dict(zip('123456789', '一二三四五六七八九'))
 
 @lru_cache(1 << 19)
 def norm(s):
-    s = unicodedata.normalize('NFKC', s).lower().replace('臺', '台')
+    s = unicodedata.normalize('NFKC', s).lower().translate(VAR)
     return re.sub(r'[^0-9a-z\u3400-\u9fff\u3040-\u30ff\uac00-\ud7a3]+', '', s)
 
 @lru_cache(1 << 19)
@@ -37,19 +38,27 @@ def cc_rule(v):
     return 'yes' if hit else 'no'
 
 FAST = ('快速道路', '快速公路', '高架道路', '環快'); SIDE = ('側車', '平面', '便道', '輔道', '慢車')
-def banned(hw, name, motorroad, mc, cond):
+LANE = ('機車道', '機慢車', '機車專用', '機踏車')
+def banned(hw, name, motorroad, mc, cond, mp='', deck=False):
     """回傳這條路為什麼不能走；可以走回傳 None"""
     if hw in ('motorway', 'motorway_link'): return '國道'
+    if deck: return '旁邊有機車道'
+    if '|' in mp: mp = ''
+    if mp in ('designated', 'yes'): return None
     small = cc_rule(cond) or cc_rule(mc)
-    if small == 'no': return '限250cc以上'
     if small == 'yes': return None
+    if small == 'no': return '限250cc以上'
+    if mp == 'no': return '禁行機車'
     if motorroad == 'yes': return '快速公路'
-    if mc == 'no': return '禁行機車'
     if cond and re.match(r'\s*no\s*@', cond.lower()) and re.search(r'\d\d:\d\d', cond): return '分時段禁行'
+    if not mc and any(w in name for w in LANE): return None
+    if mc == 'no': return '禁行機車'
     if mc == 'designated': return None
     if hw in ('trunk', 'trunk_link'): return '快速道路等級'
-    if name and any(w in name for w in FAST) and not any(w in name for w in SIDE): return '名稱是快速道路'
+    if any(w in name for w in FAST) and not any(w in name for w in SIDE): return '名稱是快速道路'
     return None
+# 道路紀錄 w＝(等級, 名稱, 編號, motorroad, motorcycle, conditional, bridge, tunnel, lanes, 汽車, 長度, moped)
+def why(w, deck=False): return banned(w[0], w[1], w[3], w[4], w[5], w[11], deck)
 
 SKIP_HW = {'bus_stop', 'milestone', 'speed_camera', 'traffic_signals', 'crossing', 'street_lamp', 'platform', 'motorway_junction', 'stop', 'give_way', 'turning_circle', 'elevator', 'emergency_access_point'}
 A = {'fuel': ('加油站', 60), 'marketplace': ('市場夜市', 78), 'hospital': ('醫院', 62), 'clinic': ('診所', 35), 'doctors': ('診所', 33), 'dentist': ('診所', 30), 'pharmacy': ('藥局', 38),

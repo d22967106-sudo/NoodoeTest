@@ -38,33 +38,36 @@ end
 local TW_FAST = { "快速道路", "快速公路", "高架道路", "環快" }
 local TW_SIDE = { "側車", "平面", "便道", "輔道", "慢車" }
 
+local TW_LANE = { "機車道", "機慢車", "機車專用", "機踏車" }
+
 function tw_scooter(kv)
   local hw = kv["highway"]
   if hw == nil then return end
-  local tag = kv["motorcycle"]
+  local tag, name = kv["motorcycle"], kv["name"] or ""
+  local mp = kv["moped"] or kv["mofa"]          -- 台灣的圖常用 moped 表示一般機車
+  if mp and string.find(mp, "|", 1, true) then mp = nil end
   local small = tw_cc_rule(kv["motorcycle:conditional"]) or tw_cc_rule(tag)
-  local ban = false
-  if hw == "motorway" or hw == "motorway_link" then
+  local ban, allow = false, false
+  if hw == "motorway" or hw == "motorway_link" or kv["tw_deck"] == "yes" then
     ban = true
-  elseif small == "no" then
-    ban = true
+  elseif mp == "designated" or mp == "yes" then
+    allow = true                                 -- 機慢車道常標 motorcycle=no（禁大型重機）＋ moped=designated
   elseif small == "yes" then
-    kv["motorcycle"] = "yes"
-  elseif kv["motorroad"] == "yes" then
+    allow = true
+  elseif small == "no" or mp == "no" or kv["motorroad"] == "yes" or tw_time_ban(kv["motorcycle:conditional"]) then
     ban = true
-  elseif tw_time_ban(kv["motorcycle:conditional"]) then
-    ban = true
+  elseif tag == nil and tw_has(name, TW_LANE) then
+    allow = true                                 -- 名稱是機車道，但只標 vehicle=no
   elseif tag ~= "designated" then
     -- 快速公路、市區快速道路（trunk）只有標明機車專用才放行；標 yes 的多半是指大型重機
-    local name = kv["name"] or ""
     ban = hw == "trunk" or hw == "trunk_link" or (tw_has(name, TW_FAST) and not tw_has(name, TW_SIDE))
   end
-  if ban then
-    kv["motorcycle"] = "no"
+  if ban or allow then
+    kv["motorcycle"] = ban and "no" or "designated"
     kv["motorcycle:forward"] = nil
     kv["motorcycle:backward"] = nil
+    kv["motorcycle:conditional"] = nil
   end
-  if ban or small then kv["motorcycle:conditional"] = nil end
 end
 
 local tw_orig_ways_proc = ways_proc

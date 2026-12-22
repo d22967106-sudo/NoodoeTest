@@ -15,18 +15,16 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: {python-version: '3.12'}
-      - run: pip install -q pyvalhalla==$VALHALLA osmium==4.4.0 shapely==2.2.0 numpy
+      - run: pip install -q pyvalhalla==$VALHALLA osmium==4.4.0 shapely==2.2.0 numpy && sudo apt-get install -y -qq osmium-tool >/dev/null
       - name: 下載
         run: |
           curl -fsSL --retry 5 -o tw.osm.pbf https://download.geofabrik.de/asia/taiwan-latest.osm.pbf
           curl -fsSL --retry 5 -o graph.lua https://raw.githubusercontent.com/valhalla/valhalla/$VALHALLA/lua/graph.lua
           ls -l tw.osm.pbf graph.lua
-      - name: 官方禁行清單
-        run: python map/official.py || true
       - name: 搜尋資料
         run: python map/extract.py tw.osm.pbf out
       - name: 圖檔
-        run: python map/tiles.py tw.osm.pbf out graph.lua && gzip -k6 out/tiles.tar && ls -l out
+        run: python map/fix.py tw.osm.pbf out tw2.osm.pbf && python map/tiles.py tw2.osm.pbf out graph.lua && gzip -k6 out/tiles.tar && ls -l out
       - name: 檢查
         run: python map/check.py out
       - uses: actions/upload-artifact@v4

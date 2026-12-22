@@ -48,8 +48,8 @@ class Search:
                 if ids is None or d in ids:
                     m = match(k, x)
                     if i not in c or m > c[i][0]: c[i] = (m, n, kd, w, d, la, lo)
-        add(q); rest, ids = s.region(q)
+        add(q); chain = sum(v[0] >= 50 and v[2] in ('便利商店', '加油站', '超市', '商店', '餐廳', '咖啡飲料', '銀行', '郵局', '藥局') for v in c.values()) > 15  # 連鎖店：近的優先
+        rest, ids = s.region(q)
         if ids and rest != q: add(rest, ids)
-        chain = sum(v[0] >= 44 and v[2] in ('便利商店', '加油站', '超市', '商店', '餐廳', '咖啡飲料', '銀行', '郵局', '藥局') for v in c.values()) > 15  # 連鎖店：近的優先
-        return [out(150 - far(la, lo) if chain and m >= 44 else m + .6 * w - 9 * math.log10(1 + far(la, lo)), n, kd, d, la, lo) for m, n, kd, w, d, la, lo in c.values()]
+        return [out(150 - far(la, lo) if chain and m >= 50 else m + .6 * w - 9 * math.log10(1 + far(la, lo)), n, kd, d, la, lo) for m, n, kd, w, d, la, lo in c.values()]
     def find(s, text, lat=23.9, lon=120.7, n=5): return sorted(s.address(text) + s.places(text, lat, lon), key=lambda x: -x[0])[:n]

@@ -4,7 +4,7 @@ import collections, gzip, math, os, pickle, re, sqlite3, struct, sys, time, zlib
 import numpy as np, osmium, shapely
 from osmium.osm import NODE, WAY, AREA
 from osmium.filter import KeyFilter, EntityFilter
-from twlib import norm, norm_addr, norm_num, banned, cc_rule, kind_of, station, UNNAMED, FAST
+from twlib import norm, norm_addr, norm_num, banned, why, cc_rule, kind_of, station, UNNAMED, FAST
 pbf, out = sys.argv[1], sys.argv[2]
 os.makedirs(out, exist_ok=True); T0 = time.time()
 def log(*a): print(f'[{time.time()-T0:5.0f}s]', *a, flush=True)
@@ -55,7 +55,7 @@ def locate(xs, ys):
     for i, d in enumerate(dist):
         g = d[1]; x0, y0, x1, y1 = g.bounds; a, b = np.searchsorted(sx, [x0, x1])
         idx = np.nonzero((sy[a:b] >= y0) & (sy[a:b] <= y1))[0] + a
-        if len(idx): shapely.prepare(g); res[od[idx[shapely.contains_xy(g, sx[idx], sy[idx])]]] = i
+        if len(idx): shapely.prepare(g); hit = od[idx[shapely.contains_xy(g, sx[idx], sy[idx])]]; res[hit[res[hit] < 0]] = i
     return res
 
 # 2. 掃描門牌、地點、道路
@@ -80,16 +80,17 @@ for o in osmium.FileProcessor(pbf, NODE | WAY).with_locations().with_filter(KeyF
     except osmium.InvalidLocationError: continue
     hw = g('highway')
     if hw and hw not in SKIP_WAY:
-        nm, mr, mc, cd = g('name') or '', g('motorroad') or '', g('motorcycle') or '', g('motorcycle:conditional') or ''
+        nm, mr, mc, cd, mp = g('name') or '', g('motorroad') or '', g('motorcycle') or '', g('motorcycle:conditional') or '', g('moped') or g('mofa') or ''
+        car = g('motorcar') or g('motor_vehicle') or g('vehicle') or g('access') or ''
         L = osmium.geom.haversine_distance(o.nodes)
-        if hw in LINK or mr or mc or cd or g('bridge') or g('tunnel') or any(w in nm for w in FAST):
-            ways[o.id] = (hw, nm, g('ref') or '', mr, mc, cd, g('bridge') or '', g('tunnel') or '', g('lanes') or '', g('motorcar') or g('motor_vehicle') or '', L)
-        lane = (mc in ('yes', 'designated') and (g('motorcar') or g('motor_vehicle')) == 'no') or '機車道' in nm or '機慢車' in nm or '機車專用' in nm
+        if hw in LINK or mr or mc or cd or mp or g('bridge') or g('tunnel') or any(w in nm for w in FAST):
+            ways[o.id] = (hw, nm, g('ref') or '', mr, mc, cd, g('bridge') or '', g('tunnel') or '', g('lanes') or '', car, L, mp)
+        lane = ((mc in ('yes', 'designated') or mp in ('yes', 'designated')) and car == 'no') or any(x in nm for x in ('機車道', '機慢車', '機車專用', '機踏車'))
         if lane or (g('bridge') and L > 60 and hw in ('primary', 'secondary', 'tertiary', 'trunk', 'primary_link', 'secondary_link')): geo[o.id] = (lane, g('oneway') or '', pts)
         for a in AREAS:
             m = pts[len(pts) // 2]
             if float(a[1]) <= m[0] <= float(a[3]) and float(a[2]) <= m[1] <= float(a[4]) and re.search(a[5], nm + '|' + (g('ref') or '') + ('|機' if lane else '')):
-                areas.append((a[0], nm or '(無名)', hw, L, o.id, ' '.join(f'{k}={g(k)}' for k in ('ref', 'lanes', 'oneway', 'motorcycle', 'motorcycle:conditional', 'motorroad', 'motorcar', 'motor_vehicle', 'access', 'vehicle', 'bicycle', 'service', 'bridge', 'layer') if g(k))))
+                areas.append((a[0], nm or '(無名)', hw, L, o.id, ' '.join(f'{k}={g(k)}' for k in ('ref', 'lanes', 'oneway', 'motorcycle', 'motorcycle:conditional', 'moped', 'motorroad', 'motorcar', 'motor_vehicle', 'access', 'vehicle', 'bicycle', 'service', 'bridge', 'layer') if g(k))))
         if nm and hw not in LINK and hw not in ('footway', 'steps', 'cycleway', 'path', 'corridor'):
             m = pts[len(pts) // 2]
             for p in nm.split(';'):
@@ -99,6 +100,14 @@ for o in osmium.FileProcessor(pbf, NODE | WAY).with_locations().with_filter(KeyF
 log('門牌', f'{n_addr:,}', '街道鍵', f'{len(addr):,}', '不重複門牌', f'{sum(map(len, addr.values())):,}', '地點', f'{len(places):,}', '路名', f'{len(roads):,}')
 for s in samples[:3]: print('  門牌範例', {k: v for k, v in s.items() if k.startswith('addr:')})
 
+lost = collections.defaultdict(list)   # 圖上沒有界線的區（例如旗津、蘭嶼）：用門牌位置圍出範圍
+allname = {norm(d[0]) for d in dist}
+for (ct, di, _), m in addr.items():
+    if ct and di and (ct, di) not in D and di not in allname: lost[ct, di] += m.values()
+for (ct, di), v in lost.items():
+    if len(v) > 300:
+        h = shapely.MultiPoint([(b / 1e5, a / 1e5) for a, b in v]).convex_hull.buffer(.003); D[ct, di] = len(dist); dist.append([di, h, h.centroid.x, h.centroid.y, ct.replace('台', '臺', 1)])
+log('補界線的區', [(k, len(v)) for k, v in lost.items() if len(v) > 300])
 blank = {norm(d[0]): i for i, d in enumerate(dist) if not d[4]}; full = {}
 for ct, di, _ in addr:
     if ct and (ct, di) not in D and di in blank: full[di] = ct
@@ -155,16 +164,17 @@ def table(title, rows, top=40):
     for k, L in rows: g[k] += L
     print(f'== {title}：{len(g)} 組、{sum(g.values())/1000:.0f} km')
     for k, L in sorted(g.items(), key=lambda x: -x[1])[:top]: print(f'  {L/1000:6.1f}km', ' | '.join(k))
-W = [(w, banned(w[0], w[1], w[3], w[4], w[5])) for w in ways.values()]
+W = [(w, why(w)) for w in ways.values()]
 table('擋掉的原因 × 道路等級', [((r, w[0]), w[10]) for w, r in W if r], 16)
 table('trunk 放行的路', [((w[0], w[2], w[1], 'mc=' + w[4], w[5]), w[10]) for w, r in W if w[0] in ('trunk', 'trunk_link') and not r], 20)
+table('moped 標示', [((w[11], 'mc=' + w[4], '汽車=' + w[9], w[0], w[1] if w[11] == 'no' else ''), w[10]) for w, r in W if w[11]], 34)
 table('分時段禁行', [((w[0], w[1], w[5]), w[10]) for w, r in W if r == '分時段禁行'], 12)
 # 橋的主線旁邊另有同方向機車道：機車多半不能走主線
 XY = lambda p: [(b * 101700, a * 110574) for a, b in p]
-ln = [(i, v) for i, v in geo.items() if v[0]]; gl = [shapely.LineString(XY(v[2])) for _, v in ln]; tree = shapely.STRtree(gl); cand = []
+ln = [(i, v) for i, v in geo.items() if v[0]]; gl = [shapely.LineString(XY(v[2])) for _, v in ln] or [shapely.LineString([(0, 0), (1, 1)])]; tree = shapely.STRtree(gl); cand = []
 for i, (lane, ow, pts) in geo.items():
     w = ways.get(i)
-    if lane or not w or banned(w[0], w[1], w[3], w[4], w[5]) or w[4] in ('yes', 'designated') or w[6] in ('', 'no'): continue
+    if lane or not w or why(w) or w[4] in ('yes', 'designated') or w[6] in ('', 'no'): continue
     g = shapely.LineString(XY(pts)); n = max(3, int(g.length / 20)); hit = 0; who = collections.Counter()
     for k in range(n):
         d = g.length * (k + .5) / n; p, q = g.interpolate(d), g.interpolate(min(g.length, d + 5)); h = math.atan2(q.y - p.y, q.x - p.x)
