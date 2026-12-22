@@ -1,0 +1,35 @@
+# 產生台灣離線圖檔和搜尋資料，並自動檢查（資料 © OpenStreetMap contributors）
+name: map
+on:
+  workflow_dispatch:
+  push:
+    paths: ['map/**', '.github/workflows/map.yml']
+permissions:
+  contents: read
+jobs:
+  map:
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    env: {VALHALLA: '3.9.1'}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: pip install -q pyvalhalla==$VALHALLA osmium==4.4.0 shapely==2.2.0 numpy
+      - name: 下載
+        run: |
+          curl -fsSL --retry 5 -o tw.osm.pbf https://download.geofabrik.de/asia/taiwan-latest.osm.pbf
+          curl -fsSL --retry 5 -o graph.lua https://raw.githubusercontent.com/valhalla/valhalla/$VALHALLA/lua/graph.lua
+          ls -l tw.osm.pbf graph.lua
+      - name: 搜尋資料
+        run: python map/extract.py tw.osm.pbf out
+      - name: 圖檔
+        run: python map/tiles.py tw.osm.pbf out graph.lua && gzip -k6 out/tiles.tar && ls -l out
+      - name: 檢查
+        run: python map/check.py out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tw-map
+          path: |
+            out/tiles.tar.gz
+            out/search.sqlite.gz

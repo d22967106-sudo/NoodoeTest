@@ -1,6 +1,9 @@
 # 用 macOS 編譯未簽名 ipa，由 Sideloadly 在電腦上簽名安裝
 name: build
-on: [push, workflow_dispatch]
+on:
+  workflow_dispatch:
+  push:
+    paths-ignore: ['map/**', '.github/workflows/map.yml']
 jobs:
   build:
     runs-on: macos-15-intel
