@@ -136,7 +136,7 @@ enum SelfTest {
         save("pages", sheet(big, 300, 6))
         // 市區道路最密的地方，圖會不會比官方在車上傳過的還大
         let far = [track(25.0478, 121.5170, 25.0330, 121.5645), track(25.0140, 121.4640, 25.0478, 121.5170), track(24.1370, 120.6868, 24.1790, 120.6460)].compactMap { $0 }
-        var most = 0, sum = 0, n = 0, worst = Data(), slow = 0.0, small = 0, turns = 0
+        var most = 0, sum = 0, n = 0, worst = Data(), slow = 0.0, small = 0, turns = 0, dense: [(Data, Bool)] = []
         for t in l + far {
             for (i, f) in [0.02, 0.3, 0.6, 0.9].enumerated() {
                 autoreleasepool {
@@ -146,12 +146,17 @@ enum SelfTest {
                     for d in two { n += 1; sum += d.count; if d.count > most { most = d.count; worst = d } }
                 }
             }
-            for i in t.turns.indices { for g in [1, 2] { autoreleasepool { turns += 1; small = max(small, Painter.turn(t, i, stage: g, night: i % 2 == 1).count) } } }
+            for i in t.turns.indices { for g in [1, 2] { autoreleasepool {
+                let night = i % 2 == 1, d = Painter.turn(t, i, stage: g, night: night)
+                turns += 1; small = max(small, d.count)
+                if d.count > 26_000, dense.count < 12 { dense.append((d, night)) }
+            } } }
         }
         save("worst", worst)
+        save("dense", sheet(dense, 265, 6))
         let kb1 = { (x: Int) -> String in String(format: "%.1f KB", Double(x) / 1024) }, top = Painter.limit
         say("\(most > top ? "✗" : "◯") 整頁圖 \(n) 張，平均 \(kb1(sum / max(1, n)))、最大 \(kb1(most))，上限 \(kb1(top))，兩張最慢 \(Int(slow * 1000)) 毫秒，結構 \(Meter.marks(worst))")
-        say("\(small > top ? "✗" : "◯") 轉彎圖 \(turns) 張，最大 \(kb1(small))（官方最大 30.9 KB）")
+        say("\(small > Painter.small ? "✗" : "◯") 轉彎圖 \(turns) 張，最大 \(kb1(small))，上限 \(kb1(Painter.small))")
         let c = CLLocationCoordinate2D(latitude: 25.04, longitude: 121.56), f = ISO8601DateFormatter()
         say("天黑：" + ["2026-12-23T16:50:00+08:00", "2026-12-23T17:40:00+08:00", "2026-12-24T06:00:00+08:00", "2026-12-24T07:00:00+08:00", "2026-06-21T18:40:00+08:00", "2026-06-21T19:10:00+08:00"].map { Sun.night(c, f.date(from: $0)!) ? "晚" : "日" }.joined() + "（應該是 日晚晚日日晚）")
     }

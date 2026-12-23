@@ -185,10 +185,10 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
             } else if op == 2 {
                 guard let s = pending.removeValue(forKey: ft) else { fail("沒開始就完成"); ans(2, 0); return }
                 if s.data.count != n || s.size != n { fail("大小不對 \(s.data.count) \(n)"); ans(9, 0); return }
-                if n > 38_830 { fail("圖太大 \(n)，官方在車上最大只傳過 38830") }
                 if Self.crc(s.data) != crc { fail("檢查碼不對"); ans(24, 0); return }
                 guard let i = UIImage(data: s.data) else { fail("圖打不開"); ans(8, 0); return }
                 let b = [UInt8](s.data), png = b[0] == 0x89
+                if n > (png ? 31_680 : 38_830) { fail("圖太大 \(n)，比官方在車上傳過的還大") }
                 if png { if b[24] != 8 || b[25] != 6 { fail("PNG 不是 8 位元 RGBA：\(b[24]) \(b[25])") } } else { jpeg(b) }
                 files[no] = (ft, s.data, i); images += 1; bytes += n; most = max(most, files.count)
                 sizes[png ? "轉彎圖" : "全螢幕頁", default: []].append(n)

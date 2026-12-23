@@ -103,10 +103,11 @@ enum Painter {
         let z = min(1.25, max(0.62, pow(0.98 / v.mpp, 0.42))), w = 23 * min(1.1, max(0.8, z))
         let f = UIGraphicsImageRendererFormat()
         f.scale = 1; f.opaque = false; f.preferredRange = .standard
-        return UIGraphicsImageRenderer(size: CGSize(width: n, height: n), format: f).pngData { x in
+        let roads: [Int: Double] = [1: 17 * z, 2: 16 * z, 3: 14 * z, 4: 11 * z, 5: 6 * z, 0: 15 * z]
+        func draw(_ roads: [Int: Double]) -> Data { UIGraphicsImageRenderer(size: CGSize(width: n, height: n), format: f).pngData { x in
             let c = x.cgContext
             c.addEllipse(in: CGRect(x: 0, y: 0, width: n, height: n)); c.clip()
-            ground(c, v, k, 0, 3, [1: 17 * z, 2: 16 * z, 3: 14 * z, 4: 11 * z, 5: 6 * z, 0: 15 * z])
+            ground(c, v, k, 0, 3, roads)
             let r = line(s - 800, last + 800)
             stroke(c, r, w + 5, night ? k.rim : k.edge); stroke(c, r, w, k.route)
             let end = v.px(t.point(t.total))
@@ -122,7 +123,13 @@ enum Painter {
                 if let tip = q.last, hypot(end.x - tip.x, end.y - tip.y) > 40 { pin(c, end, k, 1.1) }
             }
             if a.hook { pill(c, "兩段左轉", CGPoint(x: half, y: 29), k) }
+        } }
+        var d = Data()
+        for least in [5, 4, 3] {   // 巷子太密就不畫最小的路，縮到官方傳過的大小以內
+            d = draw(roads.filter { $0.key <= least })
+            if d.count <= small { break }
         }
+        return d
     }
 
     // MARK: 全螢幕頁（480×480 JPEG）
@@ -172,6 +179,8 @@ enum Painter {
     // MARK: 零件
     /// 官方在這台車上傳完、導航更新也有引用的整頁圖，最大 38,830 bytes（12/16 早上側錄，分 3 段）。不送比它大的
     static let limit = 37_000
+    /// 轉彎圖也一樣：官方在這台車上傳過最大的是 31,680 bytes
+    static let small = 31_600
     private static func page(_ night: Bool, _ draw: (CGContext, Skin) -> Void) -> Data {
         let f = UIGraphicsImageRendererFormat(), k = night ? Skin.night : Skin.day, r = CGRect(x: 0, y: 0, width: 480, height: 480)
         f.scale = 1; f.opaque = true; f.preferredRange = .standard
