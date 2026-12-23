@@ -1,0 +1,37 @@
+# 把編好的 ipa 下載下來拆開檢查（不需要 Mac 機器，約 1 分鐘）
+name: check
+on:
+  workflow_dispatch:
+    inputs:
+      run: {description: 要檢查哪一次 build 的 run 編號, required: true}
+permissions: {actions: read, contents: read}
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - env: {GH_TOKEN: '${{ github.token }}', RUN: '${{ inputs.run }}'}
+        run: |
+          pip -q install lief 2>&1 | tail -1
+          gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n NoodoeTest-ipa -D a && ls -l a && sha256sum a/NoodoeTest.ipa
+          mkdir x && cd x && unzip -q ../a/NoodoeTest.ipa && find Payload -type f | sort | head -80
+          python3 - <<'P'
+          import plistlib, lief, re, os, json
+          A='Payload/NoodoeTest.app/'; p=plistlib.load(open(A+'Info.plist','rb'))
+          for k in ('CFBundleIdentifier','CFBundleExecutable','CFBundleShortVersionString','CFBundleDisplayName','MinimumOSVersion','CFBundleSupportedPlatforms','DTPlatformName','DTPlatformVersion','DTXcode','UIDeviceFamily','UIBackgroundModes','UISupportedExternalAccessoryProtocols','NSLocationWhenInUseUsageDescription','UIRequiredDeviceCapabilities','CFBundleIcons'): print('INFO',k,'=',p.get(k))
+          b=lief.MachO.parse(A+p['CFBundleExecutable'])
+          for m in b:
+              print('CPU',m.header.cpu_type,'加密',m.has_encryption_info and m.encryption_info.crypt_id)
+              for c in m.commands:
+                  if 'BUILD_VERSION' in str(c.command): print('BUILD',c.platform,'最低',c.minos,'SDK',c.sdk)
+              bad=[]
+              for l in m.libraries:
+                  n=l.name; ok=n.startswith(('/System/Library/Frameworks/','/usr/lib/'))
+                  if not ok: bad.append(n)
+                  print('LIB',n.split('/')[-1],'弱連結' if 'WEAK' in str(l.command) else '', '' if ok else '<<<< 不是系統內建')
+              print('RPATH',[c.path for c in m.commands if 'RPATH' in str(c.command)])
+              print('結論：缺少的函式庫',bad)
+          d=open(A+p['CFBundleExecutable'],'rb').read()
+          for s in ('1.0.1','sunray.control','sunray.data','My Scooter','releases/download/map/','假儀表','FakeMeter','SelfTest','NT_DIR','valhalla'): print('字串',s,d.count(s.encode()))
+          print('valhalla.json',len(json.load(open(A+'valhalla.json'))),'段；執行檔',len(d)//1024//1024,'MB')
+          P
+          for f in map.json tiles.tar.gz search.sqlite.gz draw.sqlite.gz; do curl -sIL -o /dev/null -w "圖檔 $f %{http_code} %header{content-length}\n" "https://github.com/$GITHUB_REPOSITORY/releases/download/map/$f"; done
