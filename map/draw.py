@@ -1,6 +1,6 @@
 """畫路線圖用的道路、水域、綠地、海岸線，切成小格存進 draw.sqlite（App 的 Sources/Painter.swift 會讀）
 用法：draw.py 圖檔.osm.pbf 輸出資料夾
-cell(z, k, data)：k＝列*100000＋行；data＝raw deflate 的 [類別 u8｜點數 u16｜(x i16, y i16)…]，座標從格子西南角算，一格 8192 單位
+cell(id, data)：id＝z*10^10＋列*100000＋行；data＝raw deflate 的 [類別 u8｜點數 u16｜(x i16, y i16)…]，座標從格子西南角算，一格 8192 單位
 z0＝每格 0.01 度、全部道路；z1＝0.1 度、主要道路；z2＝1 度、最大的路；z3＝0.1 度的陸地；z4＝1 度的陸地（簡化）。z3、z4 沒有的格子＝海
 類別：0 國道快速道路 1 省道 2 縣道 3 區內幹道 4 一般道路 5 巷道 6 河道（線）7 陸地 8 水域 9 綠地（7–9 是多邊形外框）"""
 import collections, math, os, sqlite3, struct, sys, time, zlib, osmium, shapely
@@ -77,12 +77,12 @@ for o in osmium.FileProcessor(pbf).with_areas(osmium.filter.KeyFilter('natural',
                 if r.area * 11300 > .3: add(1, 7, r)
 print('水域、綠地', round(time.time() - T), '秒')
 if os.path.exists(f'{out}/draw.sqlite'): os.remove(f'{out}/draw.sqlite')
-db = sqlite3.connect(f'{out}/draw.sqlite'); db.executescript('CREATE TABLE cell(z INTEGER, k INTEGER, data BLOB, PRIMARY KEY(z, k)) WITHOUT ROWID; CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT);'); size = collections.Counter(); top = []
+db = sqlite3.connect(f'{out}/draw.sqlite'); db.executescript('CREATE TABLE cell(id INTEGER PRIMARY KEY, data BLOB); CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT);'); size = collections.Counter(); top = []
 RANK = {9: 0, 8: 1, 7: 2, 6: 3, 0: 4, 5: 5, 4: 6, 3: 7, 2: 8, 1: 9}   # 先畫的在前面；國道、快速道路機車不能走，壓在最下面
 for z, d in cells.items():
     for k in sorted(d):
         b = b''.join(struct.pack('<BH', c, len(v)) + b''.join(struct.pack('<hh', *p) for p in v) for c, v in sorted(d[k], key=lambda f: RANK[f[0]]))
-        w = zlib.compressobj(9, zlib.DEFLATED, -15); r = w.compress(b) + w.flush(); size[z] += len(r); top.append((len(b), z, k)); db.execute('INSERT INTO cell VALUES(?,?,?)', (z, k, r))
+        w = zlib.compressobj(9, zlib.DEFLATED, -15); r = w.compress(b) + w.flush(); size[z] += len(r); top.append((len(b), z, k)); db.execute('INSERT INTO cell VALUES(?,?)', (z * 10 ** 10 + k, r))
 db.execute("INSERT INTO meta VALUES('draw','1')"); db.commit(); db.execute('VACUUM'); db.close()
 print('格數', {z: len(d) for z, d in cells.items()}, '大小 MB', {z: round(v / 1e6, 1) for z, v in size.items()}, '最大的格子（解開後 bytes）', sorted(top, reverse=True)[:4]); print('點數', {str(k): v for k, v in n.items()}, round(time.time() - T), '秒')
 if '--全台' in sys.argv and not (land and land[0].area * 11300 > 30000 and len(cells[0]) > 15000): sys.exit('台灣本島或道路不完整，不上架')
