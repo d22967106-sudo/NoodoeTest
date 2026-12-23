@@ -5,10 +5,9 @@ import CoreLocation
 
 final class DrawData: @unchecked Sendable {
     static let shared = DrawData()
-    struct Shape { let c: Int, p: [CGPoint] }              // x＝經度、y＝緯度
     static let size: [Double] = [0.01, 0.1, 1, 0.1, 1]     // 每一層一格幾度
     private var db: OpaquePointer?
-    private var memo: [Int: [Shape]] = [:], order: [Int] = []
+    private var memo: [Int: [UInt8]] = [:], order: [Int] = []
     private let lock = NSLock()
     var ready: Bool { lock.lock(); defer { lock.unlock() }; return db != nil }
 
@@ -24,37 +23,19 @@ final class DrawData: @unchecked Sendable {
         db = nil; memo = [:]; order = []
     }
 
-    func cell(_ z: Int, _ x: Int, _ y: Int) -> [Shape] {
+    /// 一格的內容：[類別 u8｜點數 u16｜(x i16, y i16)…]，從格子西南角算，一格 8192 單位
+    func cell(_ z: Int, _ x: Int, _ y: Int) -> [UInt8] {
         lock.lock(); defer { lock.unlock() }
         let k = z * 10_000_000_000 + y * 100_000 + x
         if let m = memo[k] { return m }
         var st: OpaquePointer?
         guard let db, sqlite3_prepare_v2(db, "SELECT data FROM cell WHERE id=\(k)", -1, &st, nil) == SQLITE_OK else { return [] }
         defer { sqlite3_finalize(st) }
-        var r: [Shape] = []
+        var r: [UInt8] = []
         if sqlite3_step(st) == SQLITE_ROW, let b = sqlite3_column_blob(st, 0),
-           let raw = try? (Data(bytes: b, count: Int(sqlite3_column_bytes(st, 0))) as NSData).decompressed(using: .zlib) { r = Self.read([UInt8](raw as Data), z, x, y) }
+           let raw = try? (Data(bytes: b, count: Int(sqlite3_column_bytes(st, 0))) as NSData).decompressed(using: .zlib) { r = [UInt8](raw as Data) }
         memo[k] = r; order.append(k)
-        if order.count > 200 { memo[order.removeFirst()] = nil }
-        return r
-    }
-    /// [類別 u8｜點數 u16｜(x i16, y i16)…]，從格子西南角算，一格 8192 單位
-    private static func read(_ d: [UInt8], _ z: Int, _ x: Int, _ y: Int) -> [Shape] {
-        let q = size[z], w = q / 8192, x0 = Double(x) * q, y0 = Double(y) * q
-        var r: [Shape] = [], i = 0
-        while i + 3 <= d.count {
-            let c = Int(d[i]), n = Int(d[i + 1]) | Int(d[i + 2]) << 8
-            i += 3
-            guard i + 4 * n <= d.count else { break }
-            var p: [CGPoint] = []
-            p.reserveCapacity(n)
-            for _ in 0..<n {
-                let a = Int16(bitPattern: UInt16(d[i]) | UInt16(d[i + 1]) << 8), b = Int16(bitPattern: UInt16(d[i + 2]) | UInt16(d[i + 3]) << 8)
-                p.append(CGPoint(x: x0 + Double(a) * w, y: y0 + Double(b) * w))
-                i += 4
-            }
-            r.append(Shape(c: c, p: p))
-        }
+        if order.count > 240 { memo[order.removeFirst()] = nil }
         return r
     }
 }
@@ -192,7 +173,7 @@ enum Painter {
     private static func page(_ night: Bool, _ draw: (CGContext, Skin) -> Void) -> Data {
         let f = UIGraphicsImageRendererFormat(), k = night ? Skin.night : Skin.day, r = CGRect(x: 0, y: 0, width: 480, height: 480)
         f.scale = 1; f.opaque = true; f.preferredRange = .standard
-        return UIGraphicsImageRenderer(size: r.size, format: f).jpegData(withCompressionQuality: 0.8) { x in
+        return UIGraphicsImageRenderer(size: r.size, format: f).jpegData(withCompressionQuality: 0.72) { x in
             k.out.setFill(); x.cgContext.fill(r)
             x.cgContext.addEllipse(in: r); x.cgContext.clip()
             draw(x.cgContext, k)
@@ -201,21 +182,13 @@ enum Painter {
 
     /// 底圖：海、陸地、綠地、水域、道路。w＝各類道路畫多寬，沒列的不畫；國道快速道路壓在最下面（機車不能走）
     private static func ground(_ c: CGContext, _ v: Lens, _ k: Skin, _ z: Int, _ land: Int, _ w: [Int: Double]) {
-        let all = CGRect(x: 0, y: 0, width: v.n, height: v.n), b = v.box, data = DrawData.shared
-        guard data.ready else { k.land.setFill(); c.fill(all); return }
-        func cells(_ z: Int) -> [DrawData.Shape] {
-            let q = DrawData.size[z]
-            var r: [DrawData.Shape] = []
-            for y in Int((b.s / q).rounded(.down))...Int((b.n / q).rounded(.down)) { for x in Int((b.w / q).rounded(.down))...Int((b.e / q).rounded(.down)) { r += data.cell(z, x, y) } }
-            return r
-        }
-        func path(_ s: DrawData.Shape) -> [CGPoint] { s.p.map { v.px($0.y, $0.x) } }
-        func fill(_ l: [[CGPoint]], _ col: UIColor) { c.setFillColor(col.cgColor); for p in l { c.addLines(between: p); c.closePath(); c.fillPath() } }
+        let all = CGRect(x: 0, y: 0, width: v.n, height: v.n)
+        guard DrawData.shared.ready else { k.land.setFill(); c.fill(all); return }
+        func fill(_ l: [[CGPoint]]?, _ col: UIColor) { c.setFillColor(col.cgColor); for p in l ?? [] { c.addLines(between: p); c.closePath(); c.fillPath() } }
         k.water.setFill(); c.fill(all)
-        fill(cells(land).filter { $0.c == 7 }.map(path), k.land)
-        var g: [Int: [[CGPoint]]] = [:]
-        for s in cells(z) where s.c > 5 || w[s.c] != nil { g[s.c, default: []].append(path(s)) }
-        fill(g[9] ?? [], k.green); fill(g[8] ?? [], k.water); fill(g[7] ?? [], k.land)
+        fill(load(v, land) { $0 == 7 }[7], k.land)
+        let g = load(v, z) { $0 > 5 || w[$0] != nil }
+        fill(g[9], k.green); fill(g[8], k.water); fill(g[7], k.land)
         c.setLineJoin(.round)
         func roads(_ i: Int, _ wide: Double, _ col: UIColor, _ cap: CGLineCap) {
             guard let l = g[i] else { return }
@@ -228,6 +201,37 @@ enum Painter {
         let list = [5, 4, 3, 2, 1].filter { w[$0] != nil }
         for i in list where w[i]! >= 4 { roads(i, w[i]! + 2.4, k.edge, .butt) }
         for i in list { roads(i, w[i]!, k.road, .round) }
+    }
+
+    /// 讀畫面內的格子，直接換成圖上的點，依類別分好；擠在一起的點略過，縮得很小時才不會慢
+    private static func load(_ v: Lens, _ z: Int, _ want: (Int) -> Bool) -> [Int: [[CGPoint]]] {
+        let q = DrawData.size[z], b = v.box, edge = 24.0
+        var g: [Int: [[CGPoint]]] = [:]
+        for y in Int((b.s / q).rounded(.down))...Int((b.n / q).rounded(.down)) { for x in Int((b.w / q).rounded(.down))...Int((b.e / q).rounded(.down)) {
+            let d = DrawData.shared.cell(z, x, y)
+            if d.isEmpty { continue }
+            let la = Double(y) * q, lo = Double(x) * q, o = v.px(la, lo), e = v.px(la, lo + q), n = v.px(la + q, lo)
+            let ax = (e.x - o.x) / 8192, ay = (e.y - o.y) / 8192, bx = (n.x - o.x) / 8192, by = (n.y - o.y) / 8192
+            d.withUnsafeBufferPointer { p in
+                var i = 0
+                while i + 3 <= p.count {
+                    let c = Int(p[i]), m = Int(p[i + 1]) | Int(p[i + 2]) << 8
+                    i += 3
+                    guard i + 4 * m <= p.count else { break }
+                    if !want(c) { i += 4 * m; continue }
+                    var l: [CGPoint] = [], last = CGPoint(x: 1e9, y: 1e9), x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9
+                    for j in 0..<m {
+                        let s = Double(Int16(bitPattern: UInt16(p[i]) | UInt16(p[i + 1]) << 8)), u = Double(Int16(bitPattern: UInt16(p[i + 2]) | UInt16(p[i + 3]) << 8))
+                        i += 4
+                        let a = CGPoint(x: o.x + s * ax + u * bx, y: o.y + s * ay + u * by)
+                        x0 = min(x0, a.x); x1 = max(x1, a.x); y0 = min(y0, a.y); y1 = max(y1, a.y)
+                        if abs(a.x - last.x) + abs(a.y - last.y) >= 0.9 || (j == m - 1 && c < 7) { l.append(a); last = a }
+                    }
+                    if l.count > (c > 6 ? 2 : 1), x1 > -edge, x0 < v.n + edge, y1 > -edge, y0 < v.n + edge { g[c, default: []].append(l) }
+                }
+            }
+        } }
+        return g
     }
 
     /// 太近的點拿掉，線條才平順

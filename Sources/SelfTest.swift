@@ -200,11 +200,13 @@ enum SelfTest {
         v.meter.askAgain()
         guard await until(20, "再問一次後同意", { v.meter.phase == .running }) else { return }
         say("詢問 \(m.asks) 次後開始（應該 3 次：不同意、沒按、同意）")
-        await nap(4.5); await both("22start")
-        v.rate = 4
+        v.paused = true
+        _ = await until(12, "開始時的三個全螢幕頁") { m.wholePic != nil && m.infoPic != nil && m.nearPic != nil }
+        await both("22start"); v.paused = false
         guard let t = v.road else { return }
-        _ = await until(60, "第一張轉彎圖") { m.turnPic != nil && m.dist < 200 }
-        v.paused = true; await nap(2); await both("23turn"); v.paused = false
+        _ = await until(40, "第一個彎的近圖") { m.turnPic != nil && m.dist < 100 && m.dist > 0 }
+        v.paused = true; await both("23turn"); v.paused = false
+        v.rate = 4
         _ = await until(200, "走到三成停車") { v.place.pos > t.total * 0.3 - 5 && m.wholePic != nil && m.infoPic != nil && m.nearPic != nil }
         await both("24stop")
         _ = await until(120, "走到四成") { v.place.pos > t.total * 0.42 }
@@ -231,6 +233,7 @@ enum SelfTest {
         _ = await until(15, "收尾") { m.clean && v.meter.phase == .idle }
         if Array(m.icons.suffix(2)) != [106, 104] { say("✗ 結尾圖示 \(m.icons.suffix(3))") }
         m.report("模擬行駛")
+        say("App 紀錄裡的警告：" + v.meter.book.lines.filter { $0.contains("⚠️") || $0.contains("❌") }.suffix(20).joined(separator: "⏎"))
         v.close(); v.forceNight = nil
         await nap(2)
     }
@@ -272,7 +275,8 @@ enum SelfTest {
         if !v.done { say("✗ 沒有走到底，位置 \(v.place)") }
         _ = await until(15, "收尾") { m.clean && v.meter.phase == .idle }
         m.report("真的導航")
-        say("App 紀錄尾巴：" + v.meter.book.lines.suffix(14).joined(separator: "⏎"))
+        say("App 紀錄裡的警告：" + v.meter.book.lines.filter { $0.contains("⚠️") || $0.contains("❌") }.suffix(20).joined(separator: "⏎"))
+        say("App 紀錄行數 \(v.meter.book.lines.count)，記憶體 \(mem()) MB")
         v.close()
         await nap(1)
         say("儀表分頁校時"); await v.meter.sync(); await nap(1)

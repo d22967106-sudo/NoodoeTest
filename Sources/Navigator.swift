@@ -228,7 +228,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         let far = Self.early, key = "\(no)\(night ? "夜" : "日")", v = max(f.speed, 5), nt = night, book = album
         func pic(_ i: Int, _ stage: Int) -> Meter.Pic {
             let k = "\(key)-彎\(i)-\(stage)"
-            return Meter.Pic(key: k) { book.get(k) { Painter.turn(track, i, stage: stage, night: nt) } }
+            return Meter.Pic(key: k) { book.get(k) { autoreleasepool { Painter.turn(track, i, stage: stage, night: nt) } } }
         }
         var want: [Meter.Pic] = [], fr = Frame()
         fr.dist = Int(d.rounded())
@@ -241,8 +241,8 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
                 halt = Stop(key: "\(key)-停\(stopNo)", at: now, pos: pos, whole: Painter.wholeLens(track, pos), near: Painter.nearLens(track, pos))
             }
             let k = halt!.key, p = halt!.pos, w = halt!.whole, n = halt!.near, s = show, name = to?.name ?? "目的地", bat = UIDevice.current.batteryLevel, me = track.point(pos)
-            want.append(Meter.Pic(key: k + "附近") { book.get(k + "附近") { Painter.near(track, p, n, night: nt) } })
-            want.append(Meter.Pic(key: k + "全程") { book.get(k + "全程") { Painter.whole(track, p, w, night: nt) } })
+            want.append(Meter.Pic(key: k + "附近") { book.get(k + "附近") { autoreleasepool { Painter.near(track, p, n, night: nt) } } })
+            want.append(Meter.Pic(key: k + "全程") { book.get(k + "全程") { autoreleasepool { Painter.whole(track, p, w, night: nt) } } })
             want.append(Meter.Pic(key: k + "資訊") { book.get(k + "資訊") { Painter.info(name, eta: s.eta, left: s.left, km: s.km, battery: bat < 0 ? -1 : Int((bat * 100).rounded()), night: nt) } })
             fr.near = k + "附近"; fr.nearAt = n.px(me); fr.all = k + "全程"; fr.allAt = w.px(me); fr.info = k + "資訊"
         }

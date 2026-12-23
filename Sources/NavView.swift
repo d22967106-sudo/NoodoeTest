@@ -75,7 +75,7 @@ struct NavView: View {
             }
             .frame(width: w, height: w).frame(maxWidth: .infinity)
         }
-        .frame(maxHeight: 330)
+        .frame(maxHeight: 390)
     }
 
     private var trip: some View {
