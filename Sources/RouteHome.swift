@@ -51,6 +51,8 @@ final class Planner: NSObject, ObservableObject, CLLocationManagerDelegate {
         lm.startUpdatingLocation()
     }
 
+    func rest() { lm.stopUpdatingLocation() }
+
     nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         guard let x = locations.last, x.horizontalAccuracy >= 0, x.horizontalAccuracy < 500 else { return }
         let c = x.coordinate
@@ -384,6 +386,7 @@ struct AboutView: View {
 struct RouteHome: View {
     let nav: Navigator
     @State private var auto = false            // 從目前位置算好就開始導航
+    @State private var hidden = false
     @StateObject private var d = MapData()
     @StateObject private var p = Planner()
     @State private var cam: MapCameraPosition = RouteHome.follow
@@ -399,7 +402,11 @@ struct RouteHome: View {
 
     var body: some View {
         Group {
-            if d.ready { main } else { DownloadView(d: d) }
+            if hidden { Tea.page } else if d.ready { main } else { DownloadView(d: d) }
+        }
+        .onReceive(nav.$on) { on in   // 導航時收掉後面的地圖，省電省記憶體
+            if hidden != on { hidden = on }
+            if on { p.rest() }
         }
         .sheet(item: $sheet) { k in SearchView(kind: k, p: p) { picking = k; tall = false } }
         .sheet(isPresented: $about) { AboutView(d: d).presentationDetents([.medium, .large]) }

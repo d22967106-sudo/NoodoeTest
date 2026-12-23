@@ -37,7 +37,7 @@ def add(z, c, g):
         else: M = (C + D) // 2; parts = ((A, B, C, M), (A, B, M + 1, D))
         for p in parts: cut(shapely.clip_by_rect(g, p[0] * s - m, p[2] * s - m, (p[1] + 1) * s + m, (p[3] + 1) * s + m), *p)
     cut(g, A, B, C, D)
-coast = []
+coast = []; road = collections.defaultdict(list)
 for o in osmium.FileProcessor(pbf, NODE | WAY).with_locations().with_filter(osmium.filter.EntityFilter(WAY)).with_filter(osmium.filter.KeyFilter('highway', 'natural', 'waterway')):
     t = o.tags; h = t.get('highway', ''); lk = h.endswith('_link'); c = CLS.get(h[:-5] if lk else h); sea = t.get('natural') == 'coastline'
     if c is None and t.get('waterway') in ('river', 'canal'): c = 6
@@ -47,10 +47,14 @@ for o in osmium.FileProcessor(pbf, NODE | WAY).with_locations().with_filter(osmi
     if len(p) < 2: continue
     g = shapely.LineString(p)
     if sea: coast.append(g); continue
-    add(0, c, g)
-    if c < 3 and not lk: add(1, c, g)
-    if c < 2 and not lk: add(2, c, g)
-print('道路', round(time.time() - T), '秒'); land = sorted(shapely.get_parts(shapely.polygonize(coast)), key=lambda g: -g.area) if coast else []
+    road[c, lk].append(g)
+for (c, lk), l in road.items():   # 圖上一條路常切成很多小段，同一類的先接起來，畫起來才快
+    n['道路段數'] += len(l); m = shapely.get_parts(shapely.line_merge(shapely.multilinestrings(l))); n['接起來後'] += len(m)
+    for g in m:
+        add(0, c, g)
+        if c < 3 and not lk: add(1, c, g)
+        if c < 2 and not lk: add(2, c, g)
+print('道路', round(time.time() - T), '秒', {k: n[k] for k in ('道路段數', '接起來後')}); land = sorted(shapely.get_parts(shapely.polygonize(coast)), key=lambda g: -g.area) if coast else []
 print('陸地', len(land), '塊（平方公里）', [(round(g.area * 11300), round(g.centroid.x, 2), round(g.centroid.y, 2)) for g in land[:12]], '海岸線', len(coast), '段')
 for g in land:
     k = g.area * 11300

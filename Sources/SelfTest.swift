@@ -191,7 +191,9 @@ enum SelfTest {
         guard let r = try? Router.shared.route(a, b.at) else { say("✗ 測試路線算不出來"); return }
         m.answers = [15, 10, 0]
         v.forceNight = false
+        say("導航前記憶體 \(mem()) MB")
         v.start(r, b, sim: true)
+        v.paused = true
         await nap(2); await shot("20ask")
         _ = await until(10, "不同意") { v.meter.phase == .refused }
         await nap(5)
@@ -200,7 +202,6 @@ enum SelfTest {
         v.meter.askAgain()
         guard await until(20, "再問一次後同意", { v.meter.phase == .running }) else { return }
         say("詢問 \(m.asks) 次後開始（應該 3 次：不同意、沒按、同意）")
-        v.paused = true
         _ = await until(12, "開始時的三個全螢幕頁") { m.wholePic != nil && m.infoPic != nil && m.nearPic != nil }
         await both("22start"); v.paused = false
         guard let t = v.road else { return }
@@ -221,7 +222,7 @@ enum SelfTest {
         v.forceNight = true
         let ti = t.turns.firstIndex { $0.hook } ?? 2
         _ = await until(150, "兩段式左轉的彎") { t.turns[ti].s - v.place.pos < 140 }
-        v.paused = true; await nap(62); await both("26hook"); v.paused = false
+        v.paused = true; await nap(2); await both("26hook"); v.paused = false
         say("斷線"); m.key = false; m.plug(false)
         _ = await until(5, "斷線") { v.meter.phase == .noMeter }
         await nap(3); m.plug(true)
@@ -233,6 +234,7 @@ enum SelfTest {
         _ = await until(15, "收尾") { m.clean && v.meter.phase == .idle }
         if Array(m.icons.suffix(2)) != [106, 104] { say("✗ 結尾圖示 \(m.icons.suffix(3))") }
         m.report("模擬行駛")
+        say("記憶體 \(mem()) MB；App 紀錄開頭：" + v.meter.book.lines.prefix(46).joined(separator: "⏎"))
         say("App 紀錄裡的警告：" + v.meter.book.lines.filter { $0.contains("⚠️") || $0.contains("❌") }.suffix(20).joined(separator: "⏎"))
         v.close(); v.forceNight = nil
         await nap(2)
