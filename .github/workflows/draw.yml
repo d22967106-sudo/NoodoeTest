@@ -1,0 +1,24 @@
+# 只重做儀表路線圖用的畫圖資料（道路、水域、綠地、海岸線），不動路線和搜尋（資料 © OpenStreetMap contributors）
+name: draw
+on:
+  workflow_dispatch:
+  push:
+    paths: ['map/draw.py', '.github/workflows/draw.yml']
+permissions:
+  contents: write
+jobs:
+  draw:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: pip install -q osmium==4.4.0 shapely==2.2.0 numpy
+      - run: curl -fsSL --retry 5 -o tw.osm.pbf https://download.geofabrik.de/asia/taiwan-latest.osm.pbf && ls -l tw.osm.pbf
+      - run: python map/draw.py tw.osm.pbf out --全台 && gzip -k6 out/draw.sqlite && ls -l out
+      - name: 上架給 App 下載
+        env: {GH_TOKEN: '${{ github.token }}'}
+        run: |
+          gh release download map -p map.json -D out && python map/meta.py out
+          gh release upload map out/draw.sqlite.gz out/map.json --clobber

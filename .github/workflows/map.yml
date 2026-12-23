@@ -3,7 +3,7 @@ name: map
 on:
   workflow_dispatch:
   push:
-    paths: ['map/**', '.github/workflows/map.yml']
+    paths: ['map/**', '!map/draw.py', '!map/meta.py', '.github/workflows/map.yml']
 permissions:
   contents: write
 jobs:
@@ -27,6 +27,8 @@ jobs:
         run: python map/fix.py tw.osm.pbf out tw2.osm.pbf && python map/tiles.py tw2.osm.pbf out graph.lua && gzip -k6 out/tiles.tar && ls -l out
       - name: 檢查
         run: python map/check.py out
+      - name: 畫圖資料
+        run: python map/draw.py tw.osm.pbf out --全台 && gzip -k6 out/draw.sqlite
       - uses: actions/upload-artifact@v4
         with:
           name: tw-map
@@ -38,4 +40,4 @@ jobs:
         run: |
           python map/meta.py out
           gh release view map >/dev/null 2>&1 || gh release create map --latest=false --title "台灣離線圖檔" --notes "NoodoeTest 的離線路線圖和地點資料，由 GitHub Actions 自動產生。資料 © OpenStreetMap contributors，ODbL 1.0。"
-          gh release upload map out/tiles.tar.gz out/search.sqlite.gz out/map.json --clobber
+          gh release upload map out/tiles.tar.gz out/search.sqlite.gz out/draw.sqlite.gz out/map.json --clobber
