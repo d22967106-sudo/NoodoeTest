@@ -34,3 +34,5 @@ if __name__ == '__main__':
     for i, (s, im) in enumerate((('時速頁', speed_page(bg.copy(), 65, '024049')), ('時鐘頁', clock_page(bg.copy(), '19:26', '12/23', 'Wed')))):
         x, y = 30 + i * 820, 100; disc(c, d, small(im, n), x, y, n); w = d.textlength(s, font=t); d.text((x + n / 2 - w / 2, 18), s, font=t, fill=(240, 240, 235))
     os.makedirs(os.path.join(HERE, 'out'), exist_ok=True); c.save(os.path.join(HERE, 'out', '自訂頁.png'))
+    # 給官方 App「背景」用的底圖：只有風景、刻度、km/h、字樣，不含會動的東西
+    Image.fromarray(small(over(scene(), ky=313, cy=240), 960)).save(os.path.join(HERE, 'out', '沙灘時速頁底圖.png'))
