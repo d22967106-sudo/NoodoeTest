@@ -61,7 +61,7 @@ for g in land:
     if k > .002: add(3, 7, g)
     if k > 2: add(4, 7, g)
 print('陸地切好', round(time.time() - T), '秒'); wkb = osmium.geom.WKBFactory()
-def green(t): return t.get('leisure') in ('park', 'garden', 'golf_course', 'nature_reserve') or t.get('landuse') in ('forest', 'grass', 'recreation_ground', 'village_green') or t.get('natural') in ('wood', 'grassland')
+def green(t): return t.get('leisure') in ('park', 'garden', 'golf_course') or t.get('landuse') in ('forest', 'grass', 'recreation_ground', 'village_green') or t.get('natural') in ('wood', 'grassland')
 def water(t): return t.get('natural') == 'water' or t.get('waterway') in ('riverbank', 'dock') or t.get('landuse') in ('reservoir', 'basin')
 for o in osmium.FileProcessor(pbf).with_areas(osmium.filter.KeyFilter('natural', 'waterway', 'leisure', 'landuse')).with_filter(osmium.filter.EntityFilter(AREA)):
     c = 8 if water(o.tags) else 9 if green(o.tags) else None
