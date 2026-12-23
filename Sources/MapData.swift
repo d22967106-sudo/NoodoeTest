@@ -54,6 +54,19 @@ final class MapData: ObservableObject {
     /// 從 0.9 升級上來的，還沒有畫儀表路線圖用的道路資料
     @Published private(set) var noDraw = false
 
+    #if targetEnvironment(simulator)
+    /// 測試用：裝成從 0.9 升級上來，只有路線和搜尋資料
+    func pretend09() {
+        DrawData.shared.close()
+        try? FileManager.default.removeItem(at: Self.draw)
+        if let x = try? Data(contentsOf: Self.metaURL), var j = try? JSONSerialization.jsonObject(with: x) as? [String: Any], let f = j["files"] as? [[String: Any]] {
+            j["files"] = f.filter { $0["name"] as? String != "draw.sqlite" }
+            try? JSONSerialization.data(withJSONObject: j).write(to: Self.metaURL)
+        }
+        load()
+    }
+    #endif
+
     nonisolated static func size(_ u: URL) -> Int64 {
         ((try? FileManager.default.attributesOfItem(atPath: u.path))?[.size] as? NSNumber)?.int64Value ?? -1
     }

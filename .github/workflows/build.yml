@@ -2,6 +2,8 @@
 name: build
 on:
   workflow_dispatch:
+    inputs:
+      quick: {description: 只測升級和主要畫面（約 12 分鐘）, required: false}
   push:
     paths-ignore: ['map/**', '.github/workflows/map.yml', '.github/workflows/draw.yml']
 jobs:
@@ -40,7 +42,8 @@ jobs:
           xcodebuild -project NoodoeTest.xcodeproj -scheme NoodoeTest -configuration Release \
             -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build -skipPackagePluginValidation -quiet \
             ARCHS=x86_64 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
-      - run: bash .github/sim.sh build/Build/Products/Release-iphonesimulator/NoodoeTest.app
+      - env: {QUICK: '${{ inputs.quick }}'}
+        run: bash .github/sim.sh build/Build/Products/Release-iphonesimulator/NoodoeTest.app
   # 診斷用：確認帳號能不能拿到任何編譯機
   ping:
     runs-on: ubuntu-latest

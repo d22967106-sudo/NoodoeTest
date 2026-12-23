@@ -680,6 +680,22 @@ struct RouteHome: View {
         await nap(1)
         SelfTest.say(String(format: "主執行緒延遲 %.1f 秒", -t0.timeIntervalSinceNow - 1))
         if d.ready { await nap(3); await SelfTest.shot("12again"); SelfTest.say("完成"); exit(0) }
+        if SelfTest.env["NT_QUICK"] != nil {   // 只測「從 0.9 升級」和各畫面
+            await d.download()
+            d.pretend09()
+            let made = { (try? FileManager.default.attributesOfItem(atPath: MapData.tar.path))?[.modificationDate] as? Date }
+            let old = made()
+            SelfTest.say("裝成 0.9：圖檔可用 \(d.ready)、少道路資料 \(d.noDraw)")
+            p.setTo(Place(name: "台北101", detail: "", lat: 25.0338, lon: 121.5645))
+            for _ in 0..<40 { await nap(0.5); if p.result != nil { break } }
+            await nap(4); await SelfTest.shot("31old")
+            let t = Date()
+            await d.download()
+            SelfTest.say(String(format: "%@ 升級下載 %.0f 秒，少道路資料 %d，路線圖檔沒重抓 %d", d.noDraw || !d.ready || made() != old ? "✗" : "◯", -t.timeIntervalSinceNow, d.noDraw ? 1 : 0, made() == old ? 1 : 0))
+            await nap(4); await SelfTest.shot("32new")
+            SelfTest.say("完成")
+            exit(0)
+        }
         await SelfTest.shot("01first")
         await SelfTest.run(d)
         func go(_ n: String, _ la: Double, _ lo: Double, _ s: String?) async {
