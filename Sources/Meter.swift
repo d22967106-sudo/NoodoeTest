@@ -101,6 +101,11 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
     private var wanted = false, again = false, loop: Task<Void, Never>?
     var hurry = false                                        // 收尾畫面不用等
     private var task: UInt16 = 0, taskOpen = false, closing = false
+    /// 儀表還沒收到「結束」的導航任務，0＝沒有。存起來，斷線或 App 被關掉以後才有辦法請儀表結束它
+    private var left: Int {
+        get { UserDefaults.standard.integer(forKey: "task") }
+        set { UserDefaults.standard.set(newValue, forKey: "task") }
+    }
     private var ft: UInt16 = 13, fileNo: UInt16 = 0
     private var store: [String: (file: UInt16, ft: UInt16, used: Date)] = [:]
     private var bad: [String: (n: Int, until: Date)] = [:]
@@ -274,11 +279,9 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
             key = p[0] != 0; offs = 0
             log(key! ? "🔑 鑰匙 ON" : "🔑 鑰匙 OFF")
             if key! { send(12, 1); send(2, 2, phone()) }     // 照官方：鑰匙 ON 就校時
-        case 10 where waiters[10] == nil && p.count >= 5 && p.u16(0) == 0 && p[4] == 1:   // 取消以後才按「同意」：把它結束掉
+        case 10 where p.count >= 5 && p.u16(0) == 0 && p[4] == 1 && waiters[10]?.ok(p) != true:   // 取消以後才按「同意」：把它結束掉
             log("⚠️ 儀表太晚才同意，結束任務 \(p.u16(2))")
-            var d = deal(3)
-            d.replaceSubrange(0..<2, with: p.subdata(in: 2..<4))
-            send(10, 2, d)
+            send(10, 2, deal(3, p.u16(2)))
         case 12 where p.count >= 3 && p.u16(0) == 0:
             if p[2] != 0 { key = true; offs = 0 } else { offs += 1; if offs >= 2 || key == nil { key = false } }
         default:
@@ -384,6 +387,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         await loop?.value
         want = []
         phase = .idle
+        if ctl != nil, UIApplication.shared.applicationState == .background { close("導航結束，讓出儀表") }   // 鎖著螢幕到達時，進背景那次還在導航，沒關到
     }
 
     private func run() async {
@@ -424,7 +428,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
             if ctl == nil || key == false { continue }
             if st == 15 { phase = .refused } else {
                 tries += 1
-                if tries < 3 { log("3 秒後再問一次"); await nap(3); continue }
+                if tries < 3 { await endOld(); log("3 秒後再問一次"); await nap(3); continue }
                 phase = .failed(st == 10 || st < 0 ? "儀表等不到「同意」" : "儀表回狀態 \(Self.name(st))")
             }
             tries = 0
@@ -453,27 +457,40 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         let st = r?.u16(0) ?? -1
         log("詢問 \(id) → \(st < 0 ? "沒有回覆" : Self.name(st))，\(String(format: "%.1f", -t.timeIntervalSinceNow)) 秒")
         if st == 0 {
-            store = [:]; bad = [:]; taskOpen = true; navCount = 0
+            store = [:]; bad = [:]; taskOpen = true; navCount = 0; left = id
             nav(-1, 105, Frame())          // 載入中
             lastNav = Date(timeIntervalSinceNow: 0.5); lastRide = Date()
         } else { closeData() }
         return st
     }
     /// 任務編號｜資料類型 1｜位置 0x0100 導航｜大小 -1｜1 開始、3 結束｜16 個 0
-    private func deal(_ a: UInt8) -> Data {
+    private func deal(_ a: UInt8, _ id: Int? = nil) -> Data {
         var d = Data()
-        d.le(task)
+        d.le(id.map { UInt16(truncatingIfNeeded: $0) } ?? task)
         return d + Data([1, 0, 0, 1, 0xff, 0xff, 0xff, 0xff, a]) + Data(count: 16)
+    }
+    /// 請儀表結束任務，等它回覆
+    private func finishTask(_ id: Int) async -> Data? {
+        await request(10, 2, deal(3, id), ok: { $0.count < 5 || ($0.u16(2) == id && $0[$0.startIndex + 4] == 3) })
+    }
+    /// 上次斷線或 App 被關掉，來不及結束的任務：儀表可能還留著，擋住新的，先把它結束掉
+    private func endOld() async {
+        let id = left
+        guard id > 0, ctl != nil else { return }
+        left = 0
+        let r = await finishTask(id)
+        log("結束上次沒收尾的導航任務 \(id)：\(r.map { Self.name($0.u16(0)) } ?? "沒有回覆")")
     }
 
     private func endTask() async {
         guard taskOpen, !closing else { return }
         closing = true
-        await wait(1.5) { !sending }
+        await wait(3) { !sending }      // 正在傳的那張會自己收尾（傳完或取消）
         for (_, v) in store.sorted(by: { $0.value.file < $1.value.file }) where ctl != nil { await drop(v.file, v.ft) }
         store = [:]
         if ctl != nil {
-            let r = await request(10, 2, deal(3))
+            let r = await finishTask(Int(task))
+            if r != nil { left = 0 }
             log("結束導航任務 \(task)：\(r.map { Self.name($0.u16(0)) } ?? "沒有回覆")，共送 \(navCount) 次更新")
         }
         taskOpen = false
@@ -541,7 +558,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         }
     }
 
-    /// 控制 11 開始 → 資料 13（每段 16384 bytes）→ 控制 11 完成
+    /// 控制 11 開始 → 資料 13（每段 16384 bytes）→ 控制 11 完成。開始以後不是完成就是取消，和官方一樣不留半張在儀表裡
     private func upload(_ k: String, _ img: Data) async -> Bool {
         guard !img.isEmpty else { log("❌ 圖 \(k) 是空的"); return false }
         ft = ft >= 30000 ? 14 : ft + 1
@@ -559,17 +576,23 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
             log("❌ 傳圖 \(k) \(what)：\(r.map { Self.name($0.u16(0)) } ?? "沒有回覆")")
             return false
         }
+        func cancel(_ why: String) async -> Bool {
+            let r = await request(11, 2, ctrl(4), timeout: 3, data: true, ok: ok)
+            log("🖼 \(k) 取消（\(why)）：\(r.map { Self.name($0.u16(0)) } ?? "沒有回覆")")
+            return false
+        }
         guard await step(11, ctrl(1), "開始") else { return false }
         var off = 0, n: UInt16 = 1
         while off < img.count {
-            guard running, my == task else { return false }
+            guard running, my == task else { return await cancel("導航停了") }
             let e = min(img.count, off + 16384)
             var d = Data()
             d.le(my); d.le(id); d.le(n); d.append(img.subdata(in: (img.startIndex + off)..<(img.startIndex + e)))
-            guard await step(13, d, "第 \(n) 段") else { return false }
+            guard await step(13, d, "第 \(n) 段") else { return await cancel("沒傳好") }
             off = e; n += 1
         }
-        guard await step(11, ctrl(2), "完成"), my == task, taskOpen else { return false }
+        guard await step(11, ctrl(2), "完成") else { return await cancel("沒傳好") }
+        guard my == task, taskOpen else { return false }
         store[k] = (no, id, Date())
         log(String(format: "🖼 %@ %.1f KB %.2f 秒，儀表裡 %d 張", k, Double(img.count) / 1024, -t.timeIntervalSinceNow, store.count))
         if img.first == 0xff, !told { told = true; log("整頁圖的結構 \(Self.marks(img))（官方是 E0 E1 ED C0 C4 C4 C4 C4 DB DB DD DA）") }

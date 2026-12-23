@@ -231,11 +231,15 @@ enum SelfTest {
         _ = await until(40, "第一個彎的近圖") { m.turnPic != nil && m.dist < 100 && m.dist > 0 }
         v.paused = true; await both("23turn"); v.paused = false
         v.rate = 4
+        m.refuse = 1   // 有一段圖故意不收：要取消、再傳一次
         _ = await until(200, "走到三成停車") { v.place.pos > t.total * 0.3 - 5 && m.wholePic != nil && m.infoPic != nil && m.nearPic != nil }
         await both("24stop")
+        say("\(m.refuse == 0 && m.cancels == 1 ? "◯" : "✗") 有一段沒傳好：取消 \(m.cancels) 張，重傳後三張都有")
         _ = await until(120, "走到四成") { v.place.pos > t.total * 0.42 }
-        say("熄火"); m.turnKey(false)
+        m.cut = true; v.paused = true   // 停車、三張整頁圖正在傳，傳到一半就熄火
+        _ = await until(20, "傳到一半熄火") { !m.cut }
         _ = await until(5, "熄火") { v.meter.phase == .keyOff && m.clean }
+        say("\(m.cancels == 2 && m.clean ? "◯" : "✗") 圖傳到一半熄火：取消 \(m.cancels) 張，儀表裡剩 \(m.stored) 張"); v.paused = false
         let p = v.place.pos
         await nap(4)
         if v.place.pos > p + 60 { say("✗ 熄火時還在走") }
@@ -246,12 +250,14 @@ enum SelfTest {
         let ti = t.turns.firstIndex { $0.hook } ?? 2
         _ = await until(150, "兩段式左轉的彎") { t.turns[ti].s - v.place.pos < 140 }
         v.paused = true; await nap(2); await both("26hook"); v.paused = false
-        say("斷線"); m.key = false; m.plug(false)
+        let ask0 = m.asks
+        say("斷線（儀表還記著舊的導航）"); m.sticky = true; m.key = false; m.plug(false)
         _ = await until(5, "斷線") { v.meter.phase == .noMeter }
         await nap(3); m.plug(true)
         _ = await until(15, "熄火中連回來") { v.meter.phase == .keyOff }
         await nap(3); m.turnKey(true)
         _ = await until(15, "重連後接回") { v.meter.phase == .running }
+        say("\(m.asks == ask0 + 2 && !m.sticky ? "◯" : "✗") 儀表不讓新的進來：結束舊的再問，共問 \(m.asks - ask0) 次")
         _ = await until(200, "到達") { v.done }
         await nap(2); await both("27arrive")
         _ = await until(15, "收尾") { m.clean && v.meter.phase == .idle }

@@ -11,6 +11,10 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
     var plugged = true, key = true
     var answers: [Int] = []                 // 每次詢問怎麼按：0 同意、15 不同意、10 沒按；用完都算同意
     var delay = 1.0
+    var refuse = 0                          // 接下來有幾次「第 2 段」故意不收
+    var cut = false                         // 下一張大圖傳到一半就熄火
+    var sticky = false                      // 斷線後還記著舊任務，不讓新的進來
+    private(set) var cancels = 0
     // 畫面
     @Published var night = false
     @Published var turnPic: UIImage?
@@ -58,7 +62,7 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
     func drive(_ on: Bool) { notify(194, Data([on ? 1 : 0])); if on, page != 1 { page = 1; pageNote() } }
     func plug(_ on: Bool) {
         plugged = on
-        if !on { shut("sunray.data"); shut("sunray.control"); live = false; pending = [:]; files = [:]; shown = [] }
+        if !on { shut("sunray.data"); shut("sunray.control"); pending = [:]; shown = []; if !sticky { live = false; files = [:] } }
         meter?.plugged(on)
     }
     func flip(_ p: Int) { page = p; pageNote() }
@@ -125,6 +129,7 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
             if p[2] != 1 || p[3] != 0 || p[4] != 0 || p[5] != 1 || p.subdata(in: 6..<10) != Data(repeating: 0xff, count: 4) { fail("協商內容不對 \(p.hex)") }
             if a == 1 {
                 asks += 1
+                if live, sticky { var d = st(13); d.le(UInt16(id)); d.append(1); reply(d); return }
                 if live { fail("任務還沒結束又開新的") }
                 if side["sunray.data"] == nil { fail("詢問前沒開傳圖通道") }
                 if !key { fail("鑰匙 OFF 還問") }
@@ -139,7 +144,8 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
                     }
                 }
             } else if a == 3 {
-                dones += 1
+                dones += 1; sticky = false
+                if !pending.isEmpty { fail("結束時還有 \(pending.count) 張傳到一半的圖，沒有取消") }
                 var d = st(live && id == task ? 0 : 5); d.le(UInt16(id)); d.append(3)
                 if !files.isEmpty { SelfTest.say("假儀表：結束時還有 \(files.count) 張圖沒刪") }
                 live = false; files = [:]; shown = []; pending = [:]; screen = 0; page = 0
@@ -197,12 +203,16 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
                 guard let f = files[no], f.ft == ft else { fail("刪不存在的圖 \(no)"); ans(2, 0); return }
                 if shown.contains(no) { SelfTest.say("假儀表：刪掉正在顯示的圖 \(no)（結束時正常）") }
                 files[no] = nil; ans(0, 0)
+            } else if op == 4 {   // 官方：傳到一半取消回 0，已經傳完的回 23
+                if pending.removeValue(forKey: ft) != nil { cancels += 1; ans(0, 0) } else { ans(23, 0) }
             } else { fail("傳圖操作 \(op)"); ans(4, 0) }
         case 13:
             let ft = p.u16(2), q = p.u16(4)
             guard live, p.u16(0) == task, var s = pending[ft] else { fail("資料沒有對應的傳圖"); reply(st(8)); return }
             if q != s.seq + 1 { fail("分段序號 \(q)") }
+            if q == 2, refuse > 0 { refuse -= 1; var d = st(8); d.le(UInt16(task)); d.le(UInt16(ft)); d.append(Data(count: 10)); reply(d); return }
             s.seq = q; s.data.append(p.dropFirst(6)); pending[ft] = s
+            if cut, s.data.count < s.size { cut = false; turnKey(false) }
             var d = st(0); d.le(UInt16(task)); d.le(UInt16(ft)); d.le(UInt16(q)); d.le(UInt32(p.count - 6)); d.le(UInt32(s.data.count))
             DispatchQueue.main.asyncAfter(deadline: .now() + Double(p.count) / 60000) { MainActor.assumeIsolated { reply(d) } }   // 藍牙大約每秒 60 KB
         default: fail("沒看過的指令 \(cmd)")
@@ -230,8 +240,8 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
     }
     func report(_ s: String) {
         let avg: (String) -> String = { k in let v = self.sizes[k] ?? [0]; return "\(v.reduce(0, +) / max(1, v.count) / 1024) KB（最大 \((v.max() ?? 0) / 1024)）" }
-        SelfTest.say("\(s)：詢問 \(asks)、更新 \(navs)（最長間隔 \(String(format: "%.1f", gapMax)) 秒）、圖 \(images) 張、同時最多 \(most) 張、轉彎圖平均 \(avg("轉彎圖"))、全螢幕頁平均 \(avg("全螢幕頁"))、錯誤 \(errors)、圖示 \(icons)")
-        asks = 0; navs = 0; images = 0; bytes = 0; most = 0; icons = []; gapMax = 0; dones = 0; sizes = [:]
+        SelfTest.say("\(s)：詢問 \(asks)、更新 \(navs)（最長間隔 \(String(format: "%.1f", gapMax)) 秒）、圖 \(images) 張、同時最多 \(most) 張、轉彎圖平均 \(avg("轉彎圖"))、全螢幕頁平均 \(avg("全螢幕頁"))、取消 \(cancels) 張、錯誤 \(errors)、圖示 \(icons)")
+        asks = 0; navs = 0; images = 0; bytes = 0; most = 0; icons = []; gapMax = 0; dones = 0; sizes = [:]; cancels = 0
     }
 }
 

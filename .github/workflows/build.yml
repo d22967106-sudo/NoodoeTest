@@ -4,10 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       quick: {description: 只測升級和主要畫面（約 12 分鐘）, required: false}
+      os: {description: 模擬測試改用別的機器，例如 macos-15（和 iPhone 同一種處理器）；這時不編手機版, required: false}
   push:
     paths-ignore: ['map/**', '.github/workflows/map.yml', '.github/workflows/draw.yml']
 jobs:
   build:
+    if: ${{ !inputs.os }}
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
@@ -30,7 +32,7 @@ jobs:
           path: NoodoeTest.ipa
   # 在模擬 iPhone 上實測下載、搜尋、算路線和畫面
   sim:
-    runs-on: macos-15-intel
+    runs-on: ${{ inputs.os || 'macos-15-intel' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -41,7 +43,7 @@ jobs:
       - run: |
           xcodebuild -project NoodoeTest.xcodeproj -scheme NoodoeTest -configuration Release \
             -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build -skipPackagePluginValidation -quiet \
-            ARCHS=x86_64 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+            ARCHS=$(uname -m) CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
       - env: {QUICK: '${{ inputs.quick }}'}
         run: bash .github/sim.sh build/Build/Products/Release-iphonesimulator/NoodoeTest.app
   # 診斷用：確認帳號能不能拿到任何編譯機
