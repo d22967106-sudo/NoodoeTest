@@ -219,7 +219,7 @@ enum SelfTest {
         await shot("25off")
         m.turnKey(true)
         _ = await until(10, "發動後接回") { v.meter.phase == .running }
-        v.forceNight = true
+        v.forceNight = true; v.lookNight()
         let ti = t.turns.firstIndex { $0.hook } ?? 2
         _ = await until(150, "兩段式左轉的彎") { t.turns[ti].s - v.place.pos < 140 }
         v.paused = true; await nap(2); await both("26hook"); v.paused = false

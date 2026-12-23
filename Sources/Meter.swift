@@ -148,7 +148,8 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         for s in [p.input as Stream, p.output as Stream] { s.delegate = self; s.schedule(in: .main, forMode: .common); s.open() }
     }
     private func detach(_ p: Pipe) {
-        for s in [p.input as Stream, p.output as Stream] { s.delegate = nil; s.close(); s.remove(from: .main, forMode: .common) }
+        p.input.delegate = nil; p.output.delegate = nil
+        for s in [p.input as Stream, p.output as Stream] { s.close(); s.remove(from: .main, forMode: .common) }
         inbox[ObjectIdentifier(p.input)] = nil
     }
 
@@ -171,9 +172,10 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
 
     private func close(_ why: String) {
         log("關閉通道：\(why)")
-        if let p = dat { detach(p) }
-        if let p = ctl { detach(p) }
+        let a = dat, b = ctl
         ctl = nil; dat = nil
+        if let a { detach(a) }
+        if let b { detach(b) }
         outC = Data(); outD = Data(); inbox = [:]
         beat?.invalidate(); beat = nil
         key = nil; moving = nil; screen = -1; page = 0; offs = 0
@@ -192,8 +194,8 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
     }
     private func closeData() {
         guard let p = dat else { return }
-        detach(p)
         dat = nil; outD = Data()
+        detach(p)
     }
 
     // MARK: 送收

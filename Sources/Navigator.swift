@@ -52,6 +52,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
     private var ran = false, parkAt: Double?       // 儀表曾經在導航；什麼時候熄火或斷線
     #if targetEnvironment(simulator)
     var forceNight: Bool?
+    func lookNight() { nightAt = 0 }
     var trace: ((String) -> Void)?
     var road: Track? { track }
     var place: (pos: Double, gap: Double) { (f?.pos ?? 0, f?.gap ?? 0) }
@@ -274,7 +275,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         let c = Calendar(identifier: .gregorian).dateComponents([.hour, .minute], from: Date().addingTimeInterval(sec))
         s.eta = String(format: "%d:%02d", c.hour ?? 0, c.minute ?? 0)
         s.speed = Int((max(0, f?.speed ?? 0) * 3.6).rounded())
-        s.note = rerouting ? "重新規劃中" : fixes == 0 ? "等定位中" : lost ? "定位訊號弱，先用車速推算" : ""
+        s.note = rerouting ? "重新規劃中" : !sim && lm.accuracyAuthorization == .reducedAccuracy ? "請到 設定 → NoodoeTest → 位置，打開「精確位置」" : fixes == 0 ? "等定位中" : lost ? "定位訊號弱，先用車速推算" : ""
         show = s
     }
 
