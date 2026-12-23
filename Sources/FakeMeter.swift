@@ -185,6 +185,7 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
             } else if op == 2 {
                 guard let s = pending.removeValue(forKey: ft) else { fail("沒開始就完成"); ans(2, 0); return }
                 if s.data.count != n || s.size != n { fail("大小不對 \(s.data.count) \(n)"); ans(9, 0); return }
+                if n > 38_830 { fail("圖太大 \(n)，官方在車上最大只傳過 38830") }
                 if Self.crc(s.data) != crc { fail("檢查碼不對"); ans(24, 0); return }
                 guard let i = UIImage(data: s.data) else { fail("圖打不開"); ans(8, 0); return }
                 let b = [UInt8](s.data), png = b[0] == 0x89
@@ -213,6 +214,7 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
             let m = b[i + 1], n = Int(b[i + 2]) << 8 | Int(b[i + 3])
             if m >= 0xc0, m <= 0xcf, m != 0xc4, m != 0xc8, m != 0xcc {
                 if m != 0xc0 { fail("JPEG 不是基準格式 \(m)") }
+                if b[i + 9] != 3 || b[i + 11] != 0x22 || b[i + 14] != 0x11 || b[i + 17] != 0x11 { fail("JPEG 取樣和官方不同") }
                 if sizes["全螢幕頁"] == nil { SelfTest.say("JPEG 標頭 SOF\(m - 0xc0) \(b[4 + i]) 位元 \(b[i + 9]) 色，取樣 \(String(b[i + 11], radix: 16))／\(String(b[i + 14], radix: 16))（官方 22／11）") }
                 return
             }

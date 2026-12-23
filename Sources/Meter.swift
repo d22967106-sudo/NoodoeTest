@@ -104,7 +104,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
     private var ft: UInt16 = 13, fileNo: UInt16 = 0
     private var store: [String: (file: UInt16, ft: UInt16, used: Date)] = [:]
     private var bad: [String: (n: Int, until: Date)] = [:]
-    private var sending = false
+    private var sending = false, told = false
     private var lastNav = Date.distantPast, lastRide = Date.distantPast, dataRetry = Date.distantPast
     private(set) var navCount = 0
     private var seen: [String: Int] = [:]
@@ -572,6 +572,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         guard await step(11, ctrl(2), "完成"), my == task, taskOpen else { return false }
         store[k] = (no, id, Date())
         log(String(format: "🖼 %@ %.1f KB %.2f 秒，儀表裡 %d 張", k, Double(img.count) / 1024, -t.timeIntervalSinceNow, store.count))
+        if img.first == 0xff, !told { told = true; log("整頁圖的結構 \(Self.marks(img))（官方是 E0 E1 ED C0 C4 C4 C4 C4 DB DB DD DA）") }
         return true
     }
 
@@ -581,6 +582,18 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         d.le(task); d.le(UInt16(3)); d.le(id); d.le(no); d.append(Data(count: 24))
         let r = await request(11, 2, d, timeout: 3, data: true, ok: { $0.count < 6 || $0.u16(4) == Int(id) })
         if r?.u16(0) != 0 { log("⚠️ 刪圖 \(no)：\(r.map { Self.name($0.u16(0)) } ?? "沒有回覆")") }
+    }
+
+    /// JPEG 裡各段的代號，儀表不收或顯示怪怪的時候拿來和官方比
+    nonisolated static func marks(_ d: Data) -> String {
+        let b = [UInt8](d.prefix(4000))
+        var i = 2, s: [String] = []
+        while i + 3 < b.count, b[i] == 0xff {
+            s.append(String(format: "%02X", b[i + 1]))
+            if b[i + 1] == 0xda { break }
+            i += 2 + (Int(b[i + 2]) << 8) + Int(b[i + 3])
+        }
+        return s.joined(separator: " ")
     }
 
     /// 官方的檢查碼：檔案補 0 到 4 的倍數後算 CRC32

@@ -170,14 +170,22 @@ enum Painter {
     }
 
     // MARK: 零件
+    /// 官方在這台車上傳完、導航更新也有引用的整頁圖，最大 38,830 bytes（12/16 早上側錄，分 3 段）。不送比它大的
+    static let limit = 37_000
     private static func page(_ night: Bool, _ draw: (CGContext, Skin) -> Void) -> Data {
         let f = UIGraphicsImageRendererFormat(), k = night ? Skin.night : Skin.day, r = CGRect(x: 0, y: 0, width: 480, height: 480)
         f.scale = 1; f.opaque = true; f.preferredRange = .standard
-        return UIGraphicsImageRenderer(size: r.size, format: f).jpegData(withCompressionQuality: 0.72) { x in
+        let i = UIGraphicsImageRenderer(size: r.size, format: f).image { x in
             k.out.setFill(); x.cgContext.fill(r)
             x.cgContext.addEllipse(in: r); x.cgContext.clip()
             draw(x.cgContext, k)
         }
+        var d = Data()
+        for q in [0.72, 0.62, 0.52, 0.42, 0.32, 0.22, 0.1] {   // 道路太密就降畫質，降到放得下為止
+            d = i.jpegData(compressionQuality: q) ?? Data()
+            if d.count <= limit { break }
+        }
+        return d
     }
 
     /// 底圖：海、陸地、綠地、水域、道路。w＝各類道路畫多寬，沒列的不畫；國道快速道路壓在最下面（機車不能走）
