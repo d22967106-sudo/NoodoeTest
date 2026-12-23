@@ -15,7 +15,9 @@ jobs:
       - uses: actions/setup-python@v5
         with: {python-version: '3.12'}
       - run: pip install -q osmium==4.4.0 shapely==2.2.0 numpy
-      - run: curl -fsSL --retry 5 -o tw.osm.pbf https://download.geofabrik.de/asia/taiwan-latest.osm.pbf && ls -l tw.osm.pbf
+      - run: |
+          curl -fsSL --retry 6 --retry-all-errors --retry-delay 20 -o tw.osm.pbf https://download.geofabrik.de/asia/taiwan-latest.osm.pbf || curl -fsSL --retry 5 --retry-all-errors -o tw.osm.pbf https://download.openstreetmap.fr/extracts/asia/taiwan-latest.osm.pbf
+          ls -l tw.osm.pbf
       - run: python map/draw.py tw.osm.pbf out --全台 && gzip -k6 out/draw.sqlite && ls -l out
       - name: 上架給 App 下載
         env: {GH_TOKEN: '${{ github.token }}'}

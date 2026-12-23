@@ -18,7 +18,7 @@ jobs:
       - run: pip install -q pyvalhalla==$VALHALLA osmium==4.4.0 shapely==2.2.0 numpy && sudo apt-get install -y -qq osmium-tool >/dev/null
       - name: 下載
         run: |
-          curl -fsSL --retry 5 -o tw.osm.pbf https://download.geofabrik.de/asia/taiwan-latest.osm.pbf
+          curl -fsSL --retry 6 --retry-all-errors --retry-delay 20 -o tw.osm.pbf https://download.geofabrik.de/asia/taiwan-latest.osm.pbf || curl -fsSL --retry 5 --retry-all-errors -o tw.osm.pbf https://download.openstreetmap.fr/extracts/asia/taiwan-latest.osm.pbf
           curl -fsSL --retry 5 -o graph.lua https://raw.githubusercontent.com/valhalla/valhalla/$VALHALLA/lua/graph.lua
           ls -l tw.osm.pbf graph.lua
       - name: 搜尋資料
