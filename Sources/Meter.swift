@@ -59,7 +59,6 @@ struct Frame {
     var pics: [String] = []                                  // 轉彎圖：用第一張已經傳好的
     var info: String?, all: String?, near: String?           // 停車時的三個全螢幕頁
     var allAt = CGPoint.zero, nearAt = CGPoint.zero          // 目前位置在圖上的點
-    var night = false
 }
 
 @MainActor
@@ -96,7 +95,8 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
     private var outC = Data(), outD = Data()
     private var inbox: [ObjectIdentifier: Data] = [:]
     private var waiters: [UInt8: (id: Int, ok: (Data) -> Bool, done: (Data?) -> Void)] = [:]
-    private var seq = 0, rx = 0, offs = 0
+    private var seq = 0, rx = 0, offs = 0, blocked = 0
+    var night = false                                        // 儀表用夜間顏色
     private var beat: Timer?
     private var wanted = false, again = false, loop: Task<Void, Never>?
     var hurry = false                                        // 收尾畫面不用等
@@ -115,14 +115,20 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         log("NoodoeTest \(appVersion) 啟動，iOS \(UIDevice.current.systemVersion)")
         EAAccessoryManager.shared().registerForLocalNotifications()
         let nc = NotificationCenter.default
-        func on(_ n: Notification.Name, _ f: @escaping @MainActor (Meter) -> Void) {
-            nc.addObserver(forName: n, object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { if let self { f(self) } } }
+        func on(_ n: Notification.Name, _ f: @escaping @MainActor (Meter, Bool) -> Void) {
+            nc.addObserver(forName: n, object: nil, queue: .main) { [weak self] x in
+                let ours = (x.userInfo?[EAAccessoryKey] as? EAAccessory).map { $0.protocolStrings.contains("sunray.control") } ?? true
+                MainActor.assumeIsolated { if let self { f(self, ours) } }
+            }
         }
-        on(.EAAccessoryDidConnect) { $0.plugged(true) }
-        on(.EAAccessoryDidDisconnect) { $0.plugged(false) }
-        on(UIApplication.didEnterBackgroundNotification) { $0.log("📱 App 進入背景") }
-        on(UIApplication.willEnterForegroundNotification) { $0.log("📱 App 回到前景") }
-        on(UIApplication.willTerminateNotification) { $0.log("📱 App 被關閉") }
+        on(.EAAccessoryDidConnect) { if $1 { $0.plugged(true) } }
+        on(.EAAccessoryDidDisconnect) { if $1 { $0.plugged(false) } }
+        on(UIApplication.didEnterBackgroundNotification) { m, _ in
+            m.log("📱 App 進入背景")
+            if !m.wanted, m.ctl != nil { m.close("沒有在導航，讓出儀表") }   // 不佔著，官方 App 才能用
+        }
+        on(UIApplication.willEnterForegroundNotification) { m, _ in m.log("📱 App 回到前景") }
+        on(UIApplication.willTerminateNotification) { m, _ in m.log("📱 App 被關閉") }
     }
 
     func log(_ s: String) { book.add(s) }
@@ -135,7 +141,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
     // MARK: 連線
     func plugged(_ on: Bool) {
         log(on ? "🔌 儀表連上手機" : "🔌 儀表斷線")
-        if !on, port.info == nil, ctl != nil { close("配件斷線") }
+        if !on, ctl != nil { close("配件斷線") }
     }
 
     private func attach(_ p: Pipe) {
@@ -149,7 +155,12 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
     private func connect() async -> Bool {
         if ctl != nil { return true }
         guard let i = port.info else { return false }
-        guard let p = port.open("sunray.control") else { log("❌ 開不了通道（官方 Noodoe App 可能正在用）"); return false }
+        guard let p = port.open("sunray.control") else {
+            blocked += 1
+            if blocked <= 2 { log("❌ 開不了通道（官方 Noodoe App 可能正在用）") }
+            return false
+        }
+        blocked = 0
         ctl = p; outC = Data()
         attach(p)
         await wait(3) { p.output.streamStatus == .open && p.output.hasSpaceAvailable }
@@ -322,7 +333,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         log(rx > n ? "✅ 握手、校時完成，鑰匙 \(r == nil ? "沒有回覆" : key == true ? "ON" : "OFF")" : "❌ 儀表沒有回覆")
         beat?.invalidate()
         beat = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { if let self, self.ctl != nil, !self.taskOpen { self.send(2, 2, self.phone()) } }   // 導航中照官方不送
+            MainActor.assumeIsolated { if let self, self.ctl != nil, !self.wanted { self.send(2, 2, self.phone()) } }   // 導航中照官方不送
         }
         await nap(1.5)
     }
@@ -378,7 +389,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         while wanted {
             if ctl == nil {
                 guard port.info != nil else { phase = .noMeter; await wait(1) { !wanted || port.info != nil }; continue }
-                phase = .linking
+                phase = blocked > 1 ? .failed("儀表被占用，請把官方 Noodoe App 關掉（往上滑掉）") : .linking
                 await nap(1.5)   // 剛連上時會斷線又重連，等穩定
                 guard wanted, port.info != nil, await connect() else { await nap(2); continue }
                 await handshake()
@@ -388,9 +399,8 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
             if key != true, await keyState() == false {
                 guard wanted, ctl != nil else { continue }
                 phase = .keyOff
-                let t = Date()
                 while wanted, ctl != nil, key != true {   // 主要等儀表通知；怕漏掉，偶爾也問一下
-                    await wait(-t.timeIntervalSinceNow < 300 ? 20 : 60) { key == true || ctl == nil || !wanted }
+                    await wait(120) { key == true || ctl == nil || !wanted }
                     if key != true, ctl != nil, wanted { send(12, 1); await nap(1) }
                 }
                 if key == true { await nap(1) }
@@ -498,7 +508,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         d.le(file(pic)); d.le(UInt16(0)); d.le(UInt16(0))            // 轉彎圖、目前路名、下一路名
         d.le(file(f.info)); d.le(a); xy(&d, a, f.allAt)              // 到達資訊、全程圖
         d.le(n); xy(&d, n, f.nearAt); d.le(ff); d.le(ff)         // 附近地圖；轉彎圖位置由儀表決定
-        d.append(contentsOf: [1, f.night ? 1 : 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff])   // 靠左、夜間、速限、單位、測速、測速距離、角度、轉彎後圖示
+        d.append(contentsOf: [1, night ? 1 : 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff])   // 靠左、夜間、速限、單位、測速、測速距離、角度、轉彎後圖示
         navCount += 1
         send(8, 16, d)
     }

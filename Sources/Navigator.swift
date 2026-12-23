@@ -44,7 +44,9 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
     private var began = Date(), passed = 0.0
     private var lastFix: Fix?, fixes = 0
     private var rerouting = false, nextReroute = 0.0, tries = 0
-    private var stopNo = 0, stopAt: Double?, stillAt: Double?
+    /// 停車時的三個全螢幕頁：同一次停車用同一組圖
+    private struct Stop { let key: String, at: Double, pos: Double, whole: Lens, near: Lens }
+    private var stopNo = 0, halt: Stop?, stillAt: Double?
     private var night = false, nightAt = 0.0, noteAt = 0.0
     private var picKey = "", painting = false
     private var ran = false, parkAt: Double?       // 儀表曾經在導航；什麼時候熄火或斷線
@@ -72,7 +74,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         guard !on else { return }
         self.to = to; self.sim = sim
         paused = false; rate = 1; done = false; picture = nil; picKey = ""
-        lastFix = nil; fixes = 0; rerouting = false; nextReroute = 0; tries = 0; stopAt = nil; stillAt = nil; nightAt = 0; ran = false; parkAt = nil
+        lastFix = nil; fixes = 0; rerouting = false; nextReroute = 0; tries = 0; halt = nil; stillAt = nil; nightAt = 0; ran = false; parkAt = nil
         began = Date(); passed = 0
         use(Track(r))
         drive = sim ? Drive(track!) : nil
@@ -172,7 +174,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
             case .success(let n):
                 let v = lastFix ?? x
                 if var g = f { passed += g.now(clock()); g = Follower(n); _ = g.feed(v); f = g }
-                track = n; no += 1; picKey = ""
+                track = n; no += 1; picKey = ""; halt = nil
                 meter.log(String(format: "✅ 新路線 %@，%.2f 秒", kmText(n.total / 1000), -t.timeIntervalSinceNow))
                 meter.reload(105)
                 try? await Task.sleep(nanoseconds: 500_000_000)
@@ -216,6 +218,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
             #if targetEnvironment(simulator)
             if let x = forceNight { night = x }
             #endif
+            meter.night = night
         }
         let late = f.time.map { now - $0 } ?? 99, lost = late > 5
         text(track, pos, t, d, left, now, lost)
@@ -228,18 +231,20 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
             return Meter.Pic(key: k) { book.get(k) { Painter.turn(track, i, stage: stage, night: nt) } }
         }
         var want: [Meter.Pic] = [], fr = Frame()
-        fr.dist = Int(d.rounded()); fr.night = nt
+        fr.dist = Int(d.rounded())
         fr.icon = d > 1000 ? 34 : d > 500 ? t.icon.0 : t.icon.1
         let stage = d <= 150 ? 2 : 1
         if d <= far { want.append(pic(i, stage)); fr.pics = [want[0].key, "\(key)-彎\(i)-\(3 - stage)"] } else if d <= far + v * 8 { want.append(pic(i, 1)) }
-        if move { stopAt = nil } else {   // 停車：第 2 頁以後的全螢幕圖；停很久就每分鐘更新
-            if stopAt == nil { stopAt = now; stopNo += 1 }
-            let k = "\(key)-停\(stopNo)-\(Int((now - stopAt!) / 60))", w = Painter.wholeLens(track, pos), n = Painter.nearLens(track, pos), s = show, name = to?.name ?? "目的地"
-            let bat = UIDevice.current.batteryLevel
-            want.append(Meter.Pic(key: k + "附近") { book.get(k + "附近") { Painter.near(track, pos, n, night: nt) } })
-            want.append(Meter.Pic(key: k + "全程") { book.get(k + "全程") { Painter.whole(track, pos, w, night: nt) } })
+        if move, meter.page < 2 { halt = nil } else {   // 停車（或儀表正停在第 2 頁以後）：全螢幕圖；停很久每分鐘更新、走遠了也更新
+            if halt == nil || now - halt!.at > 60 || abs(pos - halt!.pos) > 80 || !halt!.key.hasPrefix(key) {
+                stopNo += 1
+                halt = Stop(key: "\(key)-停\(stopNo)", at: now, pos: pos, whole: Painter.wholeLens(track, pos), near: Painter.nearLens(track, pos))
+            }
+            let k = halt!.key, p = halt!.pos, w = halt!.whole, n = halt!.near, s = show, name = to?.name ?? "目的地", bat = UIDevice.current.batteryLevel, me = track.point(pos)
+            want.append(Meter.Pic(key: k + "附近") { book.get(k + "附近") { Painter.near(track, p, n, night: nt) } })
+            want.append(Meter.Pic(key: k + "全程") { book.get(k + "全程") { Painter.whole(track, p, w, night: nt) } })
             want.append(Meter.Pic(key: k + "資訊") { book.get(k + "資訊") { Painter.info(name, eta: s.eta, left: s.left, km: s.km, battery: bat < 0 ? -1 : Int((bat * 100).rounded()), night: nt) } })
-            fr.near = k + "附近"; fr.nearAt = n.px(track.point(pos)); fr.all = k + "全程"; fr.allAt = w.px(track.point(pos)); fr.info = k + "資訊"
+            fr.near = k + "附近"; fr.nearAt = n.px(me); fr.all = k + "全程"; fr.allAt = w.px(me); fr.info = k + "資訊"
         }
         if stage == 1, d < 150 + v * 12, d <= far { want.append(pic(i, 2)) }
         if i + 1 < track.turns.count {   // 過了這個彎馬上要看的

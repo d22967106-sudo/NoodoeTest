@@ -12,10 +12,15 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
     var answers: [Int] = []                 // 每次詢問怎麼按：0 同意、15 不同意、10 沒按；用完都算同意
     var delay = 1.0
     // 畫面
-    @Published var screen = 16, page = 1, dist = 0, icon = 0, night = false
-    @Published var turnPic: UIImage?, infoPic: UIImage?, wholePic: UIImage?, nearPic: UIImage?
+    @Published var night = false
+    @Published var turnPic: UIImage?
+    @Published var infoPic: UIImage?
+    @Published var wholePic: UIImage?
+    @Published var nearPic: UIImage?
+    @Published var dist = 0
+    var screen = 16, page = 1, icon = 0
     @Published var face = false             // 截圖時把儀表的樣子蓋在畫面上
-    @Published var wholeAt = CGPoint.zero, nearAt = CGPoint.zero
+    var wholeAt = CGPoint.zero, nearAt = CGPoint.zero
     // 統計
     private(set) var asks = 0, navs = 0, images = 0, bytes = 0, most = 0, icons: [Int] = [], errors = 0, gapMax = 0.0, dones = 0, sizes: [String: [Int]] = [:]
     private var task = 0, live = false, probed = false, lastNav = Date.distantPast
