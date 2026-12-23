@@ -1,6 +1,7 @@
 // 只在模擬器編譯：在 GitHub 上自動下載圖檔、跑搜尋和路線，結果印在紀錄
 #if targetEnvironment(simulator)
 import Foundation
+import UIKit
 import CoreLocation
 import Combine
 
@@ -95,6 +96,186 @@ enum SelfTest {
             say("道路編號：" + Router.shared.ways(z).prefix(200))
         }
         say("最近地點：\(s.nearest(25.0338, 121.5645) ?? "沒有")；記憶體 \(mem()) MB")
+    }
+
+    // MARK: 第 3 步：畫圖、跟路線、假儀表
+    static var feeding = false
+    static func save(_ n: String, _ d: Data) { try? d.write(to: URL(fileURLWithPath: (env["NT_DIR"] ?? "/tmp") + "/out_\(n).jpg")) }
+    static func track(_ a: Double, _ b: Double, _ c: Double, _ d: Double) -> Track? {
+        (try? Router.shared.route(.init(latitude: a, longitude: b), .init(latitude: c, longitude: d))).map(Track.init)
+    }
+
+    /// 把很多種彎和全螢幕頁畫在一張大圖上看，順便量速度和大小
+    @MainActor static func pictures() async {
+        let l = [track(25.0149, 121.5343, 25.0631, 121.5519), track(22.9971, 120.2126, 22.9920, 120.2030), track(24.1370, 120.6868, 24.1530, 120.6660), track(22.6390, 120.3020, 22.6200, 120.3120), track(25.0422, 121.5080, 25.0555, 121.5103)].compactMap { $0 }
+        var all: [(Data, Bool)] = [], ms: [Double] = [], kb: [Int] = []
+        for (n, t) in l.enumerated() { for i in t.turns.indices.prefix(5) { for g in [1, 2] {
+            let a = Date(), night = (n + i) % 3 == 2, d = Painter.turn(t, i, stage: g, night: night)
+            ms.append(-a.timeIntervalSinceNow * 1000); kb.append(d.count / 1024); all.append((d, night))
+        } } }
+        say(String(format: "轉彎圖 %d 張，平均 %.0f 毫秒、最慢 %.0f 毫秒，平均 %d KB、最大 %d KB", ms.count, ms.reduce(0, +) / Double(max(1, ms.count)), ms.max() ?? 0, kb.reduce(0, +) / max(1, kb.count), kb.max() ?? 0))
+        func sheet(_ v: [(Data, Bool)], _ w: CGFloat, _ cols: Int) -> Data {
+            let f = UIGraphicsImageRendererFormat(); f.scale = 1
+            let rows = (v.count + cols - 1) / cols
+            return UIGraphicsImageRenderer(size: CGSize(width: CGFloat(cols) * w, height: CGFloat(rows) * w), format: f).jpegData(withCompressionQuality: 0.75) { x in
+                for (i, e) in v.enumerated() {
+                    let r = CGRect(x: CGFloat(i % cols) * w, y: CGFloat(i / cols) * w, width: w, height: w)
+                    (e.1 ? UIColor.black : .white).setFill(); x.cgContext.fill(r)
+                    UIImage(data: e.0)?.draw(in: r.insetBy(dx: 4, dy: 4))
+                }
+            }
+        }
+        save("turns", sheet(Array(all.prefix(40)), 200, 8))
+        var big: [(Data, Bool)] = []
+        for (t, pos, night) in [(l[0], 1200.0, false), (track(25.0478, 121.5170, 25.1680, 121.4400) ?? l[0], 0, true), (track(25.0478, 121.5170, 21.9450, 120.7970) ?? l[0], 0, false), (track(24.9500, 121.2050, 25.1300, 121.7400) ?? l[0], 0, true)] {
+            let a = Date(), v = Painter.wholeLens(t, pos), w = Painter.whole(t, pos, v, night: night), b = Date(), n = Painter.nearLens(t, t.total * 0.55), x = Painter.near(t, t.total * 0.55, n, night: night), c = Date()
+            let i = Painter.info("松山機場第一航廈停車場", eta: "10:56", left: "1 時 12 分", km: "36.3 公里", battery: 95, night: night)
+            say(String(format: "全程圖 %.0f 公里 %.0f 毫秒 %d KB，附近圖 %.0f 毫秒 %d KB，資訊頁 %d KB，記憶體 %d MB", t.total / 1000, b.timeIntervalSince(a) * 1000, w.count / 1024, c.timeIntervalSince(b) * 1000, x.count / 1024, i.count / 1024, mem()))
+            big += [(w, night), (x, night), (i, night)]
+        }
+        save("pages", sheet(big, 300, 6))
+        let c = CLLocationCoordinate2D(latitude: 25.04, longitude: 121.56), f = ISO8601DateFormatter()
+        say("天黑：" + ["2026-12-23T16:50:00+08:00", "2026-12-23T17:40:00+08:00", "2026-12-24T06:00:00+08:00", "2026-12-24T07:00:00+08:00", "2026-06-21T18:40:00+08:00", "2026-06-21T19:10:00+08:00"].map { Sun.night(c, f.date(from: $0)!) ? "晚" : "日" }.joined() + "（應該是 日晚晚日日晚）")
+    }
+
+    private struct Rnd { var s: UInt64 = 88172645463325252; mutating func next() -> Double { s ^= s << 13; s ^= s >> 7; s ^= s << 17; return Double(s % 1_000_000) / 1e6 }
+        mutating func gauss(_ g: Double) -> Double { g * sqrt(-2 * log(max(1e-9, next()))) * cos(2 * .pi * next()) } }
+    /// 用真的路線加上定位誤差，看會不會誤判走錯、漏轉多久發現
+    @MainActor static func follow() {
+        let rows = ((try? String(contentsOfFile: (env["NT_DIR"] ?? "") + "/routes.tsv", encoding: .utf8)) ?? "").split(separator: "\n").filter { !$0.hasPrefix("#") }.map { $0.components(separatedBy: "\t") }
+        var r = Rnd(), err: [Double] = [], off = 0, n = 0, dist = 0.0, late: [Double] = [], miss = 0
+        for x in rows where x.count > 6 {
+            guard let a = Double(x[2]), let b = Double(x[3]), let c = Double(x[5]), let d = Double(x[6]), let t = track(a, b, c, d), t.total < 40000 else { continue }
+            n += 1; dist += t.total / 1000
+            var f = Follower(t), g = Drive(t), ex = 0.0, ey = 0.0, now = 0.0
+            while g.s < t.total - 1, now < 9000 {
+                now += 1
+                var q = g.step(now, 1)
+                ex = ex * 0.97 + r.gauss(1.1); ey = ey * 0.97 + r.gauss(1.1)
+                q.at.latitude += (ey + r.gauss(1)) / 110570; q.at.longitude += (ex + r.gauss(1)) / 101000
+                q.acc = 4 + 8 * r.next()
+                q.course = q.course.map { $0 + r.gauss(6) }
+                if f.feed(q) == .off { off += 1; say("誤判走錯 \(x[1])→\(x[4]) \(Int(g.s)) 公尺") }
+                err.append(abs(f.now(now) - g.s))
+            }
+            for (i, u) in t.turns.enumerated() where [10, 11, 14, 15].contains(u.type) && u.s > 150 && i < 12 {   // 該轉沒轉，直直往前
+                var s = max(0, u.s - 300), k = 0.0, hit: Double?, f = Follower(t, at: s)
+                let h = t.heading(u.s - 25, u.s - 2), o = t.point(u.s)
+                for _ in 0..<60 {
+                    s += 11; k += 1
+                    var p = t.point(s), c = t.heading(s - 4, s + 1)
+                    if s >= u.s { c = h; p = .init(latitude: o.latitude + (s - u.s) * cos(h * .pi / 180) / 110570, longitude: o.longitude + (s - u.s) * sin(h * .pi / 180) / 101000) }
+                    if f.feed(Fix(at: p, acc: 8, speed: 11, course: c + r.gauss(5), time: k)) == .off { hit = (s - u.s) / 11; break }
+                }
+                if let hit { late.append(hit) } else { miss += 1 }
+            }
+        }
+        err.sort(); late.sort()
+        say(String(format: "跟路線：%d 條 %.0f 公里，位置誤差中位 %.0f、95%% %.0f 公尺，誤判走錯 %d 次；漏轉 %d 次，中位 %.1f 秒、最慢 %.1f 秒發現，沒發現 %d 次", n, dist, err[err.count / 2], err[err.count * 95 / 100], off, late.count, late[late.count / 2], late.last ?? 0, miss))
+        if off > 1 || err[err.count * 95 / 100] > 25 || late[late.count / 2] > 9 { say("✗ 跟路線的結果不合格") }
+    }
+
+    @MainActor private static func until(_ s: Double, _ what: String, _ f: () -> Bool) async -> Bool {
+        let t = Date()
+        while -t.timeIntervalSinceNow < s { if f() { return true }; try? await Task.sleep(nanoseconds: 100_000_000) }
+        say("✗ 等不到：\(what)")
+        return false
+    }
+    private static func nap(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1e9)) }
+    @MainActor private static func both(_ n: String) async { await shot(n); FakeMeter.shared.face = true; await nap(1); await shot(n + "m"); FakeMeter.shared.face = false; await nap(0.5) }
+
+    /// 模擬行駛走完整趟：不同意、沒按、熄火再發動、斷線重連、到達
+    @MainActor static func drive(_ v: Navigator) async {
+        let m = FakeMeter.shared, a = CLLocationCoordinate2D(latitude: 25.0149, longitude: 121.5343), b = Place(name: "松山機場", detail: "", lat: 25.0631, lon: 121.5519)
+        m.meter = v.meter
+        guard let r = try? Router.shared.route(a, b.at) else { say("✗ 測試路線算不出來"); return }
+        m.answers = [15, 10, 0]
+        v.forceNight = false
+        v.start(r, b, sim: true)
+        await nap(2); await shot("20ask")
+        _ = await until(10, "不同意") { v.meter.phase == .refused }
+        await nap(5)
+        if m.asks != 1 { say("✗ 按了不同意還自動再問（\(m.asks) 次）") }
+        await shot("21refused")
+        v.meter.askAgain()
+        guard await until(20, "再問一次後同意", { v.meter.phase == .running }) else { return }
+        say("詢問 \(m.asks) 次後開始（應該 3 次：不同意、沒按、同意）")
+        await nap(4.5); await both("22start")
+        v.rate = 4
+        guard let t = v.road else { return }
+        _ = await until(60, "第一張轉彎圖") { m.turnPic != nil && m.dist < 200 }
+        v.paused = true; await nap(2); await both("23turn"); v.paused = false
+        _ = await until(200, "走到三成停車") { v.place.pos > t.total * 0.3 - 5 && m.wholePic != nil && m.infoPic != nil && m.nearPic != nil }
+        await both("24stop")
+        _ = await until(120, "走到四成") { v.place.pos > t.total * 0.42 }
+        say("熄火"); m.turnKey(false)
+        _ = await until(5, "熄火") { v.meter.phase == .keyOff && m.clean }
+        let p = v.place.pos
+        await nap(4)
+        if v.place.pos > p + 60 { say("✗ 熄火時還在走") }
+        await shot("25off")
+        m.turnKey(true)
+        _ = await until(10, "發動後接回") { v.meter.phase == .running }
+        v.forceNight = true
+        let ti = t.turns.firstIndex { $0.hook } ?? 2
+        _ = await until(150, "兩段式左轉的彎") { t.turns[ti].s - v.place.pos < 140 }
+        v.paused = true; await nap(62); await both("26hook"); v.paused = false
+        say("斷線"); m.key = false; m.plug(false)
+        _ = await until(5, "斷線") { v.meter.phase == .noMeter }
+        await nap(3); m.plug(true)
+        _ = await until(15, "熄火中連回來") { v.meter.phase == .keyOff }
+        await nap(3); m.turnKey(true)
+        _ = await until(15, "重連後接回") { v.meter.phase == .running }
+        _ = await until(200, "到達") { v.done }
+        await nap(2); await both("27arrive")
+        _ = await until(15, "收尾") { m.clean && v.meter.phase == .idle }
+        if Array(m.icons.suffix(2)) != [106, 104] { say("✗ 結尾圖示 \(m.icons.suffix(3))") }
+        m.report("模擬行駛")
+        v.close(); v.forceNight = nil
+        await nap(2)
+    }
+
+    /// 真的導航（餵假定位）：第一個彎沒轉，看重新規劃，再走到底
+    @MainActor static func miss(_ v: Navigator) async {
+        let m = FakeMeter.shared
+        guard await until(10, "開始導航", { v.on && v.road != nil }), var t = v.road else { return }
+        let here = t.point(0)
+        say(String(format: "從目前位置出發：離模擬定位 %.0f 公尺", Router.km(here, .init(latitude: 25.0478, longitude: 121.5170)) * 1000))
+        var r = Rnd(), s = 0.0, re = 0, wrong = -1.0, h = 0.0, o = here, stop = 0.0
+        v.trace = { _ in re += 1 }
+        let u = t.turns.first { $0.s > 120 && !$0.end }?.s ?? 1e9
+        func feed(_ p: CLLocationCoordinate2D, _ sp: Double, _ c: Double) {
+            v.got(Fix(at: .init(latitude: p.latitude + r.gauss(2) / 110570, longitude: p.longitude + r.gauss(2) / 101000), acc: 6, speed: sp, course: sp > 1 ? c : nil, time: Date().timeIntervalSinceReferenceDate))
+        }
+        for _ in 0..<6 { feed(here, 0, 0); await nap(1) }
+        _ = await until(10, "儀表導航中") { v.meter.phase == .running }
+        m.drive(true)
+        let t0 = Date()
+        while !v.done, v.on, -t0.timeIntervalSinceNow < 260 {
+            if wrong >= 0 {   // 直直騎，直到換了新路線
+                wrong += 13
+                feed(.init(latitude: o.latitude + wrong * cos(h * .pi / 180) / 110570, longitude: o.longitude + wrong * sin(h * .pi / 180) / 101000), 13, h)
+                if let n = v.road, n !== t {
+                    say(String(format: "漏轉後 %.0f 公尺換好新路線：%.1f 公里，重新規劃 %d 次", wrong, n.total / 1000, re))
+                    t = n; s = v.place.pos; wrong = -1
+                }
+            } else {
+                if s > t.total * 0.6, stop == 0 { stop = 8; m.drive(false); m.flip(2) }
+                if stop > 1 { stop -= 1; feed(t.point(s), 0, 0); if stop <= 1 { m.drive(true) } } else {
+                    s += 13; feed(t.point(s), 13, t.heading(s - 4, s + 1))
+                    if re == 0, s >= u { h = t.heading(u - 25, u - 2); o = t.point(u); wrong = s - u }
+                }
+            }
+            await nap(1)
+        }
+        if re != 1 { say("✗ 重新規劃 \(re) 次，應該 1 次") }
+        if !v.done { say("✗ 沒有走到底，位置 \(v.place)") }
+        _ = await until(15, "收尾") { m.clean && v.meter.phase == .idle }
+        m.report("真的導航")
+        say("App 紀錄尾巴：" + v.meter.book.lines.suffix(14).joined(separator: "⏎"))
+        v.close()
+        await nap(1)
+        say("儀表分頁校時"); await v.meter.sync(); await nap(1)
     }
 }
 #endif

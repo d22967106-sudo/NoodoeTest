@@ -1,10 +1,8 @@
-// 選目的地、看路線（第 2 步，還沒接儀表）
+// 選目的地、看路線、開始導航
 import SwiftUI
 import MapKit
 import CoreLocation
 import Network
-
-let appVersion = "0.9.2"
 
 func kmText(_ k: Double) -> String { k < 0.995 ? "\(Int((k * 100).rounded()) * 10) 公尺" : String(format: "%.1f 公里", k) }
 func minText(_ m: Int) -> String { m < 60 ? "\(m) 分" : "\(m / 60) 小時 \(m % 60) 分" }
@@ -312,8 +310,8 @@ struct DownloadView: View {
         VStack(spacing: 18) {
             Spacer()
             MiniMap().frame(width: 230, height: 170)
-            Text("先下載台灣圖檔").font(.title2.bold()).foregroundStyle(Tea.ink).padding(.top, 6)
-            Text("下載約 140 MB，放在手機裡約 320 MB。\n下載一次以後，沒網路也能選目的地、算路線。").font(.subheadline).multilineTextAlignment(.center).foregroundStyle(Tea.sub)
+            Text(d.hasOld ? "更新台灣圖檔" : "先下載台灣圖檔").font(.title2.bold()).foregroundStyle(Tea.ink).padding(.top, 6)
+            Text(d.hasOld ? "只下載手機裡沒有的部分。" : "下載約 165 MB，放在手機裡約 350 MB。\n下載一次以後，沒網路也能選目的地、導航。").font(.subheadline).multilineTextAlignment(.center).foregroundStyle(Tea.sub)
             switch d.state {
             case .working(let s, let v):
                 GeometryReader { g in
@@ -340,16 +338,28 @@ struct DownloadView: View {
 struct AboutView: View {
     @ObservedObject var d: MapData
     @Environment(\.dismiss) private var dismiss
+    @AppStorage("early") private var early = 500.0
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             ZStack {
-                Text("關於").font(.headline).foregroundStyle(Tea.ink).frame(maxWidth: .infinity)
+                Text("設定").font(.headline).foregroundStyle(Tea.ink).frame(maxWidth: .infinity)
                 HStack { Spacer(); Button("完成") { dismiss() }.fontWeight(.semibold).foregroundStyle(Tea.accent) }
+            }
+            card {
+                HStack {
+                    Text("路線圖提早多遠顯示").foregroundStyle(Tea.sub)
+                    Spacer()
+                    ForEach([300.0, 500, 800], id: \.self) { x in
+                        Button("\(Int(x))") { early = x }.font(.subheadline.weight(.semibold)).foregroundStyle(early == x ? Color.white : Tea.ink)
+                            .padding(.horizontal, 11).padding(.vertical, 6).background(early == x ? Tea.accent : Tea.soft, in: Capsule())
+                    }
+                    Text("公尺").foregroundStyle(Tea.sub)
+                }.font(.subheadline)
             }
             card {
                 item("版本", "NoodoeTest \(appVersion)")
                 if case .ready(let s) = d.state { item("圖檔日期", s) }
-                Button("更新圖檔（約 140 MB）") { dismiss(); Task { await d.download() } }.buttonStyle(TeaFill(wide: true)).padding(.top, 4)
+                Button("更新圖檔（最多約 165 MB）") { dismiss(); Task { await d.download() } }.buttonStyle(TeaFill(wide: true)).padding(.top, 4)
             }
             card {
                 item("底圖", "Apple 地圖")
@@ -372,6 +382,8 @@ struct AboutView: View {
 
 // MARK: - 主畫面
 struct RouteHome: View {
+    let nav: Navigator
+    @State private var auto = false            // 從目前位置算好就開始導航
     @StateObject private var d = MapData()
     @StateObject private var p = Planner()
     @State private var cam: MapCameraPosition = RouteHome.follow
@@ -391,7 +403,11 @@ struct RouteHome: View {
         }
         .sheet(item: $sheet) { k in SearchView(kind: k, p: p) { picking = k; tall = false } }
         .sheet(isPresented: $about) { AboutView(d: d).presentationDetents([.medium, .large]) }
-        .onChange(of: p.result?.id) { _, _ in fit() }
+        .onChange(of: p.result?.id) { _, _ in
+            fit()
+            if auto, let r = p.result, let to = p.to { auto = false; nav.start(r, to, sim: false) }
+        }
+        .onChange(of: p.error) { _, e in if e != nil { auto = false } }
         .onChange(of: p.here == nil) { _, none in   // 第一次抓到位置就把地圖移過去
             if !none, let h = p.here, p.result == nil, picking == nil { cam = .region(MKCoordinateRegion(center: h, latitudinalMeters: 1500, longitudinalMeters: 1500)) }
         }
@@ -435,7 +451,7 @@ struct RouteHome: View {
             .background { RoundedRectangle(cornerRadius: 24).fill(Tea.paper).shadow(color: .black.opacity(0.10), radius: 5, y: 2) }
             VStack(spacing: 8) {
                 Button { p.swap() } label: { Image(systemName: "arrow.up.arrow.down") }.buttonStyle(TeaRound()).disabled(p.to == nil)
-                Button { about = true } label: { Image(systemName: "info") }.buttonStyle(TeaRound())
+                Button { about = true } label: { Image(systemName: "gearshape") }.buttonStyle(TeaRound())
             }
         }.padding(.horizontal, 14)
     }
@@ -565,6 +581,14 @@ struct RouteHome: View {
                         Text("時間不含紅燈和塞車").foregroundStyle(Tea.sub)
                     }.font(.footnote).padding(.bottom, 5)
                 }
+                HStack(spacing: 10) {
+                    Button { begin(r, sim: false) } label: { Label("開始導航", systemImage: "location.north.fill") }.buttonStyle(TeaFill(wide: true))
+                    Button("模擬行駛") { begin(r, sim: true) }.buttonStyle(TeaLine())
+                }.padding(.vertical, 2)
+                if d.noDraw {
+                    TeaNote(text: "再下載約 25 MB 的道路資料，儀表的路線圖才會畫出周邊道路。", icon: "arrow.down.circle")
+                    Button("下載道路資料") { Task { await d.download() } }.buttonStyle(TeaLine())
+                }
                 if r.main { TeaNote(text: "有一段圖上的機車道沒接好，路線先畫在主線。騎到那裡請照標誌走機車道或慢車道。") }
                 if r.ferry { TeaNote(text: "這條路線要搭渡輪。", icon: "ferry") }
                 if r.gapB > 0.15 { TeaNote(text: "目的地旁邊沒有路，路線只到最近的路，離目的地約 \(kmText(r.gapB))。") }
@@ -578,6 +602,16 @@ struct RouteHome: View {
                 ForEach(r.turns) { t in Button { show(t) } label: { turnRow(t) } }
             }.padding(.horizontal, 20).padding(.bottom, 24)
         }.scrollIndicators(.hidden)
+    }
+
+    /// 真的導航一定從目前位置出發；模擬就照畫面上這條路線
+    private func begin(_ r: RouteResult, sim: Bool) {
+        guard let to = p.to else { return }
+        if sim { nav.start(r, to, sim: true); return }
+        if p.from == nil, let h = p.here, let a = r.line.first, Router.km(h, a) < 0.08 { nav.start(r, to, sim: false); return }
+        auto = true
+        p.from = nil
+        p.go()
     }
 
     private func turnRow(_ t: Turn) -> some View {
@@ -648,26 +682,19 @@ struct RouteHome: View {
             if let s { await SelfTest.shot(s) }
         }
         await go("台北101", 25.0338, 121.5645, "02route")
-        if let r = p.result {
-            report(r); await nap(1)
-            SelfTest.say("回報：" + (UIPasteboard.general.string ?? "沒有").replacingOccurrences(of: "\n", with: "⏎").prefix(420))
-        }
         p.from = Place(name: "公館", detail: "", lat: 25.0149, lon: 121.5343)
         await go("松山機場", 25.0631, 121.5519, nil)
         if let r = p.result, let t = r.turns.first(where: \.hook) ?? r.turns.first(where: \.isTurn) { tall = true; show(t); await nap(5); await SelfTest.shot("03turn"); tall = false }
-        p.from = nil
-        SelfTest.query = "民權西路站"; sheet = .to; await nap(8); await SelfTest.shot("04search"); sheet = nil; await nap(1.5)
-        SelfTest.offline = true; SelfTest.query = "加油站"; sheet = .to; await nap(4); await SelfTest.shot("05offline"); sheet = nil; await nap(1.5)
-        SelfTest.query = nil; sheet = .from; await nap(3); await SelfTest.shot("06from"); sheet = nil; await nap(1.5)
-        await go("墾丁大街", 21.9450, 120.7970, "07long")
-        await go("海上", 25.5, 120.6, "08sea")
-        await go("綠島", 22.6620, 121.4900, "09nopath")
-        let c = CLLocationCoordinate2D(latitude: 25.0880, longitude: 121.5241)
-        picking = .to; cam = .region(MKCoordinateRegion(center: c, latitudinalMeters: 600, longitudinalMeters: 600)); await nap(5)
-        SelfTest.say("十字對準的點差 \(pickAt?().map { String(format: "%.0f 公尺", Router.km(c, $0) * 1000) } ?? "✗ 讀不到")")
-        await SelfTest.shot("10pick"); picking = nil
-        about = true; await nap(2); await SelfTest.shot("11about"); about = false
-        p.to = nil; p.go(); cam = Self.follow; await nap(4); await SelfTest.shot("13home")
+        about = true; await nap(2); await SelfTest.shot("11about"); about = false; await nap(1)
+        await SelfTest.pictures()
+        SelfTest.follow()
+        await SelfTest.drive(nav)
+        // 真的導航：起點選在別處，按「開始導航」要改從目前位置出發
+        p.from = Place(name: "別的地方", detail: "", lat: 25.0520, lon: 121.5200)
+        await go("北門", 25.0471, 121.5113, nil)
+        SelfTest.feeding = true
+        if let r = p.result { begin(r, sim: false) }
+        await SelfTest.miss(nav)
         SelfTest.say("完成")
         exit(0)
     }

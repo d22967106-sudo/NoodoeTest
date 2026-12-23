@@ -4,7 +4,7 @@ import CoreLocation
 import Valhalla
 
 struct Turn: Identifiable {
-    let id: Int, type: Int
+    let id: Int, type: Int, b: Int       // b＝在路線的第幾點
     let text: String, road: String, symbol: String
     let km: Double                       // 走完這一步的距離
     let at: CLLocationCoordinate2D
@@ -15,7 +15,7 @@ struct Turn: Identifiable {
 
 struct RouteResult: Identifiable {
     let id = UUID()
-    let km: Double, minutes: Int, ms: Int
+    let km: Double, minutes: Int, seconds: Double, ms: Int
     let turns: [Turn]
     let line: [CLLocationCoordinate2D]
     let shape: String
@@ -62,9 +62,11 @@ final class Router: @unchecked Sendable {
         let trip: Trip
     }
 
-    private func ask(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D, _ avoid: [CLLocationCoordinate2D] = []) throws -> Resp.Trip {
+    private func ask(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D, _ h: Double?, _ avoid: [CLLocationCoordinate2D] = []) throws -> Resp.Trip {
+        var from: [String: Any] = ["lat": a.latitude, "lon": a.longitude, "radius": h == nil ? 40 : 20]
+        if let h { from["heading"] = (Int(h.rounded()) + 720) % 360; from["heading_tolerance"] = 60 }   // 騎車中重算：順著車頭方向
         var rq: [String: Any] = [
-            "locations": [["lat": a.latitude, "lon": a.longitude, "radius": 40], ["lat": b.latitude, "lon": b.longitude, "radius": 40]],
+            "locations": [from, ["lat": b.latitude, "lon": b.longitude, "radius": 40]],
             "costing": "motorcycle", "costing_options": Self.options, "directions_type": "maneuvers", "units": "kilometers", "roundabout_exits": false]
         if !avoid.isEmpty { rq["exclude_locations"] = avoid.map { ["lat": $0.latitude, "lon": $0.longitude] } }
         let raw: String
@@ -127,8 +129,8 @@ final class Router: @unchecked Sendable {
     }
 
     /// 有迴轉時避開迴轉點重算，多走不遠就用新的
-    private func best(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D) throws -> (Resp.Trip, [CLLocationCoordinate2D]) {
-        let t = try ask(a, b)
+    private func best(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D, _ h: Double?) throws -> (Resp.Trip, [CLLocationCoordinate2D]) {
+        let t = try ask(a, b, h)
         guard let g = t.legs.first else { throw Err("算路線失敗：沒有結果") }
         let l = Self.decode(g.shape)
         guard let end = l.last else { throw Err("算路線失敗：沒有結果") }
@@ -138,7 +140,7 @@ final class Router: @unchecked Sendable {
         var top = (n: u.count, time: 0.0, trip: t, line: l), avoid: [CLLocationCoordinate2D] = []
         for _ in 0..<4 {
             avoid += u
-            guard let x = try? ask(a, b, avoid), let xg = x.legs.first else { break }
+            guard let x = try? ask(a, b, h, avoid), let xg = x.legs.first else { break }
             let m = Self.decode(xg.shape)
             guard let e = m.last else { break }
             u = Self.uturns(Self.steps(xg.maneuvers), m)
@@ -189,9 +191,10 @@ final class Router: @unchecked Sendable {
     }
     // ---- 以上照 map/plan.py ----
 
-    func route(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D) throws -> RouteResult {
+    /// heading＝騎車中重算時的車頭方向
+    func route(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D, heading: Double? = nil) throws -> RouteResult {
         let t0 = Date()
-        let (t, line) = try best(a, b)
+        let (t, line) = try best(a, b, heading)
         guard let g = t.legs.first else { throw Err("算路線失敗：沒有結果") }
         let hooks = OfflineSearch.shared?.hooks ?? []
         let turns = Self.tidy(g.maneuvers, line).enumerated().map { i, m -> Turn in
@@ -202,9 +205,9 @@ final class Router: @unchecked Sendable {
                 hook = hooks.contains { kmBetween(p.latitude, p.longitude, $0.lat, $0.lon) < 0.045 && ($0.dir < 0 || abs(Self.diff(h, $0.dir)) < 40) }
             }
             let (s, icon) = Self.words(m.type, m.exit)
-            return Turn(id: i, type: m.type, text: s, road: Self.road(m.names), symbol: icon, km: m.km, at: p, main: m.main, hook: hook)
+            return Turn(id: i, type: m.type, b: m.b, text: s, road: Self.road(m.names), symbol: icon, km: m.km, at: p, main: m.main, hook: hook)
         }
-        return RouteResult(km: t.summary.length, minutes: max(1, Int((t.summary.time / 60).rounded())), ms: Int(Date().timeIntervalSince(t0) * 1000),
+        return RouteResult(km: t.summary.length, minutes: max(1, Int((t.summary.time / 60).rounded())), seconds: t.summary.time, ms: Int(Date().timeIntervalSince(t0) * 1000),
                            turns: turns, line: line, shape: g.shape, main: t.summary.has_toll ?? false, ferry: t.summary.has_ferry ?? false,
                            gapA: line.first.map { Self.km(a, $0) } ?? 0, gapB: line.last.map { Self.km(b, $0) } ?? 0)
     }

@@ -31,6 +31,7 @@ final class MapData: ObservableObject {
     }
     nonisolated static var tar: URL { dir.appendingPathComponent("tiles.tar") }
     nonisolated static var db: URL { dir.appendingPathComponent("search.sqlite") }
+    nonisolated static var draw: URL { dir.appendingPathComponent("draw.sqlite") }
     private static var metaURL: URL { dir.appendingPathComponent("map.json") }
 
     /// 更新失敗時，舊圖檔還能用
@@ -46,8 +47,12 @@ final class MapData: ObservableObject {
         guard let d = try? Data(contentsOf: Self.metaURL), let m = try? JSONDecoder().decode(MapMeta.self, from: d) else { state = .none; return }
         for f in m.files where Self.size(Self.dir.appendingPathComponent(f.name)) != f.size { state = .none; return }
         OfflineSearch.shared = OfflineSearch(Self.db)
+        DrawData.shared.open(Self.draw)
+        noDraw = !DrawData.shared.ready
         state = .ready(m.built)
     }
+    /// 從 0.9 升級上來的，還沒有畫儀表路線圖用的道路資料
+    @Published private(set) var noDraw = false
 
     nonisolated static func size(_ u: URL) -> Int64 {
         ((try? FileManager.default.attributesOfItem(atPath: u.path))?[.size] as? NSNumber)?.int64Value ?? -1
@@ -65,13 +70,16 @@ final class MapData: ObservableObject {
             let (d, r) = try await URLSession.shared.data(for: rq)
             guard (r as? HTTPURLResponse)?.statusCode == 200 else { throw Err("找不到圖檔清單，請稍後再試") }
             let meta = try JSONDecoder().decode(MapMeta.self, from: d)
-            let need = meta.files.reduce(Int64(0)) { $0 + $1.size + $1.gz_size }
+            // 手機裡已經有一樣的就不用再下載
+            let have = (try? JSONDecoder().decode(MapMeta.self, from: Data(contentsOf: Self.metaURL)))?.files ?? []
+            let todo = meta.files.filter { f in !have.contains { $0.name == f.name && $0.sha256 == f.sha256 } || Self.size(Self.dir.appendingPathComponent(f.name)) != f.size }
+            let need = todo.reduce(Int64(0)) { $0 + $1.size + $1.gz_size }
             if let free = try? Self.dir.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage, free < need + 100_000_000 {
                 throw Err("手機空間不夠，需要約 \((need + 100_000_000) / 1_000_000) MB")
             }
-            let total = Double(meta.files.reduce(Int64(0)) { $0 + $1.gz_size })
+            let total = max(1, Double(todo.reduce(Int64(0)) { $0 + $1.gz_size }))
             var done = 0.0
-            for f in meta.files {
+            for f in todo {
                 let before = done, part = Double(f.gz_size)
                 let watch = DownloadWatch { p in
                     Task { @MainActor in if case .working = self.state { self.state = .working("下載中", (before + p * part) / total) } }
@@ -87,8 +95,8 @@ final class MapData: ObservableObject {
                 try await Task.detached(priority: .userInitiated) { try Gunzip.run(tmp, to: out, size: f.size, sha256: f.sha256) }.value
                 try? FileManager.default.removeItem(at: tmp)
             }
-            Router.shared.close(); OfflineSearch.shared = nil   // 全部成功才換上新圖檔
-            for f in meta.files {
+            Router.shared.close(); OfflineSearch.shared = nil; DrawData.shared.close()   // 全部成功才換上新圖檔
+            for f in todo {
                 var to = Self.dir.appendingPathComponent(f.name)
                 try? FileManager.default.removeItem(at: to)
                 try FileManager.default.moveItem(at: Self.dir.appendingPathComponent(f.name + ".new"), to: to)

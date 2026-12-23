@@ -1,0 +1,582 @@
+// 儀表連線：配件通道、A5 5A 封包、握手校時、導航任務、傳圖。做法照 0.8.2 在實車測成功的版本
+import UIKit
+import ExternalAccessory
+
+extension Data {
+    mutating func le<T: FixedWidthInteger>(_ v: T) {
+        var x = v.littleEndian
+        Swift.withUnsafeBytes(of: &x) { append(contentsOf: $0) }
+    }
+    var hex: String { map { String(format: "%02x", $0) }.joined(separator: " ") }
+    /// 第 i 個 byte 起的 16 位元數字
+    func u16(_ i: Int) -> Int { i + 1 < count ? Int(self[startIndex + i]) | Int(self[startIndex + i + 1]) << 8 : -1 }
+}
+
+/// 儀表的一條通道。實車是配件連線，模擬器用假儀表代替
+struct Pipe { let input: InputStream, output: OutputStream, owner: AnyObject? }
+@MainActor protocol MeterPort: AnyObject {
+    var info: String? { get }              // 連著的儀表；沒連上是 nil
+    func open(_ proto: String) -> Pipe?
+}
+
+@MainActor final class RealPort: MeterPort {
+    private func find(_ p: String) -> EAAccessory? { EAAccessoryManager.shared().connectedAccessories.first { $0.protocolStrings.contains(p) } }
+    var info: String? { find("sunray.control").map { "\($0.name)／\($0.modelNumber)／韌體 \($0.firmwareRevision)" } }
+    func open(_ proto: String) -> Pipe? {
+        guard let a = find(proto), let s = EASession(accessory: a, forProtocol: proto), let i = s.inputStream, let o = s.outputStream else { return nil }
+        return Pipe(input: i, output: o, owner: s)
+    }
+}
+
+/// 紀錄：畫面看得到，也存成檔案，App 被系統關掉也不會不見
+@MainActor final class LogBook: ObservableObject {
+    @Published private(set) var lines: [String] = []
+    private let fmt = DateFormatter()
+    private var file: FileHandle?
+    private static let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+    private static let now = dir.appendingPathComponent("log.txt"), old = dir.appendingPathComponent("log_old.txt")
+    init() {
+        fmt.dateFormat = "HH:mm:ss.SSS"
+        try? FileManager.default.removeItem(at: Self.old)
+        try? FileManager.default.moveItem(at: Self.now, to: Self.old)
+        FileManager.default.createFile(atPath: Self.now.path, contents: nil)
+        file = try? FileHandle(forWritingTo: Self.now)
+    }
+    func add(_ s: String) {
+        let l = fmt.string(from: Date()) + " " + s
+        lines.append(l)
+        if lines.count > 5000 { lines.removeFirst(1000) }
+        try? file?.write(contentsOf: Data((l + "\n").utf8))
+    }
+    var text: String { (try? String(contentsOf: Self.now, encoding: .utf8)) ?? lines.joined(separator: "\n") }
+    var last: String { (try? String(contentsOf: Self.old, encoding: .utf8)) ?? "" }
+}
+
+/// 一次導航更新。圖用名字指定，還沒傳好的就先不帶
+struct Frame {
+    var dist = 0
+    var icon: UInt8 = 34
+    var pics: [String] = []                                  // 轉彎圖：用第一張已經傳好的
+    var info: String?, all: String?, near: String?           // 停車時的三個全螢幕頁
+    var allAt = CGPoint.zero, nearAt = CGPoint.zero          // 目前位置在圖上的點
+    var night = false
+}
+
+@MainActor
+final class Meter: NSObject, ObservableObject, StreamDelegate {
+    enum Phase: Equatable {
+        case idle, noMeter, linking, keyOff, asking, running, refused, failed(String)
+        var text: String {
+            switch self {
+            case .idle: return "沒有在導航"
+            case .noMeter: return "找不到儀表。鑰匙轉 ON、手機藍牙打開、官方 Noodoe App 關掉"
+            case .linking: return "連線中"
+            case .keyOff: return "鑰匙 OFF，轉 ON 會自動接回"
+            case .asking: return "請按儀表上的「同意」"
+            case .running: return "儀表導航中"
+            case .refused: return "儀表上按了不同意"
+            case .failed(let s): return s
+            }
+        }
+    }
+    struct Pic { let key: String; let make: @Sendable () -> Data }
+
+    @Published private(set) var phase: Phase = .idle { didSet { if phase != oldValue { log("◆ \(phase.text)") } } }
+    @Published private(set) var linked = false
+    @Published private(set) var busy = false                 // 手動按鈕在忙
+    let book = LogBook()
+    private(set) var key: Bool?                              // 鑰匙；nil＝還不知道
+    private(set) var moving: Bool?                           // 儀表說車子有沒有在動（194）
+    private(set) var screen = -1, page = 0                   // 儀表現在的畫面、導航畫面第幾頁（193）
+    var want: [Pic] = [] { didSet { pump() } }               // 要放在儀表裡的圖，前面的先傳
+
+    private let port: MeterPort
+    private var ctl: Pipe? { didSet { if linked != (ctl != nil) { linked = ctl != nil } } }
+    private var dat: Pipe?
+    private var outC = Data(), outD = Data()
+    private var inbox: [ObjectIdentifier: Data] = [:]
+    private var waiters: [UInt8: (id: Int, ok: (Data) -> Bool, done: (Data?) -> Void)] = [:]
+    private var seq = 0, rx = 0, offs = 0
+    private var beat: Timer?
+    private var wanted = false, again = false, loop: Task<Void, Never>?
+    var hurry = false                                        // 收尾畫面不用等
+    private var task: UInt16 = 0, taskOpen = false, closing = false
+    private var ft: UInt16 = 13, fileNo: UInt16 = 0
+    private var store: [String: (file: UInt16, ft: UInt16, used: Date)] = [:]
+    private var bad: [String: (n: Int, until: Date)] = [:]
+    private var sending = false
+    private var lastNav = Date.distantPast, lastRide = Date.distantPast, dataRetry = Date.distantPast
+    private(set) var navCount = 0
+    private var seen: [String: Int] = [:]
+
+    init(_ port: MeterPort) {
+        self.port = port
+        super.init()
+        log("NoodoeTest \(appVersion) 啟動，iOS \(UIDevice.current.systemVersion)")
+        EAAccessoryManager.shared().registerForLocalNotifications()
+        let nc = NotificationCenter.default
+        func on(_ n: Notification.Name, _ f: @escaping @MainActor (Meter) -> Void) {
+            nc.addObserver(forName: n, object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { if let self { f(self) } } }
+        }
+        on(.EAAccessoryDidConnect) { $0.plugged(true) }
+        on(.EAAccessoryDidDisconnect) { $0.plugged(false) }
+        on(UIApplication.didEnterBackgroundNotification) { $0.log("📱 App 進入背景") }
+        on(UIApplication.willEnterForegroundNotification) { $0.log("📱 App 回到前景") }
+        on(UIApplication.willTerminateNotification) { $0.log("📱 App 被關閉") }
+    }
+
+    func log(_ s: String) { book.add(s) }
+    private func nap(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1e9)) }
+    private func wait(_ most: Double = .infinity, _ until: () -> Bool) async {
+        let t = Date()
+        while !until(), -t.timeIntervalSinceNow < most { await nap(0.1) }
+    }
+
+    // MARK: 連線
+    func plugged(_ on: Bool) {
+        log(on ? "🔌 儀表連上手機" : "🔌 儀表斷線")
+        if !on, port.info == nil, ctl != nil { close("配件斷線") }
+    }
+
+    private func attach(_ p: Pipe) {
+        for s in [p.input as Stream, p.output as Stream] { s.delegate = self; s.schedule(in: .main, forMode: .common); s.open() }
+    }
+    private func detach(_ p: Pipe) {
+        for s in [p.input as Stream, p.output as Stream] { s.delegate = nil; s.close(); s.remove(from: .main, forMode: .common) }
+        inbox[ObjectIdentifier(p.input)] = nil
+    }
+
+    private func connect() async -> Bool {
+        if ctl != nil { return true }
+        guard let i = port.info else { return false }
+        guard let p = port.open("sunray.control") else { log("❌ 開不了通道（官方 Noodoe App 可能正在用）"); return false }
+        ctl = p; outC = Data()
+        attach(p)
+        await wait(3) { p.output.streamStatus == .open && p.output.hasSpaceAvailable }
+        log("✅ 開啟通道：\(i)")
+        await nap(0.5)
+        return ctl != nil
+    }
+
+    private func close(_ why: String) {
+        log("關閉通道：\(why)")
+        if let p = dat { detach(p) }
+        if let p = ctl { detach(p) }
+        ctl = nil; dat = nil
+        outC = Data(); outD = Data(); inbox = [:]
+        beat?.invalidate(); beat = nil
+        key = nil; moving = nil; screen = -1; page = 0; offs = 0
+        taskOpen = false; store = [:]; bad = [:]
+        let w = waiters
+        waiters = [:]
+        for x in w.values { x.done(nil) }
+    }
+
+    /// 照官方，傳圖的通道只在導航任務期間開著
+    private func openData() {
+        guard dat == nil else { return }
+        guard let p = port.open("sunray.data") else { log("⚠️ 傳圖通道開不起來"); return }
+        dat = p; outD = Data()
+        attach(p)
+    }
+    private func closeData() {
+        guard let p = dat else { return }
+        detach(p)
+        dat = nil; outD = Data()
+    }
+
+    // MARK: 送收
+    private func pack(_ cmd: UInt8, _ attr: UInt8, _ d: Data) -> Data {
+        var f = Data([0xA5, 0x5A, cmd, attr, 0, 0])
+        f.le(UInt32(d.count))
+        return f + d
+    }
+    private func send(_ cmd: UInt8, _ attr: UInt8, _ d: Data = Data(), data: Bool = false) {
+        if data { outD.append(pack(cmd, attr, d)); flushD() } else { outC.append(pack(cmd, attr, d)); flushC() }
+    }
+    /// 能寫多少先寫多少，剩下的等通道有空再寫
+    private func write(_ q: Data, _ o: OutputStream?) -> Data {
+        guard let o else { return Data() }
+        var q = q
+        while o.hasSpaceAvailable, !q.isEmpty {
+            let n = q.withUnsafeBytes { o.write($0.bindMemory(to: UInt8.self).baseAddress!, maxLength: $0.count) }
+            if n <= 0 { log("⚠️ 寫出失敗 \(n)"); break }
+            q = Data(q.dropFirst(n))
+        }
+        return q
+    }
+    private func flushC() { outC = write(outC, ctl?.output) }
+    private func flushD() { outD = write(outD, dat?.output) }
+
+    nonisolated func stream(_ s: Stream, handle e: Stream.Event) { MainActor.assumeIsolated { event(s, e) } }
+    private func event(_ s: Stream, _ e: Stream.Event) {
+        switch e {
+        case .hasSpaceAvailable:
+            if s === ctl?.output { flushC() } else if s === dat?.output { flushD() }
+        case .hasBytesAvailable:
+            guard let i = s as? InputStream else { return }
+            let id = ObjectIdentifier(i)
+            var b = [UInt8](repeating: 0, count: 4096)
+            while i.hasBytesAvailable {
+                let n = i.read(&b, maxLength: b.count)
+                if n <= 0 { break }
+                inbox[id, default: Data()].append(b, count: n)
+                rx += n
+            }
+            parse(id)
+        case .errorOccurred, .endEncountered:
+            let why = e == .errorOccurred ? "錯誤 \(s.streamError?.localizedDescription ?? "")" : "對方結束"
+            if s === dat?.input || s === dat?.output { log("⚠️ 傳圖通道\(why)"); closeData() } else if s === ctl?.input || s === ctl?.output { close(why) }
+        default: break
+        }
+    }
+
+    private func parse(_ id: ObjectIdentifier) {
+        while let d = inbox[id] {
+            let b = [UInt8](d)
+            guard let i = (0..<max(0, b.count - 1)).first(where: { b[$0] == 0xA5 && b[$0 + 1] == 0x5A }) else {
+                inbox[id] = b.last == 0xA5 ? Data([0xA5]) : nil
+                return
+            }
+            let r = b[i...]
+            if r.count < 10 { inbox[id] = Data(r); return }
+            let n = Int(b[i + 6]) | Int(b[i + 7]) << 8 | Int(b[i + 8]) << 16 | Int(b[i + 9]) << 24
+            if n < 0 || n > 20000 { inbox[id] = Data(r.dropFirst(2)); continue }
+            if r.count < 10 + n { inbox[id] = Data(r); return }
+            inbox[id] = Data(r.dropFirst(10 + n))
+            handle(b[i + 2], b[i + 3], Data(b[(i + 10)..<(i + 10 + n)]))
+        }
+    }
+
+    private func handle(_ cmd: UInt8, _ attr: UInt8, _ p: Data) {
+        switch cmd {
+        case 193 where p.count >= 4:   // 儀表換畫面
+            let s = p.u16(0) | p.u16(2) << 16, g = p.count > 42 ? Int(p[42]) : 0
+            if s != screen || g != page { log("📺 畫面 \(s)（4＝導航、16＝時鐘、0＝桌布）第 \(g) 頁") }
+            screen = s; page = g
+        case 194 where p.count >= 1:   // 起步、停車
+            moving = p[0] != 0
+            log(moving! ? "🛵 起步" : "🛑 停車")
+        case 195 where p.count >= 1:   // 鑰匙
+            key = p[0] != 0; offs = 0
+            log(key! ? "🔑 鑰匙 ON" : "🔑 鑰匙 OFF")
+            if key! { send(12, 1); send(2, 2, phone()) }     // 照官方：鑰匙 ON 就校時
+        case 10 where waiters[10] == nil && p.count >= 5 && p.u16(0) == 0 && p[4] == 1:   // 取消以後才按「同意」：把它結束掉
+            log("⚠️ 儀表太晚才同意，結束任務 \(p.u16(2))")
+            var d = deal(3)
+            d.replaceSubrange(0..<2, with: p.subdata(in: 2..<4))
+            send(10, 2, d)
+        case 12 where p.count >= 3 && p.u16(0) == 0:
+            if p[2] != 0 { key = true; offs = 0 } else { offs += 1; if offs >= 2 || key == nil { key = false } }
+        default:
+            if attr & 8 == 0 {
+                let k = "\(cmd)/\(attr)", n = seen[k, default: 0] + 1
+                seen[k] = n
+                if n <= 5 { log("收到沒看過的 指令\(cmd) 屬性\(attr)：\(p.prefix(80).hex)") }
+            } else if p.u16(0) != 0, waiters[cmd] == nil, !(cmd == 14 && p.u16(0) == 5) { log("⚠️ 指令\(cmd) 回狀態 \(Self.name(p.u16(0)))") }   // 14 在鑰匙 ON 時固定回 5，沒影響
+        }
+        if attr & 8 != 0, let w = waiters[cmd], w.ok(p) { waiters[cmd] = nil; w.done(p) }
+    }
+
+    /// 送出並等回覆；沒等到回 nil
+    private func request(_ cmd: UInt8, _ attr: UInt8, _ d: Data = Data(), timeout: Double = 3, data: Bool = false, ok: @escaping (Data) -> Bool = { _ in true }) async -> Data? {
+        guard (data ? dat : ctl) != nil else { return nil }
+        return await withCheckedContinuation { (c: CheckedContinuation<Data?, Never>) in
+            seq += 1
+            let id = seq
+            waiters.removeValue(forKey: cmd)?.done(nil)
+            waiters[cmd] = (id, ok, { c.resume(returning: $0) })
+            send(cmd, attr, d, data: data)
+            DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, let w = self.waiters[cmd], w.id == id else { return }
+                    self.waiters[cmd] = nil
+                    self.log("⏱ 指令\(cmd) 等了 \(Int(timeout)) 秒沒有回覆")
+                    w.done(nil)
+                }
+            }
+        }
+    }
+
+    static func name(_ s: Int) -> String {
+        let n = [0: "成功", 1: "記憶體不足", 2: "找不到", 3: "不支援", 4: "參數錯誤", 5: "狀態不對", 6: "長度錯誤", 7: "旗標錯誤", 8: "資料錯誤", 9: "大小錯誤", 10: "逾時", 13: "忙碌", 14: "裝置錯誤", 15: "按了不同意", 16: "已取消", 21: "已存在", 23: "編號錯誤", 24: "資料損毀", 25: "車在移動"][s]
+        return "\(s)" + (n.map { "（\($0)）" } ?? "")
+    }
+
+    // MARK: 握手、校時
+    private func phone(gps: UInt8 = 0xff) -> Data {
+        let c = Calendar(identifier: .gregorian).dateComponents([.year, .month, .day, .hour, .minute, .second, .weekday], from: Date())
+        return Data([UInt8(c.year! - 2000), UInt8(c.month!), UInt8(c.day!), UInt8(c.hour!), UInt8(c.minute!), UInt8(c.second!), UInt8((c.weekday! + 5) % 7 + 1), 3, 3, gps, 0xff, 1])
+    }
+
+    /// 照官方：先探詢，再一次連發 5 個指令，每次連線只做一次
+    private func handshake() async {
+        var n = rx
+        outC.append(Data([5, 0, 0, 0, 0])); flushC()
+        await wait(2) { rx > n || ctl == nil }
+        if rx == n { log("⚠️ 探詢沒有回覆，仍繼續") }
+        n = rx
+        let name = Data([0, 0, 0, 0, 0x32, 0, 2, 1, 0x0a]) + Data("My Scooter".utf8) + Data([0])
+        outC.append(pack(5, 1, Data()) + pack(2, 2, phone()) + pack(4, 2, name) + pack(14, 2, Data([0])))
+        let r = await request(12, 1)
+        log(rx > n ? "✅ 握手、校時完成，鑰匙 \(r == nil ? "沒有回覆" : key == true ? "ON" : "OFF")" : "❌ 儀表沒有回覆")
+        beat?.invalidate()
+        beat = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { if let self, self.ctl != nil, !self.taskOpen { self.send(2, 2, self.phone()) } }   // 導航中照官方不送
+        }
+        await nap(1.5)
+    }
+
+    /// 手動：連線並校時
+    func sync() async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        if ctl != nil { send(2, 2, phone()); log("✅ 已送出校時"); await nap(1); return }
+        if wanted { return }   // 導航中會自己連
+        guard port.info != nil else { log("❌ 找不到儀表：鑰匙轉 ON、手機藍牙打開、官方 Noodoe App 關掉"); return }
+        if await connect() { await handshake() }
+    }
+
+    /// 手動：重新連線；導航中會自動接回
+    func reconnect() async {
+        guard !busy else { return }
+        busy = true
+        log("🔄 手動重新連線")
+        await endTask()
+        if ctl != nil { close("手動重新連線") }
+        await nap(1)
+        busy = false
+        if !wanted { await sync() }
+    }
+
+    // MARK: 導航任務
+    func begin() {
+        guard !wanted else { return }
+        wanted = true; again = false; hurry = false
+        let old = loop
+        loop = Task { await old?.value; await run() }
+    }
+    func askAgain() { again = true }
+
+    /// 結束：依序顯示圖示幾秒（到達 106、結束 104），再刪圖、結束任務
+    func finish(_ icons: [(UInt8, Double)]) async {
+        if phase == .running, taskOpen {
+            hurry = false
+            for (i, s) in icons { nav(0, i, Frame()); await wait(s) { hurry } }
+        }
+        wanted = false
+        if phase == .asking { waiters.removeValue(forKey: 10)?.done(nil) }   // 還沒按同意就取消
+        await endTask()
+        await loop?.value
+        want = []
+        phase = .idle
+    }
+
+    private func run() async {
+        var tries = 0
+        while wanted {
+            if ctl == nil {
+                guard port.info != nil else { phase = .noMeter; await wait(1) { !wanted || port.info != nil }; continue }
+                phase = .linking
+                await nap(1.5)   // 剛連上時會斷線又重連，等穩定
+                guard wanted, port.info != nil, await connect() else { await nap(2); continue }
+                await handshake()
+                tries = 0
+                continue
+            }
+            if key != true, await keyState() == false {
+                guard wanted, ctl != nil else { continue }
+                phase = .keyOff
+                let t = Date()
+                while wanted, ctl != nil, key != true {   // 主要等儀表通知；怕漏掉，偶爾也問一下
+                    await wait(-t.timeIntervalSinceNow < 300 ? 20 : 60) { key == true || ctl == nil || !wanted }
+                    if key != true, ctl != nil, wanted { send(12, 1); await nap(1) }
+                }
+                if key == true { await nap(1) }
+                again = false; tries = 0
+                continue
+            }
+            guard wanted, ctl != nil else { continue }
+            phase = .asking
+            let st = await ask()
+            guard wanted else { break }
+            if st == 0 {
+                tries = 0
+                phase = .running
+                await wait { key == false || !taskOpen || !wanted }
+                if key == false { phase = .keyOff }
+                if wanted { await endTask() }
+                continue
+            }
+            if ctl == nil || key == false { continue }
+            if st == 15 { phase = .refused } else {
+                tries += 1
+                if tries < 3 { log("3 秒後再問一次"); await nap(3); continue }
+                phase = .failed(st == 10 || st < 0 ? "儀表等不到「同意」" : "儀表回狀態 \(Self.name(st))")
+            }
+            tries = 0
+            await wait { again || ctl == nil || key == false || !wanted }   // 不再自動問；手機上按「再問一次」或鑰匙重開才問
+            again = false
+        }
+    }
+
+    /// 讀鑰匙；讀到 OFF 隔 1 秒再確認
+    private func keyState() async -> Bool? {
+        for i in 0..<3 {
+            guard key != false || i > 0 || offs > 0, let r = await request(12, 1), r.count >= 3 else { return key }
+            if r[2] != 0 { return true }
+            if i < 2 { await nap(1) }
+        }
+        return false
+    }
+
+    /// 問儀表能不能開始導航；使用者按「同意」回 0，按「不同意」回 15，沒按回 10，沒回覆回 -1
+    private func ask() async -> Int {
+        send(2, 2, phone(gps: 0x19))
+        openData()
+        task = task >= 30000 ? 1 : task + 1
+        let id = Int(task), t = Date()
+        let r = await request(10, 2, deal(1), timeout: 30, ok: { $0.count < 4 || $0.u16(2) == id })
+        let st = r?.u16(0) ?? -1
+        log("詢問 \(id) → \(st < 0 ? "沒有回覆" : Self.name(st))，\(String(format: "%.1f", -t.timeIntervalSinceNow)) 秒")
+        if st == 0 {
+            store = [:]; bad = [:]; taskOpen = true; navCount = 0
+            nav(-1, 105, Frame())          // 載入中
+            lastNav = Date(timeIntervalSinceNow: 0.5); lastRide = Date()
+        } else { closeData() }
+        return st
+    }
+    /// 任務編號｜資料類型 1｜位置 0x0100 導航｜大小 -1｜1 開始、3 結束｜16 個 0
+    private func deal(_ a: UInt8) -> Data {
+        var d = Data()
+        d.le(task)
+        return d + Data([1, 0, 0, 1, 0xff, 0xff, 0xff, 0xff, a]) + Data(count: 16)
+    }
+
+    private func endTask() async {
+        guard taskOpen, !closing else { return }
+        closing = true
+        await wait(1.5) { !sending }
+        for (_, v) in store.sorted(by: { $0.value.file < $1.value.file }) where ctl != nil { await drop(v.file, v.ft) }
+        store = [:]
+        if ctl != nil {
+            let r = await request(10, 2, deal(3))
+            log("結束導航任務 \(task)：\(r.map { Self.name($0.u16(0)) } ?? "沒有回覆")，共送 \(navCount) 次更新")
+        }
+        taskOpen = false
+        closeData()
+        closing = false
+    }
+
+    // MARK: 導航更新
+    var running: Bool { phase == .running && taskOpen && !closing }
+
+    func show(_ f: Frame) {
+        guard running, Date() >= lastNav else { return }
+        if navCount > 3, -lastNav.timeIntervalSinceNow > 2.5 { log(String(format: "⚠️ 更新空了 %.1f 秒", -lastNav.timeIntervalSinceNow)) }
+        nav(f.dist, f.icon, f)
+        lastNav = Date()
+        if -lastRide.timeIntervalSinceNow > 10 { lastRide = Date(); send(12, 1) }   // 照官方，每 10 秒讀一次騎乘狀態
+        pump()
+    }
+    /// 重新規劃：101 → 105（照官方）
+    func reload(_ icon: UInt8) { if running { nav(icon == 101 ? -1 : 0, icon, Frame()); lastNav = Date() } }
+
+    private func file(_ k: String?) -> UInt16 {
+        guard let k, let v = store[k] else { return 0 }
+        store[k]!.used = Date()
+        return v.file
+    }
+    private func nav(_ dist: Int, _ icon: UInt8, _ f: Frame) {
+        let pic = f.pics.first { store[$0] != nil }, a = file(f.all), n = file(f.near), ff = UInt16(0xffff)
+        func xy(_ d: inout Data, _ id: UInt16, _ p: CGPoint) {
+            for v in [p.x, p.y] { d.le(id == 0 ? ff : UInt16(min(479, max(0, v.rounded())))) }
+        }
+        var d = Data()
+        d.le(Int32(dist)); d.le(Int16(dist < 0 ? -1 : 0)); d.append(icon)
+        d.le(file(pic)); d.le(UInt16(0)); d.le(UInt16(0))            // 轉彎圖、目前路名、下一路名
+        d.le(file(f.info)); d.le(a); xy(&d, a, f.allAt)              // 到達資訊、全程圖
+        d.le(n); xy(&d, n, f.nearAt); d.le(ff); d.le(ff)         // 附近地圖；轉彎圖位置由儀表決定
+        d.append(contentsOf: [1, f.night ? 1 : 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff])   // 靠左、夜間、速限、單位、測速、測速距離、角度、轉彎後圖示
+        navCount += 1
+        send(8, 16, d)
+    }
+
+    // MARK: 傳圖
+    /// 一次傳一張；都傳好了就把用不到的刪掉
+    private func pump() {
+        guard running, !sending else { return }
+        let now = Date()
+        if let p = want.first(where: { store[$0.key] == nil && (bad[$0.key]?.until ?? now) <= now }) {
+            if dat == nil {
+                guard now >= dataRetry else { return }
+                dataRetry = now.addingTimeInterval(5)
+                openData()
+            }
+            sending = true
+            Task {
+                let img = await Task.detached(priority: .userInitiated) { p.make() }.value
+                let ok = running ? await upload(p.key, img) : true
+                if !ok { let n = (bad[p.key]?.n ?? 0) + 1; bad[p.key] = (n, Date(timeIntervalSinceNow: n > 1 ? 30 : 2)) }
+                sending = false
+                pump()
+            }
+        } else if let (k, v) = store.first(where: { k, v in now.timeIntervalSince(v.used) > 3 && !want.contains { $0.key == k } }) {
+            sending = true
+            store[k] = nil
+            Task { await drop(v.file, v.ft); sending = false; pump() }
+        }
+    }
+
+    /// 控制 11 開始 → 資料 13（每段 16384 bytes）→ 控制 11 完成
+    private func upload(_ k: String, _ img: Data) async -> Bool {
+        guard !img.isEmpty else { log("❌ 圖 \(k) 是空的"); return false }
+        ft = ft >= 30000 ? 14 : ft + 1
+        fileNo = fileNo >= 60000 ? 1 : fileNo + 1
+        let id = ft, no = fileNo, my = task, crc = Self.crc(img), t = Date()
+        let ok: (Data) -> Bool = { $0.count < 6 || $0.u16(4) == Int(id) }
+        func ctrl(_ op: UInt16) -> Data {
+            var d = Data()
+            d.le(my); d.le(op); d.le(id); d.le(no); d.append(Data(count: 14)); d.le(crc); d.le(Int32(img.count)); d.le(UInt16(0))
+            return d
+        }
+        func step(_ c: UInt8, _ d: Data, _ what: String) async -> Bool {
+            let r = await request(c, 2, d, timeout: 5, data: true, ok: ok)
+            if r?.u16(0) == 0 { return true }
+            log("❌ 傳圖 \(k) \(what)：\(r.map { Self.name($0.u16(0)) } ?? "沒有回覆")")
+            return false
+        }
+        guard await step(11, ctrl(1), "開始") else { return false }
+        var off = 0, n: UInt16 = 1
+        while off < img.count {
+            guard running, my == task else { return false }
+            let e = min(img.count, off + 16384)
+            var d = Data()
+            d.le(my); d.le(id); d.le(n); d.append(img.subdata(in: (img.startIndex + off)..<(img.startIndex + e)))
+            guard await step(13, d, "第 \(n) 段") else { return false }
+            off = e; n += 1
+        }
+        guard await step(11, ctrl(2), "完成"), my == task, taskOpen else { return false }
+        store[k] = (no, id, Date())
+        log(String(format: "🖼 %@ %.1f KB %.2f 秒，儀表裡 %d 張", k, Double(img.count) / 1024, -t.timeIntervalSinceNow, store.count))
+        return true
+    }
+
+    private func drop(_ no: UInt16, _ id: UInt16) async {
+        guard dat != nil else { return }
+        var d = Data()
+        d.le(task); d.le(UInt16(3)); d.le(id); d.le(no); d.append(Data(count: 24))
+        let r = await request(11, 2, d, timeout: 3, data: true, ok: { $0.count < 6 || $0.u16(4) == Int(id) })
+        if r?.u16(0) != 0 { log("⚠️ 刪圖 \(no)：\(r.map { Self.name($0.u16(0)) } ?? "沒有回覆")") }
+    }
+
+    /// 官方的檢查碼：檔案補 0 到 4 的倍數後算 CRC32
+    nonisolated private static let table: [UInt32] = (0..<256).map { i in (0..<8).reduce(UInt32(i)) { c, _ in c & 1 != 0 ? 0xEDB88320 ^ (c >> 1) : c >> 1 } }
+    nonisolated static func crc(_ d: Data) -> UInt32 {
+        var c: UInt32 = 0xffffffff
+        for b in d { c = table[Int((c ^ UInt32(b)) & 255)] ^ (c >> 8) }
+        for _ in 0..<((4 - d.count % 4) % 4) { c = table[Int(c & 255)] ^ (c >> 8) }
+        return c ^ 0xffffffff
+    }
+}

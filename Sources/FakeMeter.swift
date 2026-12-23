@@ -1,0 +1,254 @@
+// 只在模擬器編譯：假儀表。照官方側錄的規矩回覆、檢查 App 送的每個封包和每張圖，畫出儀表大概的樣子
+#if targetEnvironment(simulator)
+import SwiftUI
+import UIKit
+
+@MainActor
+final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
+    static let shared = FakeMeter()
+    weak var meter: Meter?
+    // 劇本
+    var plugged = true, key = true
+    var answers: [Int] = []                 // 每次詢問怎麼按：0 同意、15 不同意、10 沒按；用完都算同意
+    var delay = 1.0
+    // 畫面
+    @Published var screen = 16, page = 1, dist = 0, icon = 0, night = false
+    @Published var turnPic: UIImage?, infoPic: UIImage?, wholePic: UIImage?, nearPic: UIImage?
+    @Published var face = false             // 截圖時把儀表的樣子蓋在畫面上
+    @Published var wholeAt = CGPoint.zero, nearAt = CGPoint.zero
+    // 統計
+    private(set) var asks = 0, navs = 0, images = 0, bytes = 0, most = 0, icons: [Int] = [], errors = 0, gapMax = 0.0, dones = 0, sizes: [String: [Int]] = [:]
+    private var task = 0, live = false, probed = false, lastNav = Date.distantPast
+    private struct Send { var no: Int, crc: UInt32, size: Int, data = Data(), seq = 0 }
+    private var pending: [Int: Send] = [:], files: [Int: (ft: Int, data: Data, img: UIImage)] = [:], shown = Set<Int>(), usedFt = Set<Int>()
+    private final class Side { let i: InputStream, o: OutputStream; var rx = Data(), tx = Data(); init(_ i: InputStream, _ o: OutputStream) { self.i = i; self.o = o } }
+    private var side: [String: Side] = [:]
+
+    var info: String? { plugged ? "假儀表／模擬" : nil }
+    var clean: Bool { !live && files.isEmpty && side["sunray.data"] == nil }
+    var stored: Int { files.count }
+
+    private func fail(_ s: String) { errors += 1; SelfTest.say("✗ 假儀表：\(s)") }
+
+    func open(_ proto: String) -> Pipe? {
+        guard plugged else { return nil }
+        if side[proto] != nil { fail("\(proto) 開了兩次") }
+        var ai: InputStream?, ao: OutputStream?, bi: InputStream?, bo: OutputStream?
+        Stream.getBoundStreams(withBufferSize: 4096, inputStream: &bi, outputStream: &ao)
+        Stream.getBoundStreams(withBufferSize: 4096, inputStream: &ai, outputStream: &bo)
+        guard let ai, let ao, let bi, let bo else { return nil }
+        let s = Side(bi, bo)
+        for x in [bi as Stream, bo as Stream] { x.delegate = self; x.schedule(in: .main, forMode: .common); x.open() }
+        side[proto] = s
+        if proto == "sunray.control" { probed = false }
+        return Pipe(input: ai, output: ao, owner: nil)
+    }
+    private func shut(_ p: String) {
+        guard let s = side.removeValue(forKey: p) else { return }
+        for x in [s.i as Stream, s.o as Stream] { x.delegate = nil; x.close(); x.remove(from: .main, forMode: .common) }
+    }
+
+    // 劇本動作
+    func turnKey(_ on: Bool) { key = on; notify(195, Data([on ? 1 : 0])); if !on { drive(false) } }
+    func drive(_ on: Bool) { notify(194, Data([on ? 1 : 0])); if on, page != 1 { page = 1; pageNote() } }
+    func plug(_ on: Bool) {
+        plugged = on
+        if !on { shut("sunray.data"); shut("sunray.control"); live = false; pending = [:]; files = [:]; shown = [] }
+        meter?.plugged(on)
+    }
+    func flip(_ p: Int) { page = p; pageNote() }
+    private func pageNote() { var d = Data(count: 67); d[0] = UInt8(screen); d[42] = UInt8(page); notify(193, d) }
+
+    nonisolated func stream(_ s: Stream, handle e: Stream.Event) { MainActor.assumeIsolated { event(s, e) } }
+    private func event(_ s: Stream, _ e: Stream.Event) {
+        guard let (name, x) = side.first(where: { $0.value.i === s || $0.value.o === s }) else { return }
+        if e == .hasBytesAvailable {
+            var b = [UInt8](repeating: 0, count: 4096)
+            while x.i.hasBytesAvailable { let n = x.i.read(&b, maxLength: b.count); if n <= 0 { break }; x.rx.append(b, count: n) }
+            eat(name, x)
+        } else if e == .hasSpaceAvailable { flush(x) } else if e == .endEncountered { shut(name) }
+    }
+    private func flush(_ x: Side) {
+        while x.o.hasSpaceAvailable, !x.tx.isEmpty {
+            let q = x.tx, n = q.withUnsafeBytes { x.o.write($0.bindMemory(to: UInt8.self).baseAddress!, maxLength: $0.count) }
+            if n <= 0 { break }
+            x.tx = Data(q.dropFirst(n))
+        }
+    }
+    private func put(_ ch: String, _ cmd: UInt8, _ attr: UInt8, _ d: Data) {
+        guard let x = side[ch] else { return }
+        var f = Data([0xA5, 0x5A, cmd, attr, 0, 0])
+        f.le(UInt32(d.count)); f.append(d)
+        x.tx.append(f); flush(x)
+    }
+    private func notify(_ c: UInt8, _ d: Data) { put("sunray.control", c, 16, d) }
+
+    private func eat(_ ch: String, _ x: Side) {
+        if ch == "sunray.control", !probed {
+            guard x.rx.count >= 5 else { return }
+            if x.rx.prefix(5) != Data([5, 0, 0, 0, 0]) { fail("沒有先探詢") }
+            probed = true
+            x.rx = Data(x.rx.dropFirst(5))
+            x.tx.append(Data([0x85, 0x27, 0, 0, 0]) + Data(count: 39)); flush(x)
+        }
+        while x.rx.count >= 10 {
+            let b = [UInt8](x.rx.prefix(10))
+            guard b[0] == 0xA5, b[1] == 0x5A, b[4] == 0, b[5] == 0 else { fail("\(ch) 封包開頭不對 \(x.rx.prefix(16).hex)"); x.rx = Data(); return }
+            let n = Int(b[6]) | Int(b[7]) << 8 | Int(b[8]) << 16 | Int(b[9]) << 24
+            guard n <= 16390 else { fail("封包太長 \(n)"); x.rx = Data(); return }
+            guard x.rx.count >= 10 + n else { return }
+            let p = Data(x.rx.dropFirst(10).prefix(n))
+            x.rx = Data(x.rx.dropFirst(10 + n))
+            handle(ch, Int(b[2]), Int(b[3]), p)
+        }
+    }
+
+    private func handle(_ ch: String, _ cmd: Int, _ attr: Int, _ p: Data) {
+        func reply(_ d: Data) { put(ch, UInt8(cmd), UInt8(attr | 8), d) }
+        func st(_ s: Int) -> Data { var d = Data(); d.le(UInt16(s)); return d }
+        func size(_ n: Int) { if p.count != n { fail("指令\(cmd) 長度 \(p.count)，應該 \(n)") } }
+        if (cmd == 11 || cmd == 13) != (ch == "sunray.data") { fail("指令\(cmd) 走錯通道") }
+        switch cmd {
+        case 5: reply(st(0) + Data(count: 80))
+        case 2: size(12); reply(st(0)); if attr != 2 { fail("校時屬性 \(attr)") }
+        case 4: size(20); reply(st(0))
+        case 14: size(1); reply(st(5))
+        case 12: size(0); reply(Data([0, 0, key ? 1 : 0, 0xf1, 0x5d, 0, 0, 8, 0, 0, 0]))
+        case 10:
+            size(27)
+            let id = p.u16(0), a = Int(p[10])
+            if p[2] != 1 || p[3] != 0 || p[4] != 0 || p[5] != 1 || p.subdata(in: 6..<10) != Data(repeating: 0xff, count: 4) { fail("協商內容不對 \(p.hex)") }
+            if a == 1 {
+                asks += 1
+                if live { fail("任務還沒結束又開新的") }
+                if side["sunray.data"] == nil { fail("詢問前沒開傳圖通道") }
+                if !key { fail("鑰匙 OFF 還問") }
+                let r = answers.isEmpty ? 0 : answers.removeFirst()
+                task = id
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                    MainActor.assumeIsolated {
+                        guard self.side["sunray.control"] != nil else { return }
+                        var d = st(self.key ? r : 10); d.le(UInt16(id)); d.append(1)
+                        if r == 0, self.key { self.live = true; self.pending = [:]; self.files = [:]; self.shown = []; self.screen = 4; self.page = 1; self.pageNote(); self.lastNav = Date() }
+                        self.put(ch, 10, 10, d)
+                    }
+                }
+            } else if a == 3 {
+                dones += 1
+                var d = st(live && id == task ? 0 : 5); d.le(UInt16(id)); d.append(3)
+                if !files.isEmpty { SelfTest.say("假儀表：結束時還有 \(files.count) 張圖沒刪") }
+                live = false; files = [:]; shown = []; pending = [:]; screen = 0; page = 0
+                turnPic = nil; infoPic = nil; wholePic = nil; nearPic = nil
+                reply(d); pageNote()
+            } else { fail("協商屬性 \(a)") }
+        case 8:
+            size(42)
+            if attr != 16 { fail("導航更新屬性 \(attr)") }
+            guard live else { fail("沒有任務還送導航更新"); return }
+            navs += 1
+            gapMax = max(gapMax, -lastNav.timeIntervalSinceNow); lastNav = Date()
+            dist = Int(Int32(bitPattern: UInt32(p.u16(0)) | UInt32(p.u16(2)) << 16)); icon = Int(p[6]); night = p[32] == 1
+            if icons.last != icon { icons.append(icon) }
+            if (dist < 0) != (p.u16(4) == 0xffff) { fail("距離和路口數不一致") }
+            func img(_ i: Int, _ what: String, _ w: Int) -> UIImage? {
+                let k = p.u16(i)
+                if k == 0 { return nil }
+                guard let f = files[k] else { fail("\(what) 用了沒傳好的圖 \(k)"); return nil }
+                shown.insert(k)
+                if Int(f.img.size.width) != w || Int(f.img.size.height) != w { fail("\(what) 大小 \(f.img.size)") }
+                return f.img
+            }
+            shown = []
+            func at(_ i: Int, _ id: Int) -> CGPoint {
+                let x = p.u16(i), y = p.u16(i + 2)
+                if id == 0 ? (x != 0xffff || y != 0xffff) : (x >= 480 || y >= 480) { fail("座標不對 \(id) \(x),\(y)") }
+                return CGPoint(x: x, y: y)
+            }
+            turnPic = img(7, "轉彎圖", 265); infoPic = img(13, "資訊頁", 480); wholePic = img(15, "全程圖", 480); nearPic = img(21, "附近圖", 480)
+            wholeAt = at(17, p.u16(15)); nearAt = at(23, p.u16(21))
+            if p[31] != 1 || p[41] != 0xff || p.u16(27) != 0xffff || p.u16(29) != 0xffff { fail("固定欄位不對 \(p.hex)") }
+        case 11:
+            size(32)
+            let op = p.u16(2), ft = p.u16(4), no = p.u16(6)
+            let crc = UInt32(p.u16(22)) | UInt32(p.u16(24)) << 16, n = p.u16(26) | p.u16(28) << 16
+            func ans(_ s: Int, _ v: Int) { var d = st(s); d.le(UInt16(task)); d.le(UInt16(ft)); d.le(UInt32(v)); reply(d) }
+            guard live, p.u16(0) == task else { fail("傳圖的任務不對"); ans(8, 0); return }
+            if op == 1 {
+                if !usedFt.insert(ft).inserted { fail("ftid \(ft) 重複") }
+                if files[no] != nil || no == 0 { fail("fileId \(no) 重複") }
+                pending[ft] = Send(no: no, crc: crc, size: n); ans(0, 0)
+            } else if op == 2 {
+                guard let s = pending.removeValue(forKey: ft) else { fail("沒開始就完成"); ans(2, 0); return }
+                if s.data.count != n || s.size != n { fail("大小不對 \(s.data.count) \(n)"); ans(9, 0); return }
+                if Self.crc(s.data) != crc { fail("檢查碼不對"); ans(24, 0); return }
+                guard let i = UIImage(data: s.data) else { fail("圖打不開"); ans(8, 0); return }
+                let b = [UInt8](s.data), png = b[0] == 0x89
+                if png { if b[24] != 8 || b[25] != 6 { fail("PNG 不是 8 位元 RGBA：\(b[24]) \(b[25])") } } else { jpeg(b) }
+                files[no] = (ft, s.data, i); images += 1; bytes += n; most = max(most, files.count)
+                sizes[png ? "轉彎圖" : "全螢幕頁", default: []].append(n)
+                ans(0, n)
+            } else if op == 3 {
+                guard let f = files[no], f.ft == ft else { fail("刪不存在的圖 \(no)"); ans(2, 0); return }
+                if shown.contains(no) { SelfTest.say("假儀表：刪掉正在顯示的圖 \(no)（結束時正常）") }
+                files[no] = nil; ans(0, 0)
+            } else { fail("傳圖操作 \(op)"); ans(4, 0) }
+        case 13:
+            let ft = p.u16(2), q = p.u16(4)
+            guard live, p.u16(0) == task, var s = pending[ft] else { fail("資料沒有對應的傳圖"); reply(st(8)); return }
+            if q != s.seq + 1 { fail("分段序號 \(q)") }
+            s.seq = q; s.data.append(p.dropFirst(6)); pending[ft] = s
+            var d = st(0); d.le(UInt16(task)); d.le(UInt16(ft)); d.le(UInt16(q)); d.le(UInt32(p.count - 6)); d.le(UInt32(s.data.count))
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(p.count) / 60000) { MainActor.assumeIsolated { reply(d) } }   // 藍牙大約每秒 60 KB
+        default: fail("沒看過的指令 \(cmd)")
+        }
+    }
+    private func jpeg(_ b: [UInt8]) {
+        var i = 2
+        while i + 9 < b.count, b[i] == 0xff {
+            let m = b[i + 1], n = Int(b[i + 2]) << 8 | Int(b[i + 3])
+            if m >= 0xc0, m <= 0xcf, m != 0xc4, m != 0xc8, m != 0xcc {
+                if m != 0xc0 { fail("JPEG 不是基準格式 \(m)") }
+                if sizes["全螢幕頁"] == nil { SelfTest.say("JPEG 標頭 SOF\(m - 0xc0) \(b[4 + i]) 位元 \(b[i + 9]) 色，取樣 \(String(b[i + 11], radix: 16))／\(String(b[i + 14], radix: 16))（官方 22／11）") }
+                return
+            }
+            i += 2 + n
+        }
+        fail("JPEG 讀不懂")
+    }
+    /// 和 App 分開寫的檢查碼，互相對照
+    private static func crc(_ d: Data) -> UInt32 {
+        var c: UInt32 = .max
+        for x in [UInt8](d) + [UInt8](repeating: 0, count: (4 - d.count % 4) % 4) { c ^= UInt32(x); for _ in 0..<8 { c = c & 1 == 1 ? c >> 1 ^ 0xEDB88320 : c >> 1 } }
+        return ~c
+    }
+    func report(_ s: String) {
+        let avg: (String) -> String = { k in let v = self.sizes[k] ?? [0]; return "\(v.reduce(0, +) / max(1, v.count) / 1024) KB（最大 \((v.max() ?? 0) / 1024)）" }
+        SelfTest.say("\(s)：詢問 \(asks)、更新 \(navs)（最長間隔 \(String(format: "%.1f", gapMax)) 秒）、圖 \(images) 張、同時最多 \(most) 張、轉彎圖平均 \(avg("轉彎圖"))、全螢幕頁平均 \(avg("全螢幕頁"))、錯誤 \(errors)、圖示 \(icons)")
+        asks = 0; navs = 0; images = 0; bytes = 0; most = 0; icons = []; gapMax = 0; dones = 0; sizes = [:]
+    }
+}
+
+/// 儀表大概的樣子（箭頭由真的儀表自己畫，這裡用文字代替）
+struct FakeMeterView: View {
+    @ObservedObject var m = FakeMeter.shared
+    var body: some View {
+        if m.face {
+            VStack(spacing: 14) { HStack(spacing: 14) { face(1); face(2) }; HStack(spacing: 14) { face(3); face(4) } }
+                .frame(maxWidth: .infinity, maxHeight: .infinity).background(Color.gray)
+        }
+    }
+    private func face(_ p: Int) -> some View {
+        let z = 200.0 / 480
+        return ZStack {
+            Circle().fill(m.night ? Color.black : .white)
+            if p == 1 {
+                if let t = m.turnPic { Image(uiImage: t).resizable().frame(width: 265 * z, height: 265 * z).position(x: 290 * z, y: 270 * z) }
+                VStack(spacing: 0) { Text("圖示 \(m.icon)").font(.caption2); Text("\(m.dist) m").font(.headline) }.foregroundStyle(m.night ? Color.white : .black).position(x: 85 * z, y: 170 * z)
+            } else if let i = p == 2 ? m.nearPic : p == 3 ? m.wholePic : m.infoPic {
+                Image(uiImage: i).resizable().clipShape(Circle())
+                if p < 4 { Circle().fill(.blue).overlay(Circle().stroke(.white, lineWidth: 2)).frame(width: 14, height: 14).position(x: (p == 2 ? m.nearAt : m.wholeAt).x * z, y: (p == 2 ? m.nearAt : m.wholeAt).y * z) }
+            } else { Text("沒有圖").font(.caption).foregroundStyle(m.night ? Color.white : .black) }
+        }.frame(width: 200, height: 200)
+    }
+}
+#endif

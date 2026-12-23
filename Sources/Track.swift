@@ -1,0 +1,171 @@
+// 路線的幾何、要在儀表上提示的彎、跟著定位走
+import Foundation
+import CoreLocation
+
+/// 一筆定位；speed 公尺／秒（小於 0＝沒有）、course 行進方向（nil＝沒有）
+struct Fix { var at: CLLocationCoordinate2D, acc: Double, speed: Double, course: Double?, time: Double }
+
+struct NavTurn {
+    let s: Double                      // 從起點算幾公尺
+    let type: Int                      // Valhalla 的動作代碼，4＝目的地
+    let text: String, road: String, symbol: String
+    let hook: Bool
+    var end: Bool { type == 4 }
+    /// 儀表內建圖示：遠、近（500 公尺內）
+    var icon: (UInt8, UInt8) {
+        switch type {
+        case 4: return (1, 2)
+        case 9: return (30, 31)
+        case 10: return (23, 24)
+        case 11: return (15, 16)
+        case 12: return (42, 43)
+        case 13: return (40, 41)
+        case 14: return (13, 14)
+        case 15: return (21, 22)
+        case 16: return (28, 29)
+        case 18, 20, 23: return (19, 20)
+        case 19, 21, 24: return (17, 18)
+        case 26: return (25, 25)
+        default: return (34, 35)
+        }
+    }
+}
+
+final class Track: @unchecked Sendable {
+    let line: [CLLocationCoordinate2D], s: [Double], turns: [NavTurn], seconds: Double
+    var total: Double { s[s.count - 1] }
+    private static let skip: Set<Int> = [0, 1, 2, 3, 4, 5, 6, 7, 8, 17, 22, 25, 27, 28, 29, 37, 38]   // 出發、直走、匯入等，不用提示
+
+    init(_ r: RouteResult) {
+        var l = r.line
+        while l.count < 2 { l.append(l.last ?? CLLocationCoordinate2D(latitude: 23.75, longitude: 120.95)) }
+        var a = [0.0]
+        for i in 1..<l.count { a.append(a[i - 1] + Router.km(l[i - 1], l[i]) * 1000) }
+        line = l; s = a; seconds = r.seconds
+        var t = r.turns.filter { !Self.skip.contains($0.type) && $0.b < a.count }.map { NavTurn(s: a[$0.b], type: $0.type, text: $0.text, road: $0.road, symbol: $0.symbol, hook: $0.hook) }
+        t.append(NavTurn(s: a[a.count - 1], type: 4, text: "目的地", road: "", symbol: "flag.checkered", hook: false))
+        turns = t
+    }
+
+    /// 走到 d 公尺時在第幾段
+    func index(_ d: Double) -> Int {
+        var a = 0, b = s.count - 1
+        while a < b - 1 { let m = (a + b) / 2; if s[m] <= d { a = m } else { b = m } }
+        return a
+    }
+    func point(_ d: Double) -> CLLocationCoordinate2D {
+        let d = min(max(d, 0), total), i = index(d), w = s[i + 1] - s[i], k = w > 0 ? (d - s[i]) / w : 0
+        return CLLocationCoordinate2D(latitude: line[i].latitude + (line[i + 1].latitude - line[i].latitude) * k, longitude: line[i].longitude + (line[i + 1].longitude - line[i].longitude) * k)
+    }
+    /// a 到 b 公尺的方向，0＝北、90＝東
+    func heading(_ a: Double, _ b: Double) -> Double { let h = Router.bearing(point(a), point(b)); return h < 0 ? h + 360 : h }
+    func part(_ a: Double, _ b: Double) -> [CLLocationCoordinate2D] {
+        let a = max(0, a), b = min(max(a, b), total), i = index(a), j = index(b)
+        return [point(a)] + (j > i ? Array(line[(i + 1)...j]) : []) + [point(b)]
+    }
+    /// 在 d 公尺之後的第一個彎
+    func next(_ d: Double) -> Int { turns.firstIndex { $0.s > d } ?? turns.count - 1 }
+}
+
+/// 沿著路線走到哪裡。做法和參數先用 42 條真的路線加上定位誤差試過
+struct Follower {
+    enum Event { case ok, weak, off }      // weak＝訊號太弱不採用；off＝走錯了，要重新算
+    let t: Track
+    private(set) var pos = 0.0             // 沿路線走了幾公尺
+    private(set) var speed = 0.0
+    private(set) var gap = 0.0             // 離路線幾公尺
+    private(set) var time: Double?         // 最後一次採用的定位時間
+    private var bad = 0.0, back = 0, wrong = 0
+    init(_ t: Track, at: Double = 0) { self.t = t; pos = at }
+
+    /// 路線 a 到 b 公尺之間，離 p 最近的點；方向不合的扣分
+    private func nearest(_ p: CLLocationCoordinate2D, _ course: Double?, _ a: Double, _ b: Double) -> (s: Double, d: Double, g: Double)? {
+        let kx = 111320 * cos(p.latitude * .pi / 180), ky = 110570.0
+        var i = t.index(max(0, a)), best: (c: Double, s: Double, d: Double, g: Double)?
+        while i < t.line.count - 1, t.s[i] <= b {
+            let x = (t.line[i].longitude - p.longitude) * kx, y = (t.line[i].latitude - p.latitude) * ky
+            let dx = (t.line[i + 1].longitude - t.line[i].longitude) * kx, dy = (t.line[i + 1].latitude - t.line[i].latitude) * ky, q = dx * dx + dy * dy
+            if q > 0 {
+                let k = min(1, max(0, -(x * dx + y * dy) / q)), d = hypot(x + k * dx, y + k * dy)
+                let g = course.map { abs(Router.diff($0, atan2(dx, dy) * 180 / .pi)) } ?? 0, c = d + (g < 50 ? 0 : g < 100 ? 12 : 30)
+                if best == nil || c < best!.c - 1e-9 { best = (c, t.s[i] + k * (t.s[i + 1] - t.s[i]), d, g) }
+            }
+            i += 1
+        }
+        return best.map { ($0.s, $0.d, $0.g) }
+    }
+
+    mutating func feed(_ f: Fix) -> Event {
+        guard f.acc >= 0, f.acc <= 65 else { return .weak }
+        let first = time == nil, dt = time.map { max(0, f.time - $0) } ?? 0, v = f.speed >= 0 ? f.speed : speed, go = pos + speed * min(dt, 180)
+        let a = first ? pos : min(pos, go) - 70, b = first ? pos + 400 : max(go, pos) + max(70, v * max(dt, 1) * 2 + 60), c = v > 2.5 ? f.course : nil
+        let m = nearest(f.at, c, a, b)
+        time = f.time; speed = v
+        guard let m else { return .ok }
+        gap = m.d
+        let ahead = c != nil && m.s < t.total - 3 ? abs(Router.diff(c!, t.heading(m.s + 1, m.s + 14))) : 0, tol = 30 + min(f.acc, 40) * 0.6
+        let left = t.turns.contains { (12...16).contains($0.type) && abs($0.s - pos) < 70 }   // 左轉常要兩段式：先往前騎、再待轉，不算走錯
+        if c != nil, m.g > 125, v > 3, m.d < tol { wrong += 1 } else { wrong = 0 }
+        if m.d > tol + (left ? 12 : 0) { bad += v <= 1.5 ? 0 : ahead > 35 ? 2 : 1 } else if ahead > 45, m.d > 16, v > 3, !left { bad += 1.5 } else {
+            bad = 0
+            if m.s >= pos || first { pos = m.s; back = 0 } else if v > 1.5 {   // 往回跳先不理，連續 4 次才算真的
+                back += 1
+                if back >= 4 { pos = m.s; back = 0 }
+            }
+        }
+        if bad >= 6 || wrong >= 6 { bad = 0; wrong = 0; return .off }
+        return .ok
+    }
+
+    /// 推算現在走到哪裡；隧道裡沒有定位時用最後的車速推，最多 3 分鐘，不越過下一個彎
+    func now(_ at: Double) -> Double {
+        guard let time, speed >= 1, bad == 0 else { return pos }
+        let dt = at - time + 0.4
+        guard dt > 0, dt < 180 else { return pos }
+        let p = min(pos + speed * dt, t.total)
+        return dt > 4 ? min(p, t.turns[t.next(pos)].s) : p
+    }
+}
+
+/// 模擬行駛：沿著路線走，轉彎前減速，途中停兩次
+struct Drive {
+    let t: Track
+    private(set) var s = 0.0, v = 0.0, hold = 0.0
+    private var last: Double?, stops: [Double]
+    init(_ t: Track) { self.t = t; stops = t.total > 800 ? [t.total * 0.3, t.total * 0.65] : [] }
+    var moving: Bool { v > 0.5 }
+    mutating func step(_ now: Double, _ rate: Double) -> Fix {
+        let real = last.map { min(3, now - $0) } ?? 1
+        last = now
+        if hold > 0 { hold -= real; v = 0 } else {
+            var left = real * rate
+            while left > 0 {   // 每半秒算一次，加速時才不會衝過頭
+                let dt = min(0.5, left), n = t.turns.first { $0.s > s + 0.5 }?.s ?? t.total
+                left -= dt
+                var top = min(12.5, sqrt(25 + 3.2 * max(0, n - s)))
+                if let x = stops.first {
+                    if x - s < 3 { stops.removeFirst(); hold = 10; v = 0; break }
+                    top = min(top, 1 + sqrt(3.2 * max(0, x - s)))
+                }
+                v = min(top, v + 1.8 * dt)
+                s = min(t.total, s + v * dt)
+            }
+        }
+        return Fix(at: t.point(s), acc: 5, speed: v * rate, course: v > 1 ? t.heading(s - 3, s + 3) : nil, time: now)
+    }
+}
+
+enum Sun {
+    /// 天黑了沒（日落約 10 分鐘後到日出約 10 分鐘前）
+    static func night(_ c: CLLocationCoordinate2D, _ at: Date) -> Bool {
+        let r: Double = .pi / 180, j: Double = at.timeIntervalSince1970 / 86400 - 10957.5   // 2000 年起的天數
+        let g: Double = (357.529 + 0.98560028 * j) * r
+        let k: Double = 1.915 * sin(g) + 0.02 * sin(2 * g)
+        let l: Double = (280.459 + 0.98564736 * j + k) * r, e: Double = 23.439 * r
+        let ra: Double = atan2(cos(e) * sin(l), cos(l)), dec: Double = asin(sin(e) * sin(l))
+        let st: Double = (18.697374558 + 24.06570982441908 * j) * 15 + c.longitude
+        let h: Double = st * r - ra, a: Double = c.latitude * r
+        let up: Double = sin(a) * sin(dec) + cos(a) * cos(dec) * cos(h)
+        return asin(up) < -3 * r
+    }
+}
