@@ -32,6 +32,24 @@ jobs:
               print('結論：缺少的函式庫',bad)
           d=open(A+p['CFBundleExecutable'],'rb').read()
           for s in ('1.0.1','sunray.control','sunray.data','My Scooter','releases/download/map/','假儀表','FakeMeter','SelfTest','NT_DIR','valhalla'): print('字串',s,d.count(s.encode()))
+          import struct
+          for m in re.finditer(rb'FakeMeter',d): print('FakeMeter 出現在',m.start(),repr(d[max(0,m.start()-70):m.end()+30]))
+          names=sorted(set(re.findall(rb'_TtC+10NoodoeTest\d+\w+',d))); print('App 裡的類別',[n.decode()[15:] for n in names])
+          for t in ('假儀表：刪掉正在顯示的圖','沒有任務還送導航更新','裝成 0.9：圖檔可用','找不到儀表。鑰匙轉 ON、手機藍牙打開、官方 Noodoe App 關掉','整頁圖的結構 '): print('長字串',t,d.count(t.encode()))
+          # Swift 把 15 bytes 以內的字串直接放進指令，要從 movz/movk 拼回來
+          sec=[x for x in b[0].sections if x.name=='__text'][0]; c=bytes(sec.content); R={}; S=set()
+          for (w,) in struct.iter_unpack('<I',c[:len(c)//4*4]):
+              k=w&0xff800000
+              if k==0xd2800000: h=(w>>21)&3; R[w&31]=((w>>5)&0xffff)<<(16*h)
+              elif k==0xf2800000:
+                  h=(w>>21)&3; r=w&31
+                  if r in R: R[r]=R[r]&~(0xffff<<(16*h))|(((w>>5)&0xffff)<<(16*h)); S.add(R[r])
+          def has(t):
+              q=t.encode(); a,z=q[:8].ljust(8,b'\0'),q[8:]
+              i=int.from_bytes(a,'little') in S
+              j=(not z) or any((v&((1<<(8*len(z)))-1))==int.from_bytes(z,'little') and (v>>(8*len(z)))&((1<<(56-8*len(z)))-1)==0 for v in S)
+              return i and j
+          for t in ('sunray.control','sunray.data','My Scooter','假儀表','NT_DIR'): print('短字串',t,'有' if has(t) else '沒有')
           print('valhalla.json',len(json.load(open(A+'valhalla.json'))),'段；執行檔',len(d)//1024//1024,'MB')
           P
           for f in map.json tiles.tar.gz search.sqlite.gz draw.sqlite.gz; do curl -sIL -o /dev/null -w "圖檔 $f %{http_code} %header{content-length}\n" "https://github.com/$GITHUB_REPOSITORY/releases/download/map/$f"; done
