@@ -20,13 +20,15 @@ enum SelfTest {
             sigaction(s, &a, nil)
         }
         atexit { SelfTest.trace("結束（exit）") }
+        signal(SIGUSR1) { _ in SelfTest.trace("畫面卡在這裡") }
+        let front = pthread_self()
         Thread.detachNewThread {      // 畫面卡住多久：背景同時數秒，才分得出是 App 卡住還是整台模擬器停住
             while true {
                 Thread.sleep(forTimeInterval: 1)
                 let t = Date(), s = DispatchSemaphore(value: 0)
                 var n = 0
                 DispatchQueue.main.async { s.signal() }
-                while s.wait(timeout: .now() + 1) == .timedOut { n += 1 }
+                while s.wait(timeout: .now() + 1) == .timedOut { n += 1; if n == 4 || n == 10 { pthread_kill(front, SIGUSR1) } }      // 卡住 4 秒、10 秒時各印一次卡在哪一行
                 let d = -t.timeIntervalSinceNow
                 if d > 4 { say(String(format: "%@ %.0f 秒沒反應，背景同時數了 %d 下", n > 3 && Double(n) > d * 0.5 ? "⚠️ 畫面卡住" : "模擬器整台停住", d, n)) }
             }
