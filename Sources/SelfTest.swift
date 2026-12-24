@@ -442,7 +442,7 @@ enum SelfTest {
         func feed(_ sp: Double) { v.got(Fix(at: t.point(s), acc: 8, speed: sp, course: sp > 1 ? t.heading(s - 4, s + 1) : nil, time: Date().timeIntervalSinceReferenceDate)) }
         func stay(_ n: Int) async { for _ in 0..<n { feed(0); await nap(1) } }
         _ = await until(15, "儀表導航中") { v.meter.phase == .running }
-        while s < q.s - 160 { s += 50; feed(25); await nap(0.4) }
+        while s < q.s - 160 { s += 20; feed(20); await nap(1) }
         await stay(30)
         let red = v.todo.count
         Navigator.parkWait = 6; m.turnKey(false); await stay(12); Navigator.parkWait = 45
