@@ -57,9 +57,15 @@ final class Track: @unchecked Sendable {
     let vias: [(place: Place, s: Double)]                       // 中繼點，從起點算幾公尺
     let bends: [(from: Double, by: Double)]                     // 每個彎：進去的方向、轉幾度
     var total: Double { s[s.count - 1] }
+    let no: Int                                                 // 第幾條路線，圖的名字用
+    private let before: Int                                     // 之前已經過了幾個中繼點，編號接著算
+    private static let lock = NSLock()
+    private static var made = 0
+    private static func number() -> Int { lock.lock(); defer { lock.unlock() }; made += 1; return made }
     private static let skip: Set<Int> = [0, 1, 2, 3, 4, 5, 6, 7, 8, 17, 22, 25, 27, 28, 29, 37, 38]   // 出發、直走、匯入等，不用提示
 
-    init(_ r: RouteResult) {
+    init(_ r: RouteResult, before: Int = 0) {
+        no = Self.number(); self.before = before
         var l = r.line
         while l.count < 2 { l.append(l.last ?? CLLocationCoordinate2D(latitude: 23.75, longitude: 120.95)) }
         var a = [0.0]
@@ -81,6 +87,9 @@ final class Track: @unchecked Sendable {
         }
         bends = t.map { let h = way($0.s - 25, max(0.5, $0.s - 2)); return (h, abs(Router.diff(way($0.s + 2, $0.s + 25), h))) }
     }
+
+    /// 在 x 公尺的是第幾個中繼點（只經過的不算）
+    func stopNo(_ x: Double) -> Int { before + (vias.filter { $0.place.stop }.firstIndex { abs($0.s - x) < 1 } ?? 0) + 1 }
 
     /// 走到 d 公尺時在第幾段
     func index(_ d: Double) -> Int {

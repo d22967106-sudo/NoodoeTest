@@ -573,8 +573,9 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         if -lastRide.timeIntervalSinceNow > 10 { lastRide = Date(); send(12, 1) }   // 照官方，每 10 秒讀一次騎乘狀態
     }
     /// 想用的圖還沒到就用同一類裡最近用過的，才不會閃一下空白
-    func newest(_ k: [String], like p: String) -> String? {
-        k.first { store[$0] != nil } ?? store.filter { $0.key.hasPrefix(p) }.max { $0.value.used < $1.value.used }?.key
+    func have(_ k: String) -> Bool { store[k] != nil }
+    func newest(_ k: [String], like p: String, end: String) -> String? {
+        k.first { store[$0] != nil } ?? store.filter { $0.key.hasPrefix(p) && $0.key.hasSuffix(end) }.max { $0.value.used < $1.value.used }?.key
     }
     static func done(_ night: Bool) -> String { night ? "到了夜" : "到了日" }
     static func swap(_ night: Bool) -> String { night ? "換路線夜" : "換路線日" }

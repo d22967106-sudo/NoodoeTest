@@ -129,14 +129,14 @@ enum Painter {
             }
             tip = smooth(tip, w * 0.55)
         }
-        let no = a.via ? (t.vias.firstIndex { abs($0.s - s) < 1 } ?? 0) + 1 : 0
+        let no = a.via ? t.stopNo(s) : 0
         func draw(_ roads: [Int: Double]) -> Data { disc { c in
             ground(c, v, k, 0, 3, roads)
             stroke(c, way, w + 11, k.edge); stroke(c, way, w + 6, k.route)
             if a.end || a.via {
                 let p = a.end ? end : here, z = 3.5
                 pin(c, p, k, z, a.via ? k.arrow : nil, a.via ? 8.6 : 5)
-                if a.via { text("\(no)", p.x, p.y - 24 * z, 44, k.arrow, .heavy) }
+                if a.via { text("\(no)", p.x, p.y - 24 * z, no > 99 ? 26 : no > 9 ? 36 : 44, k.arrow, .heavy) }
             } else {
                 arrow(c, tip, k, w)
                 if let q = tip.last, hypot(end.x - q.x, end.y - q.y) > 40 { pin(c, end, k, 1.5) }
@@ -248,7 +248,7 @@ enum Painter {
             else { ground(c, v, k, 2, 4, [0: 1.5, 1: 2]) }
             let q = clean(t.part(pos, t.total).map { v.px($0) })
             stroke(c, q, 13, k.rim); stroke(c, q, 8.5, k.arrow)
-            for x in t.vias where x.s > pos { pin(c, v.px(t.point(x.s)), k, 0.95, k.arrow) }
+            for x in t.vias where x.s > pos && x.place.stop { pin(c, v.px(t.point(x.s)), k, 0.95, k.arrow) }
             pin(c, v.px(t.point(t.total)), k, 1.5)
         }
     }
@@ -259,7 +259,7 @@ enum Painter {
             ground(c, v, k, 0, 3, [1: 15, 2: 13, 3: 11, 4: 8, 5: 4, 0: 12])
             let q = clean(t.part(pos - 700, pos + 1200).map { v.px($0) })
             stroke(c, q, 19, k.rim); stroke(c, q, 13, k.arrow)
-            for x in t.vias where x.s > pos - 50 && x.s < pos + 1200 { pin(c, v.px(t.point(x.s)), k, 1.2, k.arrow) }
+            for x in t.vias where x.s > pos - 50 && x.s < pos + 1200 && x.place.stop { pin(c, v.px(t.point(x.s)), k, 1.2, k.arrow) }
             if t.total - pos < 1200 { pin(c, v.px(t.point(t.total)), k, 1.5) }
         }
     }

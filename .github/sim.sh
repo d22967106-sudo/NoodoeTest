@@ -12,10 +12,11 @@ xcrun simctl privacy "$D" grant location "$ID"; xcrun simctl privacy "$D" grant 
 xcrun simctl location "$D" set 25.0478,121.5170; xcrun simctl status_bar "$D" override --time 9:41
 L=(-AppleLanguages "(zh-Hant-TW)" -AppleLocale zh_TW)
 shot() { xcrun simctl io "$D" screenshot --type=jpeg "/tmp/$1.jpg" >/dev/null 2>&1 </dev/null; sips -Z 1000 -s formatOptions 50 "/tmp/$1.jpg" --out "/tmp/$1.s.jpg" >/dev/null 2>&1 </dev/null; base64 -i "/tmp/$1.s.jpg" | tr -d '\n' | fold -w 3000 | sed "s/^/IMG $1 /"; echo; }
+case "$ONLY" in *marathon*) LIM=19000;; *) LIM=2700;; esac
 run() {
   [ -n "$QUICK" ] && export SIMCTL_CHILD_NT_QUICK=1
   [ -n "$ONLY" ] && export SIMCTL_CHILD_NT_ONLY="$ONLY"
-  SIMCTL_CHILD_NT_DIR="$PWD/map" perl -e 'alarm 2700; exec @ARGV' xcrun simctl launch --console-pty "$D" $ID "${L[@]}" 2>&1 </dev/null | while IFS= read -r l; do
+  SIMCTL_CHILD_NT_DIR="$PWD/map" perl -e "alarm $LIM; exec @ARGV" xcrun simctl launch --console-pty "$D" $ID "${L[@]}" 2>&1 </dev/null | while IFS= read -r l; do
     l=${l%$'\r'}
     case "$l" in
       "T| SHOT "*) n=${l#T| SHOT }; shot "$n"; touch "map/nt_$n.ok";;

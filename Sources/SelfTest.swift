@@ -144,7 +144,7 @@ enum SelfTest {
     static var feeding = false
     static func save(_ n: String, _ d: Data) { try? d.write(to: URL(fileURLWithPath: (env["NT_DIR"] ?? "/tmp") + "/out_\(n).jpg")) }
     static func track(_ a: Double, _ b: Double, _ c: Double, _ d: Double) -> Track? {
-        (try? Router.shared.route(.init(latitude: a, longitude: b), .init(latitude: c, longitude: d))).map(Track.init)
+        (try? Router.shared.route(.init(latitude: a, longitude: b), .init(latitude: c, longitude: d))).map { Track($0) }
     }
 
     /// 把很多種彎和全螢幕頁畫在一張大圖上看，順便量速度和大小
@@ -521,6 +521,128 @@ enum SelfTest {
         m.turnKey(true)
         m.report("不照轉")
         v.close(); await nap(1)
+    }
+
+    /// 儲存行程、只經過的點、很多中繼點
+    @MainActor static func plans(_ p: Planner) async {
+        func check(_ ok: Bool, _ s: String) { say("\(ok ? "◯" : "✗") \(s)") }
+        let home = CLLocationCoordinate2D(latitude: 25.036, longitude: 121.45)
+        func pl(_ n: String, _ a: Double, _ b: Double, _ pass: Bool = false) -> Place { Place(name: n, detail: "", lat: a, lon: b, pass: pass ? true : nil) }
+        // 只經過：路線要經過那裡，但不叫人停
+        let z = pl("淡水", 25.1696, 121.4430), q = pl("八里", 25.1580, 121.4080, true)
+        if let r = try? Router.shared.route(home, z.at, via: [q]), let r0 = try? Router.shared.route(home, z.at) {
+            let t = Track(r), near = r.line.map { Router.km($0, q.at) }.min() ?? 9
+            check(near < 0.1 && r.vias.count == 1 && !t.turns.contains(where: \.via), String(format: "只經過「八里」：路線離它 %.0f 公尺，沒有叫人停；%.1f 公里（直接去 %.1f 公里）", near * 1000, r.km, r0.km))
+        } else { check(false, "只經過的路線算不出來") }
+        // 50 個中繼點，再走錯一次
+        let rows = ((try? String(contentsOfFile: (env["NT_DIR"] ?? "") + "/routes.tsv", encoding: .utf8)) ?? "").split(separator: "\n").filter { !$0.hasPrefix("#") }.map { $0.components(separatedBy: "\t") }
+        var all: [Place] = []
+        for x in rows where x.count > 6 { for k in [1, 4] { if let a = Double(x[k + 1]), let b = Double(x[k + 2]), !all.contains(where: { $0.name == x[k] }) { all.append(pl(x[k], a, b)) } } }
+        all.sort { $0.lat > $1.lat }
+        var many = Array(all.prefix(50)); while many.count < 50, let x = all.randomElement() { many.append(pl(x.name + "\(many.count)", x.lat + 0.004, x.lon)) }
+        var t0 = Date()
+        if let r = try? Router.shared.route(home, many[49].at, via: Array(many.dropLast())) {
+            let first = -t0.timeIntervalSinceNow, t = Track(r), s = min(400, t.total / 3), at = Router.move(t.point(s), t.heading(s - 5, s + 5) + 90, 60)
+            t0 = Date()
+            let w = try? Router.shared.again(at, many[49].at, heading: t.heading(s - 5, s + 5), speed: 11, strays: 1, via: Array(many.dropLast())), again = -t0.timeIntervalSinceNow
+            check(r.vias.count == 49 && w?.vias.count == 49 && again < max(0.4, first / 2), String(format: "49 個中繼點＋目的地：%.0f 公里，第一次算 %.2f 秒，走錯重算 %.2f 秒", r.km, first, again))
+        } else { check(false, "50 個點算不出來") }
+        // 存、選、從第 3 站接著走、騎到一半記住
+        p.trips = []
+        p.via = [pl("林口", 25.0777, 121.3917), pl("八里", 25.1580, 121.4080, true), pl("淡水老街", 25.1705, 121.4400), pl("三芝", 25.2577, 121.5003)]
+        p.to = pl("石門", 25.2905, 121.5680); p.save("北海岸")
+        p.clear()
+        let had = p.trips.count == 1 && p.to == nil, saved = UserDefaults.standard.data(forKey: "trips").flatMap { try? JSONDecoder().decode([Trip].self, from: $0) }?.first
+        check(had && saved?.stops.count == 5 && saved?.stops[1].stop == false, "存成行程：\(saved?.name ?? "沒有")，\(saved?.stops.count ?? 0) 個點，只經過的有記住")
+        if let t = p.trips.first {
+            p.load(t, from: 2)
+            check(p.via.map(\.name) == ["淡水老街", "三芝"] && p.to?.name == "石門", "從第 3 站接著走：\(p.via.map(\.name).joined(separator: "、"))、\(p.to?.name ?? "")")
+            p.mark([pl("三芝", 25.2577, 121.5003), pl("石門", 25.2905, 121.5680)])
+            check(p.trips.first?.at == 3, "過了淡水老街以後，下次從第 \((p.trips.first?.at ?? -1) + 1) 站接著走")
+        }
+    }
+
+    /// 照實際時間連續騎好幾小時：走錯、熄火休息、藍牙斷線、隧道、日夜切換輪流來
+    @MainActor static func marathon(_ v: Navigator, _ hours: Double) async {
+        let m = FakeMeter.shared, k = v.meter, x = hours / 3
+        func check(_ ok: Bool, _ s: String) { say("\(ok ? "◯" : "✗") \(s)") }
+        let home = CLLocationCoordinate2D(latitude: 25.036, longitude: 121.45)
+        let list: [(String, Double, Double, Bool)] = [("林口", 25.0777, 121.3917, false), ("大園", 25.0640, 121.1960, false), ("永安漁港", 24.9890, 121.0130, false), ("湖口老街", 24.8770, 121.0540, false), ("新竹城隍廟", 24.8045, 120.9655, false),
+            ("香山", 24.7640, 120.9110, true), ("後龍", 24.6125, 120.7865, false), ("通霄", 24.4890, 120.6780, false), ("大甲鎮瀾宮", 24.3455, 120.6235, false), ("清水", 24.2690, 120.5600, true), ("彰化大佛", 24.0785, 120.5490, false), ("鹿港老街", 24.0570, 120.4320, false)]
+        let via = list.map { Place(name: $0.0, detail: "", lat: $0.1, lon: $0.2, pass: $0.3 ? true : nil) }, goal = Place(name: "虎尾", detail: "", lat: 23.7080, lon: 120.4320)
+        guard let r = try? Router.shared.route(home, goal.at, via: via) else { say("✗ 長程路線算不出來"); return }
+        m.meter = k; m.answers = []; m.key = true; m.plugged = true; feeding = true; v.forceNight = false
+        v.start(r, goal, sim: false)
+        guard await until(20, "開始", { v.on && v.road != nil }), var t = v.road else { return }
+        say(String(format: "長程開始：%.0f 公里、%d 個彎、%d 個中繼點，預計騎 %.1f 小時", t.total / 1000, t.turns.count, via.count, hours))
+        var z = Rnd(), s = 0.0, sp = 0.0, went = 0.0, re = 0, plan = 0, false1 = 0, slow: [Double] = [], mem0 = 0, noteAt = 15.0 * x
+        v.trace = { _ in re += 1 }
+        func times(_ a: [Double]) -> [Double] { a.map { $0 * x } }
+        var rests = times([20, 65, 110, 155]), cuts = times([35, 92, 140]), tubes = times([50, 122, 168]), flips = times([28, 58, 88, 118, 148, 172]), errs = stride(from: 6.0, to: 178, by: 8).map { $0 * x }
+        var rest: Double?, cut: Double?, tube: Double?, want = false, wantAt = 0.0
+        var wrong: (o: CLLocationCoordinate2D, h: Double, d: Double, from: Double)?
+        let t0 = Date(); var last = 0.0, n = 0
+        func feed(_ p: CLLocationCoordinate2D, _ v1: Double, _ c: Double, _ acc: Double = 6) {
+            v.got(Fix(at: .init(latitude: p.latitude + z.gauss(3) / 110570, longitude: p.longitude + z.gauss(3) / 101000), acc: acc, speed: v1, course: v1 > 1 ? c : nil, time: Date().timeIntervalSinceReferenceDate))
+        }
+        for _ in 0..<4 { feed(t.point(0), 0, 0); await nap(1) }
+        _ = await until(20, "儀表導航中") { k.phase == .running }
+        m.drive(true)
+        while !v.done, v.on, -t0.timeIntervalSinceNow < hours * 3600 {
+            n += 1
+            await nap(max(0.02, Double(n) + t0.timeIntervalSinceNow))
+            let now = -t0.timeIntervalSinceNow, dt = min(5, now - last), e = now / 60; last = now
+            if Double(n) < now - 2 { n = Int(now) }
+            // 事件
+            if let f = flips.first, e >= f { flips.removeFirst(); v.forceNight?.toggle() }
+            if let f = errs.first, e >= f { errs.removeFirst(); want = true; wantAt = now }
+            if want, now - wantAt > 240 { want = false }
+            if let f = rests.first, e >= f, wrong == nil, cut == nil, tube == nil { rests.removeFirst(); rest = now + max(75, 240 * x); m.turnKey(false) }
+            if let f = cuts.first, e >= f, wrong == nil, rest == nil, tube == nil { cuts.removeFirst(); cut = now + max(120, 300 * x); m.plug(false); want = true; wantAt = now; say(String(format: "　%.0f 分：藍牙斷線，繼續騎", e)) }
+            let i = t.next(s + 1), gapTo = t.turns[i].s - s
+            if let f = tubes.first, e >= f, wrong == nil, rest == nil, cut == nil, gapTo > 1500 { tubes.removeFirst(); tube = now + 60; say(String(format: "　%.0f 分：進隧道，沒有定位", e)) }
+            if let c = cut, now > c, wrong == nil {
+                check(v.fine, "斷線 \(Int(max(120, 300 * x))) 秒還在騎：定位維持最準，儀表 \(k.phase.text)")
+                cut = nil; m.plug(true)
+                _ = await until(40, "接回儀表") { k.phase == .running }
+                m.drive(true)
+            }
+            if let c = rest {
+                if now > c { rest = nil; m.turnKey(true); _ = await until(30, "休息後接回") { k.phase == .running }; m.drive(true) } else if n % 5 == 0 { feed(t.point(s), 0, 0, 80) }
+                continue
+            }
+            if let c = tube, now > c { tube = nil }
+            if var w = wrong {   // 直直騎，直到換了新路線
+                sp = min(14, sp + 2 * dt); w.d += sp * dt; went += sp * dt; wrong = w
+                feed(Router.move(w.o, w.h, w.d), sp, w.h)
+                if let q = v.road, q !== t { slow.append(now - w.from); t = q; s = v.place.pos; wrong = nil; plan += 1 } else if w.d > 600 { say("✗ 走錯 600 公尺還沒換路線"); t = v.road ?? t; s = v.place.pos; wrong = nil }
+                continue
+            }
+            if let q = v.road, q !== t { false1 += 1; say(String(format: "　%.0f 分：沒走錯卻換了路線（位置 %.0f，離路線 %.0f）", e, s, v.place.gap)); t = q; s = v.place.pos }
+            let top = min(19, sqrt(30 + 3.2 * max(0, gapTo - 4)))
+            sp = top > sp ? min(top, sp + 1.8 * dt) : max(top, sp - 4 * dt)
+            let u = t.turns[i].s
+            if want, gapTo < sp * dt + 1, t.bends[i].by >= 50, v.ready, !t.turns[i].end, !t.turns[i].via { want = false; wrong = (t.point(u), t.bends[i].from, s + sp * dt - u, now) }
+            s = min(t.total, s + sp * dt); went += sp * dt
+            if tube == nil, wrong == nil { feed(t.point(s), sp, t.heading(s - 4, s + 4)) }
+            if e >= 18 * x, mem0 == 0 { mem0 = mem() }
+            if e >= noteAt { noteAt += 15 * x; say(String(format: "　%.0f 分：騎了 %.0f 公里，剩 %.0f，傳圖 %d 張，記憶體 %d MB，重算 %d 次（故意 %d），還有 %d 個點，儀表 %@", e, went / 1000, (t.total - s) / 1000, m.images, mem(), re, plan, v.todo.count, k.phase.text)) }
+        }
+        v.trace = nil
+        let mem1 = mem(), run = k.phase == .running || v.done, over = v.done
+        slow.sort()
+        check(went > hours * 3600 * 7 || over, String(format: "長程：連續 %.2f 小時、%.0f 公里，%@", -t0.timeIntervalSinceNow / 3600, went / 1000, over ? "騎到目的地" : "時間到"))
+        check(plan > 0 && slow.count == plan, String(format: "故意走錯 %d 次都換了新路線，過路口後中位 %.1f 秒、最慢 %.1f 秒", plan, slow.isEmpty ? 0.0 : slow[slow.count / 2], slow.last ?? 0.0))
+        check(false1 <= Int(hours) + 1 && re - plan <= Int(hours) * 2 + 2, "沒走錯卻換路線 \(false1) 次，總共重算 \(re) 次")
+        check(mem1 - mem0 < 60, "記憶體：開始 \(mem0) MB，最後 \(mem1) MB")
+        check(run, "最後儀表 \(k.phase.text)")
+        check(m.errors == 0, "封包和圖片錯誤 \(m.errors) 次")
+        if !over { v.stop() }
+        _ = await until(30, "收尾") { m.clean && k.phase == .idle }
+        m.report("長程")
+        let bad = k.book.lines.filter { ($0.contains("⚠️") || $0.contains("❌")) && !$0.contains("通道對方結束") }
+        say("App 紀錄 \(k.book.lines.count) 行；警告 \(bad.count) 行：" + bad.suffix(25).joined(separator: "⏎"))
+        v.close(); v.forceNight = nil; await nap(1)
     }
 
     /// 真的導航（餵假定位）：第一個彎沒轉，看重新規劃，再走到底

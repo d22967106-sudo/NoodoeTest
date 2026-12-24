@@ -35,7 +35,10 @@ final class Router: @unchecked Sendable {
     private let lock = NSLock()
     private static let options: [String: Any] = ["motorcycle": ["top_speed": 80, "use_ferry": 0.1, "use_tracks": 0, "use_trails": 0, "use_living_streets": 0.1, "use_tolls": 0]]
 
-    func close() { lock.lock(); v?.close(); v = nil; lock.unlock() }
+    /// 中繼點之間的每一段記著：走錯重算時，後面沒變的直接拿來用，中繼點再多也不會變慢
+    private var memo: [String: (Resp.Trip, [CLLocationCoordinate2D])] = [:]
+
+    func close() { lock.lock(); v?.close(); v = nil; memo = [:]; lock.unlock() }
 
     private func engine() throws -> Valhalla {
         lock.lock(); defer { lock.unlock() }
@@ -204,9 +207,7 @@ final class Router: @unchecked Sendable {
         for (n, to) in (via.map(\.at) + [b]).enumerated() {
             var part: (Resp.Trip, [CLLocationCoordinate2D])
             do {
-                part = try best(from, to, head)
-                // 到中繼點以後照原方向往前走；要繞很遠才掉頭的話，就直接從中繼點往回走
-                if n > 0, let x = try? best(from, to, nil), part.0.summary.time > x.0.summary.time + 90 { part = x }
+                part = n > 0 ? try leg(from, to, head) : try best(from, to, head)
             } catch {
                 if via.isEmpty { throw error }
                 throw Err("往「\(n < via.count ? via[n].name : "目的地")」：\(error.localizedDescription)")
@@ -216,14 +217,22 @@ final class Router: @unchecked Sendable {
             let off = max(0, line.count - 1)
             line += line.isEmpty ? l : Array(l.dropFirst())
             var ms = Self.tidy(g.maneuvers, l)
-            if n > 0, let s = ms.first, let v = turns.popLast() {   // 中繼點到下一個彎的距離，寫在中繼點那一行
-                let back = head.map { l.count > 1 && abs(Self.diff($0, Self.bearing(l[0], Self.along(l, 0, 1)))) > 120 } ?? false
-                turns.append(Turn(id: v.id, type: v.type, b: v.b, text: back ? "中繼點，之後往回走" : v.text, road: v.road, symbol: v.symbol, km: s.km, at: v.at, main: s.main, hook: false))
+            if n > 0, let s = ms.first {      // 上一段的終點到這一段的第一個彎
                 ms.removeFirst()
+                let by = head.map { l.count > 1 ? Self.diff(Self.bearing(l[0], Self.along(l, 0, 1)), $0) : 0 } ?? 0
+                if via[n - 1].stop {   // 中繼點到下一個彎的距離，寫在中繼點那一行
+                    if let v = turns.popLast() { turns.append(Turn(id: v.id, type: v.type, b: v.b, text: abs(by) > 120 ? "中繼點，之後往回走" : v.text, road: v.road, symbol: v.symbol, km: s.km, at: v.at, main: s.main, hook: false)) }
+                } else if abs(by) > 40 {   // 只經過的點剛好在路口：照一般的彎提示
+                    let k = abs(by) > 150 ? 13 : Self.kind(by), (w, icon) = Self.words(k, nil)
+                    turns.append(Turn(id: turns.count, type: k, b: off, text: w, road: Self.road(s.names), symbol: icon, km: s.km, at: l[0], main: s.main, hook: false))
+                } else if let v = turns.popLast() {
+                    turns.append(Turn(id: v.id, type: v.type, b: v.b, text: v.text, road: v.road, symbol: v.symbol, km: v.km + s.km, at: v.at, main: v.main || s.main, hook: v.hook))
+                }
             }
             for m in ms {
                 let p = l.indices.contains(m.b) ? l[m.b] : to
                 if n < via.count, (4...6).contains(m.type) {
+                    if !via[n].stop { continue }      // 只經過的點不用提示
                     turns.append(Turn(id: turns.count, type: Turn.via, b: off + m.b, text: "中繼點", road: via[n].name, symbol: "mappin", km: 0, at: p, main: false, hook: false))
                     continue
                 }
@@ -247,6 +256,18 @@ final class Router: @unchecked Sendable {
                            gapA: line.first.map { Self.km(a, $0) } ?? 0, gapB: line.last.map { Self.km(b, $0) } ?? 0)
     }
 
+    /// 中繼點之後的一段：照原方向往前走；要繞很遠才掉頭的話，就直接從中繼點往回走
+    private func leg(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D, _ h: Double?) throws -> (Resp.Trip, [CLLocationCoordinate2D]) {
+        let way = h.map { Int(($0 + 720).truncatingRemainder(dividingBy: 360) / 10) } ?? -1
+        let k = String(format: "%.5f,%.5f,%.5f,%.5f,%d", a.latitude, a.longitude, b.latitude, b.longitude, way)
+        lock.lock(); let old = memo[k]; lock.unlock()
+        if let old { return old }
+        var p = try best(a, b, h)
+        if let x = try? best(a, b, nil), p.0.summary.time > x.0.summary.time + 90 { p = x }
+        lock.lock(); if memo.count > 400 { memo = [:] }; memo[k] = p; lock.unlock()
+        return p
+    }
+
     /// 往 h 方向走 m 公尺
     static func move(_ p: CLLocationCoordinate2D, _ h: Double, _ m: Double) -> CLLocationCoordinate2D {
         let r = h * .pi / 180
@@ -256,7 +277,7 @@ final class Router: @unchecked Sendable {
     /// 騎車中重算。沒照走的次數越多，越順著車主走：
     /// 來不及轉的彎不叫他轉，直走過去再說；第二次起離目的地 1.5 公里內就不管哪一側，周圍 110 公尺內挑最快到的
     func again(_ x: CLLocationCoordinate2D, _ to: CLLocationCoordinate2D, heading h: Double?, speed v: Double, strays: Int, via: [Place]) throws -> RouteResult {
-        let t0 = Date(), b = strays > 1 && via.isEmpty && Self.km(x, to) < 1.5 ? side(x, to, h) : to
+        let t0 = Date(), b = to
         var r = try route(x, b, heading: h, via: via)
         guard h != nil, v > 4 else { return r }
         let need = max(v * 4 + 10, strays > 2 ? 250 : strays > 1 ? 120 : 0) / 1000, most = r.seconds + 150
@@ -278,6 +299,12 @@ final class Router: @unchecked Sendable {
         return RouteResult(km: r.km + gone, minutes: max(1, Int(((r.seconds + spent) / 60).rounded())), seconds: r.seconds + spent, ms: Int(Date().timeIntervalSince(t0) * 1000),
                            turns: r.turns.enumerated().map { i, t in Turn(id: t.id, type: t.type, b: i == 0 ? 0 : t.b + k, text: t.text, road: t.road, symbol: t.symbol, km: i == 0 ? t.km + gone : t.km, at: i == 0 ? pre[0] : t.at, main: t.main, hook: t.hook) },
                            line: pre + r.line, shapes: r.shapes, vias: r.vias.map { Via(place: $0.place, b: $0.b + k, gap: $0.gap) }, main: r.main, ferry: r.ferry, gapA: Self.km(x, pre[0]), gapB: r.gapB)
+    }
+
+    /// 目的地的另一側是不是比較快到；沒有比較好回 nil。要試算 17 次，所以先換上 again 算好的，再在背景慢慢試
+    func closer(_ x: CLLocationCoordinate2D, _ to: CLLocationCoordinate2D, heading h: Double?, speed v: Double, strays: Int) -> RouteResult? {
+        let b = side(x, to, h)
+        return Self.km(b, to) < 0.005 ? nil : try? again(x, b, heading: h, speed: v, strays: strays, via: [])
     }
 
     /// 目的地周圍 60、110 公尺各取 8 個點試算，挑「騎車秒數＋走路」最少的；差不到 15 秒就不換

@@ -5,6 +5,8 @@ import CoreLocation
 
 struct Place: Identifiable, Codable, Hashable {
     let name: String, detail: String, lat: Double, lon: Double
+    var pass: Bool? = nil                   // true＝只經過，不會叫人停（用來指定走哪條路）
+    var stop: Bool { pass != true }
     var id: String { "\(name)|\(lat)|\(lon)" }
     var at: CLLocationCoordinate2D { .init(latitude: lat, longitude: lon) }
 }
@@ -55,6 +57,9 @@ final class OfflineSearch: @unchecked Sendable {
     private(set) var hooks: [(lat: Double, lon: Double, dir: Double)] = []
     private static let alias = ["小七": "7eleven", "711": "7eleven", "7-11": "7eleven", "7-eleven": "7eleven", "統一超商": "7eleven", "中油": "台灣中油"]
     private static let kinds = ["加油站": "加油站", "超商": "便利商店", "便利商店": "便利商店", "廁所": "廁所", "停車場": "停車場", "機車行": "機車行", "醫院": "醫院", "警察局": "警察局", "藥局": "藥局"]
+    private static let land: Set<String> = ["地名", "自然景點", "景點", "湖潭", "古蹟", "車站", "學校", "市場夜市"]
+    /// 泛稱：很多地方剛好就叫這個名字，近的優先
+    private static let common: Set<String> = ["溫泉", "夜市", "市場", "公園", "老街", "步道", "瀑布", "沙灘", "燈塔", "圖書館", "國小", "國中", "民宿", "露營區", "觀景台"]
     private static let shops: Set<String> = ["便利商店", "加油站", "超市", "商店", "餐廳", "咖啡飲料", "銀行", "郵局", "藥局"]
 
     init?(_ file: URL) {
@@ -162,12 +167,15 @@ final class OfflineSearch: @unchecked Sendable {
             }
         }
         add(q, nil)
-        let chain = c.values.filter { $0.m >= 50 && Self.shops.contains($0.kind) }.count > 15   // 連鎖店：近的優先
+        let same = c.values.filter { $0.m == 100 }, spot = same.contains { Self.land.contains($0.kind) }      // 名字完全一樣的；spot＝是地標
+        let chain = !spot && c.values.filter { $0.m >= 50 && Self.shops.contains($0.kind) }.count > 15   // 連鎖店：近的優先
+        // 一般名詞（民宿、洗車、牙醫）：不要先跑出 100 公里外剛好就叫這個名字的
+        let near = Self.common.contains(q) || (!chain && !spot && !same.contains { $0.w >= 45 } && c.values.filter { $0.m >= 40 }.count > 25)
         let (rest, ids) = region(q)
         if let ids, rest != q { add(rest, ids) }
         return c.sorted { $0.key < $1.key }.map { _, v in
             let f = far(v.la, v.lo)
-            return hit(chain && v.m >= 50 ? 150 - f : Double(v.m) + 0.6 * Double(v.w) - 9 * log10(1 + f), v.name, v.kind, v.d, v.la, v.lo)
+            return hit((chain && v.m >= 50) || (near && v.m >= 40) ? 150 - f : Double(v.m) + 0.6 * Double(v.w) - 9 * log10(1 + f), v.name, v.kind, v.d, v.la, v.lo)
         }
     }
 

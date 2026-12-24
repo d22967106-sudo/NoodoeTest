@@ -20,6 +20,17 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
     var room = 99                           // 最多放幾張，滿了回 1（記憶體不足）
     private(set) var bare = 0, bareIcons: [Int] = []        // 開始以後，中間沒有圖（會跑出原廠畫面）的更新有幾次
     private var drawn = false
+    private(set) var mixed = 0                               // 日夜的圖混在一起、或和儀表的底色不同的更新有幾次
+    private func dark(_ u: UIImage) -> Bool {
+        var b = [UInt8](repeating: 0, count: 1024)
+        b.withUnsafeMutableBytes { q in
+            guard let g = u.cgImage, let c = CGContext(data: q.baseAddress, width: 16, height: 16, bitsPerComponent: 8, bytesPerRow: 64, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+            c.interpolationQuality = .high; c.draw(g, in: CGRect(x: 0, y: 0, width: 16, height: 16))
+        }
+        var l = 0, a = 1
+        for i in stride(from: 0, to: 1024, by: 4) { l += Int(b[i]) + Int(b[i + 1]) + Int(b[i + 2]); a += Int(b[i + 3]) }
+        return Double(l) / Double(3 * a) < 0.5
+    }
     private(set) var full = 0, forgot = 0, idleMax = 0.0, heapMax = 0, topNo = 0, reuse = 0
     private var gone = false, lastFile = Date(), usedNo = Set<Int>()
     // 畫面
@@ -194,6 +205,7 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
             }
             turnPic = img(7, "中間的圖", 265); lowPic = img(9, "下條", 251, 77); topPic = img(11, "上條", 265, 92)
             if turnPic != nil { drawn = true } else if drawn, !gone, icon != 104 { bare += 1; if bareIcons.last != icon { bareIcons.append(icon) } }
+            if let u = turnPic, dark(u) != night { mixed += 1 } else if let u = lowPic, dark(u) != night { mixed += 1 }
             infoPic = img(13, "資訊頁", 480); wholePic = img(15, "全程圖", 480); nearPic = img(21, "附近圖", 480)
             wholeAt = at(17, p.u16(15)); nearAt = at(23, p.u16(21))
             if p[31] != 1 || p[41] != 0xff || p.u16(27) != 0xffff || p.u16(29) != 0xffff { fail("固定欄位不對 \(p.hex)") }
@@ -274,7 +286,8 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
         SelfTest.say("\(s)：詢問 \(asks)、更新 \(navs)（最長間隔 \(String(format: "%.1f", gapMax)) 秒）、圖 \(images) 張、同時最多 \(most) 張、中間的圖平均 \(avg("中間的圖"))、上下條 \(avg("上下條"))、全螢幕頁平均 \(avg("全螢幕頁"))、取消 \(cancels) 張、錯誤 \(errors)、圖示 \(icons)")
         SelfTest.say(String(format: "　最久 %.0f 秒沒傳圖、忘記 %d 次、同時最大 %d KB、編號最大 %d、重用 %d 次", idleMax, forgot, heapMax / 1024, topNo, reuse))
         SelfTest.say("\(bare == 0 ? "◯" : "✗") \(s)：跑出原廠畫面 \(bare) 次\(bare == 0 ? "" : "，圖示 \(bareIcons)")")
-        bare = 0; bareIcons = []
+        SelfTest.say("\(mixed == 0 ? "◯" : "✗") \(s)：日夜的圖混在一起 \(mixed) 次")
+        bare = 0; bareIcons = []; mixed = 0
         full = 0; forgot = 0; idleMax = 0; heapMax = 0; topNo = 0; reuse = 0
         asks = 0; navs = 0; images = 0; bytes = 0; most = 0; icons = []; gapMax = 0; dones = 0; sizes = [:]; cancels = 0
     }

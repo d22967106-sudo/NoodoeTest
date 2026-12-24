@@ -28,7 +28,7 @@ struct NavView: View {
             Button("結束導航", role: .destructive) { nav.stop() }
             Button("繼續", role: .cancel) {}
         }
-        .confirmationDialog("不去「\(nav.todo.first?.name ?? "")」了嗎？", isPresented: $skip, titleVisibility: .visible) {
+        .confirmationDialog("不去「\(nav.todo.first(where: \.stop)?.name ?? "")」了嗎？", isPresented: $skip, titleVisibility: .visible) {
             Button("跳過這個中繼點") { nav.skip() }
             Button("照原來的走", role: .cancel) {}
         }
