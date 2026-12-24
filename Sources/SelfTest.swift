@@ -20,8 +20,13 @@ enum SelfTest {
             sigaction(s, &a, nil)
         }
         atexit { SelfTest.trace("結束（exit）") }
-        signal(SIGUSR1) { _ in SelfTest.trace("畫面卡在這裡") }
+        signal(SIGUSR1) { _ in      // 訊號裡不能配置記憶體，不然剛好卡在配置時會整個停住
+            let c = backtrace(SelfTest.spot, 48)
+            write(1, SelfTest.mark, 7)
+            backtrace_symbols_fd(SelfTest.spot, c, 1)
+        }
         let front = pthread_self()
+        _ = (spot, mark)
         Thread.detachNewThread {      // 畫面卡住多久：背景同時數秒，才分得出是 App 卡住還是整台模擬器停住
             while true {
                 Thread.sleep(forTimeInterval: 1)
@@ -35,6 +40,8 @@ enum SelfTest {
         }
         NSSetUncaughtExceptionHandler { e in SelfTest.trace("✗ 例外 \(e.name.rawValue)：\(e.reason ?? "")"); print(e.callStackSymbols.joined(separator: "\n")); fflush(stdout) }
     }
+    static let spot = UnsafeMutablePointer<UnsafeMutableRawPointer?>.allocate(capacity: 48)
+    static let mark = strdup("T| 卡\n")!      // 7 bytes
     static func trace(_ s: String) {
         var b = [UnsafeMutableRawPointer?](repeating: nil, count: 48)
         let c = backtrace(&b, 48)
