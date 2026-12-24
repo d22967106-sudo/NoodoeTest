@@ -91,8 +91,14 @@ def arrow(c, q, k, w, rim=None, col='arrow'):
         h = wide / 2 + g * 1.4; c.move_to(tip[0] + ux * g * 1.5, tip[1] + uy * g * 1.5); c.line_to(base[0] - uy * h - ux * g, base[1] + ux * h - uy * g); c.line_to(base[0] + uy * h - ux * g, base[1] - ux * h - uy * g); c.close_path()
         c.set_source_rgb(*cl); c.set_line_join(C.LINE_JOIN_ROUND); c.set_line_width(w * .16); c.fill_preserve(); c.stroke()
     stroke(c, body, w + rim * 2, k['rim'], C.LINE_CAP_ROUND); head(rim, k['rim']); stroke(c, body, w, k[col], C.LINE_CAP_ROUND); head(0, k[col])
-def pin(c, p, k, z):
-    o = (p[0], p[1] - 24 * z); c.new_path(); c.arc(o[0], o[1], 13 * z, math.pi * 5 / 6, math.pi / 6); c.line_to(*p); c.close_path(); c.set_source_rgb(*k['pin']); c.fill_preserve(); c.set_source_rgb(*k['rim']); c.set_line_width(2.5 * z); c.set_line_join(C.LINE_JOIN_ROUND); c.stroke(); c.arc(o[0], o[1], 5 * z, 0, 7); c.fill()
+def pin(c, p, k, z, via=False):
+    """目的地：奶茶色、深色邊；中繼點用箭頭的顏色"""
+    o = (p[0], p[1] - 24 * z)
+    def path(): c.new_path(); c.arc(o[0], o[1], 13 * z, math.pi * 5 / 6, math.pi / 6); c.line_to(*p); c.close_path()
+    c.set_line_join(C.LINE_JOIN_ROUND)
+    if not via: path(); c.set_source_rgb(*k['rim']); c.set_line_width(4.3 * z); c.stroke()
+    path(); c.set_source_rgb(*k['arrow' if via else 'pin']); c.fill_preserve(); c.set_source_rgb(*k['rim' if via else 'trim']); c.set_line_width((2.5 if via else 1.7) * z); c.stroke()
+    c.arc(o[0], o[1], 5 * z, 0, 7); c.set_source_rgb(*k['rim']); c.fill()
 def text(c, s, x, y, size, col, bold=True, most=None, align=.5):
     while True:
         lay = pangocairocffi.create_layout(c); lay.font_description = f = pangocffi.FontDescription(); f.family = 'Noto Sans CJK TC'; f.weight = 700 if bold is True else (400 if not bold else bold); f.set_absolute_size(pangocffi.units_from_double(size)); lay.font_description = f; lay.text = s
@@ -136,7 +142,7 @@ def turn(t, i, stage, k, hook=False):
     def draw(c):
         ground(c, v, k, 0, {1: 20 * z, 2: 18 * z, 3: 15 * z, 4: 11 * z, 0: 15 * z} if stage == 2 else {1: 17 * z, 2: 16 * z, 3: 14 * z, 4: 10 * z, 5: 5 * z, 0: 15 * z})
         r = smooth(ln(s - 800, last + 800), sh * .55); stroke(c, r, sh + 11, k['edge']); stroke(c, r, sh + 6, k['route'])
-        if y == 4: pin(c, v.px(*t.point(t.total)), k, 2.6); return
+        if y == 4: pin(c, v.px(*t.point(t.total)), k, 3.5); return
         far = (max(72, 110 / v.mpp) if y == 26 else 74 + sh * .9); q = ln(s - (112 if stage == 2 else 92) * v.mpp, last + far * v.mpp); less = far - (min(t.total, last + far * v.mpp) - last) / v.mpp
         if less > 1 and len(q) > 1: p, o = q[-1], q[-2]; d = max(.01, math.dist(p, o)); q[-1] = (p[0] + (p[0] - o[0]) / d * less, p[1] + (p[1] - o[1]) / d * less)
         arrow(c, smooth(q, sh * .55), k, sh)
@@ -169,7 +175,7 @@ def card(kind, k, n=1):
         if kind == 'end':
             pin(c, (N / 2, 190), k, 4.3); text(c, '目的地', N / 2, 222, 34, k['ink'])
         if kind == 'via':
-            pin(c, (N / 2, 190), dict(k, pin=k['arrow']), 4.3); c.arc(N / 2, 190 - 24 * 4.3, 36, 0, 7); c.set_source_rgb(*k['rim']); c.fill(); text(c, str(n), N / 2, 190 - 24 * 4.3 - 1, 54, k['arrow']); text(c, '中繼點', N / 2, 222, 34, k['ink'])
+            pin(c, (N / 2, 190), k, 4.3, True); c.arc(N / 2, 190 - 24 * 4.3, 36, 0, 7); c.set_source_rgb(*k['rim']); c.fill(); text(c, str(n), N / 2, 190 - 24 * 4.3 - 1, 54, k['arrow']); text(c, '中繼點', N / 2, 222, 34, k['ink'])
         if kind == 'done':
             c.arc(N / 2, 112, 66, 0, 7); c.set_source_rgb(*k['arrow']); c.fill(); c.set_source_rgb(*k['rim']); c.set_line_width(17); c.set_line_cap(C.LINE_CAP_ROUND); c.set_line_join(C.LINE_JOIN_ROUND); c.move_to(N / 2 - 31, 114); c.line_to(N / 2 - 8, 137); c.line_to(N / 2 + 33, 90); c.stroke(); text(c, '到了', N / 2, 213, 46, k['ink'])
         if kind == 'again':
