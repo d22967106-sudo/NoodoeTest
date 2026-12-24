@@ -4,12 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       quick: {description: 只測升級和主要畫面（約 12 分鐘）, required: false}
+      only: {description: 只跑其中幾段測試、不編手機版，例如 miss,park（home,via,pic,follow,drive,long,ride,miss,park）, required: false}
       os: {description: 模擬測試改用別的機器，例如 macos-15（和 iPhone 同一種處理器）；這時不編手機版, required: false}
   push:
     paths-ignore: ['map/**', '.github/workflows/map.yml', '.github/workflows/draw.yml']
 jobs:
   build:
-    if: ${{ !inputs.os }}
+    if: ${{ !inputs.os && !inputs.only }}
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
@@ -44,7 +45,7 @@ jobs:
           xcodebuild -project NoodoeTest.xcodeproj -scheme NoodoeTest -configuration Release \
             -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build -skipPackagePluginValidation -quiet \
             ARCHS=$(uname -m) CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
-      - env: {QUICK: '${{ inputs.quick }}'}
+      - env: {QUICK: '${{ inputs.quick }}', ONLY: '${{ inputs.only }}'}
         run: bash .github/sim.sh build/Build/Products/Release-iphonesimulator/NoodoeTest.app
   # 診斷用：確認帳號能不能拿到任何編譯機
   ping:

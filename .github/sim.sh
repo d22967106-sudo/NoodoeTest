@@ -14,6 +14,7 @@ L=(-AppleLanguages "(zh-Hant-TW)" -AppleLocale zh_TW)
 shot() { xcrun simctl io "$D" screenshot --type=jpeg "/tmp/$1.jpg" >/dev/null 2>&1 </dev/null; sips -Z 1000 -s formatOptions 50 "/tmp/$1.jpg" --out "/tmp/$1.s.jpg" >/dev/null 2>&1 </dev/null; base64 -i "/tmp/$1.s.jpg" | tr -d '\n' | fold -w 3000 | sed "s/^/IMG $1 /"; echo; }
 run() {
   [ -n "$QUICK" ] && export SIMCTL_CHILD_NT_QUICK=1
+  [ -n "$ONLY" ] && export SIMCTL_CHILD_NT_ONLY="$ONLY"
   SIMCTL_CHILD_NT_DIR="$PWD/map" perl -e 'alarm 2700; exec @ARGV' xcrun simctl launch --console-pty "$D" $ID "${L[@]}" 2>&1 </dev/null | while IFS= read -r l; do
     l=${l%$'\r'}
     case "$l" in
@@ -22,11 +23,13 @@ run() {
       ?*) echo "$l" | cut -c1-300 >> /tmp/other.txt;;
     esac
   done
+  echo "=== App 結束，代碼 ${PIPESTATUS[0]}"; date
 }
 echo "=== 自動測試"; run
 for f in map/out_*.jpg; do n=$(basename "$f" .jpg); base64 -i "$f" | tr -d '\n' | fold -w 3000 | sed "s/^/IMG $n /"; echo; done
 echo "=== 重新打開（圖檔已在手機裡）"; run
 sleep 3; shot 15home
-echo "=== 其他輸出"; head -30 /tmp/other.txt
-for f in $(ls -t ~/Library/Logs/DiagnosticReports/NoodoeTest* 2>/dev/null | head -2); do echo "=== 閃退 $f"; head -c 6000 "$f"; done
+echo "=== 其他輸出"; grep -vE 'INFO|ExternalAccessory|IAP|IOSurface' /tmp/other.txt | tail -60
+sleep 20
+for f in $(find ~/Library/Logs/DiagnosticReports ~/Library/Developer/CoreSimulator/Devices/"$D"/data/Library/Logs /Library/Logs/DiagnosticReports -name 'NoodoeTest*' -type f 2>/dev/null | head -3); do echo "=== 閃退 $f"; python3 .github/crash.py "$f"; done
 [ "$(grep -c '^T| 完成$' /tmp/t.txt)" = 2 ] && ! grep -q '✗' /tmp/t.txt

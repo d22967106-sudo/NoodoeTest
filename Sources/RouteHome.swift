@@ -779,53 +779,62 @@ struct RouteHome: View {
             SelfTest.say("完成")
             exit(0)
         }
-        await SelfTest.shot("01first")
-        await SelfTest.run(d)
+        let only = (SelfTest.env["NT_ONLY"] ?? "").split(separator: ",").map(String.init)
+        func part(_ s: String) -> Bool { only.isEmpty || only.contains(s) }
+        if only.isEmpty { await SelfTest.shot("01first"); await SelfTest.run(d) } else { await d.download() }
         func go(_ n: String, _ la: Double, _ lo: Double, _ s: String?) async {
             p.setTo(Place(name: n, detail: "", lat: la, lon: lo))
             for _ in 0..<60 { await nap(0.5); if p.result != nil || p.error != nil { break } }
             await nap(5)
             if let s { await SelfTest.shot(s) }
         }
-        await go("台北101", 25.0338, 121.5645, "02route")
-        p.from = Place(name: "公館", detail: "", lat: 25.0149, lon: 121.5343)
-        await go("松山機場", 25.0631, 121.5519, nil)
-        if let r = p.result, let t = r.turns.first(where: \.hook) ?? r.turns.first(where: \.isTurn) { tall = true; show(t); await nap(5); await SelfTest.shot("03turn"); tall = false }
-        about = true; await nap(2); await SelfTest.shot("11about"); about = false; await nap(1)
-        p.via = [Place(name: "大安森林公園", detail: "台北市大安區", lat: 25.0297, lon: 121.5363), Place(name: "台北101", detail: "台北市信義區", lat: 25.0338, lon: 121.5645)]
-        await go("松山機場", 25.0631, 121.5519, "04via")
-        tall = true; await nap(2); await SelfTest.shot("05via"); tall = false
-        SelfTest.say("\(p.result?.vias.count == 2 ? "◯" : "✗") 畫面上加兩個中繼點：\(p.result.map { kmText($0.km) } ?? "沒有路線")")
-        p.liftVia(1); for _ in 0..<40 { await nap(0.5); if p.result != nil { break } }
-        SelfTest.say("\(p.result?.vias.first?.place.name == "台北101" ? "◯" : "✗") 第二個往前移：\(p.result?.vias.map(\.place.name).joined(separator: "、") ?? "")")
-        p.via = []
-        SelfTest.viaRoutes()
-        await SelfTest.pictures()
-        SelfTest.follow()
-        await SelfTest.drive(nav)
-        await SelfTest.long(nav)
-        await SelfTest.viaRide(nav)
-        // 真的導航：起點選在別處，按「開始導航」要改從目前位置出發
-        p.from = Place(name: "別的地方", detail: "", lat: 25.0520, lon: 121.5200)
-        p.via = [Place(name: "西門", detail: "", lat: 25.0421, lon: 121.5081)]
-        await go("北門", 25.0471, 121.5113, nil)
-        SelfTest.feeding = true
-        if let r = p.result { begin(r, sim: false) }
-        await SelfTest.miss(nav)
-        SelfTest.say("\(p.to == nil && p.via.isEmpty ? "◯" : "✗") 走完以後回到「要去哪裡」")
-        // 停在第一個中繼點旁邊熄火、再騎到一半結束：只剩第二個；再開始導航，導航中 App 被關掉
-        p.via = [Place(name: "西門", detail: "", lat: 25.0421, lon: 121.5081), Place(name: "台北101", detail: "", lat: 25.0338, lon: 121.5645)]
-        await go("松山機場", 25.0631, 121.5519, nil)
-        if let r = p.result { begin(r, sim: false) }
-        await SelfTest.parked(nav)
-        nav.stop()
-        await nap(1)
-        for _ in 0..<60 { await nap(0.5); if p.result != nil { break } }
-        SelfTest.say("\(p.via.map(\.name) == ["台北101"] && p.result?.vias.count == 1 ? "◯" : "✗") 騎到一半結束：剩下的中繼點 \(p.via.map(\.name).joined(separator: "、"))")
-        await nap(8)
-        if let r = p.result { begin(r, sim: false) }
-        for _ in 0..<60 { await nap(0.5); if nav.on { break } }
-        await nap(3)
+        if part("home") {
+            await go("台北101", 25.0338, 121.5645, "02route")
+            p.from = Place(name: "公館", detail: "", lat: 25.0149, lon: 121.5343)
+            await go("松山機場", 25.0631, 121.5519, nil)
+            if let r = p.result, let t = r.turns.first(where: \.hook) ?? r.turns.first(where: \.isTurn) { tall = true; show(t); await nap(5); await SelfTest.shot("03turn"); tall = false }
+            about = true; await nap(2); await SelfTest.shot("11about"); about = false; await nap(1)
+            p.via = [Place(name: "大安森林公園", detail: "台北市大安區", lat: 25.0297, lon: 121.5363), Place(name: "台北101", detail: "台北市信義區", lat: 25.0338, lon: 121.5645)]
+            await go("松山機場", 25.0631, 121.5519, "04via")
+            tall = true; await nap(2); await SelfTest.shot("05via"); tall = false
+            SelfTest.say("\(p.result?.vias.count == 2 ? "◯" : "✗") 畫面上加兩個中繼點：\(p.result.map { kmText($0.km) } ?? "沒有路線")")
+            p.liftVia(1); for _ in 0..<40 { await nap(0.5); if p.result != nil { break } }
+            SelfTest.say("\(p.result?.vias.first?.place.name == "台北101" ? "◯" : "✗") 第二個往前移：\(p.result?.vias.map(\.place.name).joined(separator: "、") ?? "")")
+            p.via = []
+        }
+        if part("via") { SelfTest.viaRoutes() }
+        if part("pic") { await SelfTest.pictures() }
+        if part("follow") { SelfTest.follow() }
+        if part("drive") { await SelfTest.drive(nav) }
+        if part("long") { await SelfTest.long(nav) }
+        if part("ride") { await SelfTest.viaRide(nav) }
+        FakeMeter.shared.meter = nav.meter
+        if part("miss") {
+            // 真的導航：起點選在別處，按「開始導航」要改從目前位置出發
+            p.from = Place(name: "別的地方", detail: "", lat: 25.0520, lon: 121.5200)
+            p.via = [Place(name: "西門", detail: "", lat: 25.0421, lon: 121.5081)]
+            await go("北門", 25.0471, 121.5113, nil)
+            SelfTest.feeding = true
+            if let r = p.result { begin(r, sim: false) }
+            await SelfTest.miss(nav)
+            SelfTest.say("\(p.to == nil && p.via.isEmpty ? "◯" : "✗") 走完以後回到「要去哪裡」")
+        }
+        if part("park") {
+            SelfTest.feeding = true
+            // 停在第一個中繼點旁邊熄火、再騎到一半結束：只剩第二個；再開始導航，導航中 App 被關掉
+            p.via = [Place(name: "西門", detail: "", lat: 25.0421, lon: 121.5081), Place(name: "台北101", detail: "", lat: 25.0338, lon: 121.5645)]
+            await go("松山機場", 25.0631, 121.5519, nil)
+            if let r = p.result { begin(r, sim: false) }
+            await SelfTest.parked(nav)
+            nav.stop()
+            await nap(1)
+            for _ in 0..<60 { await nap(0.5); if p.result != nil { break } }
+            SelfTest.say("\(p.via.map(\.name) == ["台北101"] && p.result?.vias.count == 1 ? "◯" : "✗") 騎到一半結束：剩下的中繼點 \(p.via.map(\.name).joined(separator: "、"))")
+            await nap(8)
+            if let r = p.result { begin(r, sim: false) }
+            for _ in 0..<60 { await nap(0.5); if nav.on { break } }
+            await nap(3)
+        }
         SelfTest.say("完成")
         exit(0)
     }
