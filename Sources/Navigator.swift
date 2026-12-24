@@ -50,6 +50,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
     private var night = false, nightAt = 0.0, noteAt = 0.0
     private var picKey = "", painting = false
     private var ran = false, parkAt: Double?       // 儀表曾經在導航；什麼時候熄火或斷線
+    private var rest = 0.0, tickAt = 0.0           // 休息了多久，估到達時間時要扣掉
     #if targetEnvironment(simulator)
     var forceNight: Bool?
     func lookNight() { nightAt = 0 }
@@ -76,7 +77,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         self.to = to; self.sim = sim
         paused = false; rate = 1; done = false; picture = nil; picKey = ""
         lastFix = nil; fixes = 0; rerouting = false; nextReroute = 0; tries = 0; halt = nil; stillAt = nil; nightAt = 0; ran = false; parkAt = nil
-        began = Date(); passed = 0
+        began = Date(); passed = 0; rest = 0; tickAt = 0
         use(Track(r))
         drive = sim ? Drive(track!) : nil
         meter.log("▶️ \(sim ? "模擬行駛" : "開始導航")：\(kmText(r.km))、\(r.turnCount) 個轉彎、路線圖 \(Int(Self.early)) 公尺前顯示、畫圖資料 \(DrawData.shared.ready ? "有" : "沒有")")
@@ -206,12 +207,15 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
             parkAt = nil
             if lm.desiredAccuracy != kCLLocationAccuracyBest { lm.desiredAccuracy = kCLLocationAccuracyBest; meter.log("定位調回最準") }
         }
+        if tickAt > 0, parkAt != nil || now - (stillAt ?? now) > 120 { rest += parkAt != nil ? now - tickAt : min(5, now - tickAt) }
+        tickAt = now
         guard on, !done, let track, let f else { return }
         let pos = f.now(now), i = track.next(pos - 4), t = track.turns[i], d = max(0, t.s - pos), left = max(0, track.total - pos)
         if f.gap < 25, tries > 0, now > nextReroute + 20 { tries = 0 }
 
         let move = drive.map { $0.moving && !still } ?? meter.moving ?? (f.speed > 1)
         if move || f.speed > 1.5 { stillAt = nil } else if stillAt == nil { stillAt = now }
+        meter.still = !move
         if left < 22 || (left < 60 && now - (stillAt ?? now) > 6) { arrive(); return }
         if now >= nightAt {
             nightAt = now + 60
@@ -225,7 +229,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         text(track, pos, t, d, left, now, lost)
         guard !rerouting else { return }
 
-        // 要放在儀表裡的圖：現在這個彎 → 停車頁 → 接下來的彎
+        // 要放在儀表裡的圖。照官方：一過彎就把後面幾個彎的圖先傳好，不管還有多遠，騎長直路時圖早就在儀表裡
         let far = Self.early, key = "\(no)\(night ? "夜" : "日")", v = max(f.speed, 5), nt = night, book = album
         func pic(_ i: Int, _ stage: Int) -> Meter.Pic {
             let k = "\(key)-彎\(i)-\(stage)"
@@ -234,8 +238,9 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         var want: [Meter.Pic] = [], fr = Frame()
         fr.dist = Int(d.rounded())
         fr.icon = d > 1000 ? 34 : d > 500 ? t.icon.0 : t.icon.1
-        let stage = d <= 150 ? 2 : 1
-        if d <= far { want.append(pic(i, stage)); fr.pics = [want[0].key, "\(key)-彎\(i)-\(3 - stage)"] } else if d <= far + v * 8 { want.append(pic(i, 1)) }
+        let stage = d <= 150 ? 2 : 1, soon = d <= far + v * 8
+        if soon { want.append(pic(i, stage)) }                                             // 快到的彎最急，其他的排在停車頁後面
+        if d <= far { fr.pics = [want[0].key, "\(key)-彎\(i)-\(3 - stage)"] }
         if move, meter.page < 2 { halt = nil } else {   // 停車（或儀表正停在第 2 頁以後）：全螢幕圖；停很久每分鐘更新、走遠了也更新
             if halt == nil || now - halt!.at > 60 || abs(pos - halt!.pos) > 80 || !halt!.key.hasPrefix(key) {
                 stopNo += 1
@@ -247,11 +252,11 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
             want.append(Meter.Pic(key: k + "資訊") { book.get(k + "資訊") { Painter.info(name, eta: s.eta, left: s.left, km: s.km, battery: bat < 0 ? -1 : Int((bat * 100).rounded()), night: nt) } })
             fr.near = k + "附近"; fr.nearAt = n.px(me); fr.all = k + "全程"; fr.allAt = w.px(me); fr.info = k + "資訊"
         }
-        if stage == 1, d < 150 + v * 12, d <= far { want.append(pic(i, 2)) }
-        if i + 1 < track.turns.count {   // 過了這個彎馬上要看的
-            let g = track.turns[i + 1].s - t.s
-            if g <= far, d < 60 + v * 15 { want.append(pic(i + 1, g <= 150 ? 2 : 1)) }
-            if i + 2 < track.turns.count, track.turns[i + 2].s - t.s < 250, d < 60 + v * 8 { want.append(pic(i + 2, 2)) }
+        if !soon { want.append(pic(i, stage)) }
+        if stage == 1 { want.append(pic(i, 2)) }
+        for j in i + 1 ..< max(i + 1, min(i + 3, track.turns.count)) {   // 後面兩個彎；離前一個彎不到 150 公尺的只會用到近的那張
+            if track.turns[j].s - track.turns[j - 1].s > 150 { want.append(pic(j, 1)) }
+            want.append(pic(j, 2))
         }
         meter.want = want
         meter.show(fr)
@@ -265,7 +270,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
 
     private func text(_ track: Track, _ pos: Double, _ t: NavTurn, _ d: Double, _ left: Double, _ now: Double, _ lost: Bool) {
         // 時間：原本估的不含紅燈，先多抓三成，再照這趟實際快慢調整
-        let plan = track.seconds * left / max(1, track.total), gone = Date().timeIntervalSince(began), did = track.seconds * (passed + pos) / max(1, track.total)
+        let plan = track.seconds * left / max(1, track.total), gone = max(0, Date().timeIntervalSince(began) - rest), did = track.seconds * (passed + pos) / max(1, track.total)
         let k = sim ? 1.3 : min(2.2, max(1, (gone + 390) / (did + 300))), sec = plan * k, m = max(1, Int((sec / 60).rounded(.up)))
         var s = Show()
         s.symbol = t.symbol; s.text = t.text; s.road = t.road; s.hook = t.hook
@@ -275,7 +280,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         let c = Calendar(identifier: .gregorian).dateComponents([.hour, .minute], from: Date().addingTimeInterval(sec))
         s.eta = String(format: "%d:%02d", c.hour ?? 0, c.minute ?? 0)
         s.speed = Int((max(0, f?.speed ?? 0) * 3.6).rounded())
-        s.note = rerouting ? "重新規劃中" : !sim && lm.accuracyAuthorization == .reducedAccuracy ? "請到 設定 → NoodoeTest → 位置，打開「精確位置」" : fixes == 0 ? "等定位中" : lost ? "定位訊號弱，先用車速推算" : ""
+        s.note = rerouting ? "重新規劃中" : !sim && lm.accuracyAuthorization == .reducedAccuracy ? "請到 設定 → NoodoeTest → 位置，打開「精確位置」" : fixes == 0 ? "等定位中" : lost ? "定位訊號弱，先用車速推算" : meter.forgotten ? "儀表暫時不收圖，停車時會再請你按「同意」" : ""
         show = s
     }
 

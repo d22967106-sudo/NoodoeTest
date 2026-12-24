@@ -15,6 +15,11 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
     var cut = false                         // 下一張大圖傳到一半就熄火
     var sticky = false                      // 斷線後還記著舊任務，不讓新的進來
     private(set) var cancels = 0
+    var forget = 40.0                       // 這麼多秒沒傳圖就忘記這趟導航，之後的圖都回 5（有人讀儀表程式推算 40 到 60 秒，取最短的）
+    var ghosts = 0                          // 接下來有幾次說「這個編號已經有圖」
+    var room = 99                           // 最多放幾張，滿了回 1（記憶體不足）
+    private(set) var full = 0, forgot = 0, idleMax = 0.0, heapMax = 0, topNo = 0, reuse = 0
+    private var gone = false, lastFile = Date(), usedNo = Set<Int>()
     // 畫面
     @Published var night = false
     @Published var turnPic: UIImage?
@@ -66,6 +71,13 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
         meter?.plugged(on)
     }
     func flip(_ p: Int) { page = p; pageNote() }
+    /// 忘記這趟導航：畫面還在，箭頭和距離照收，圖都不收
+    func forgetNow() { gone = true; forgot += 1; files = [:]; pending = [:]; shown = []; turnPic = nil; infoPic = nil; wholePic = nil; nearPic = nil }
+    private func fileCame() {
+        let q = -lastFile.timeIntervalSinceNow
+        lastFile = Date(); idleMax = max(idleMax, q)
+        if q > forget, !gone { SelfTest.say("假儀表：\(Int(q)) 秒沒傳圖，忘了這趟導航"); forgetNow() }
+    }
     private func pageNote() { var d = Data(count: 67); d[0] = UInt8(screen); d[42] = UInt8(page); notify(193, d) }
 
     nonisolated func stream(_ s: Stream, handle e: Stream.Event) { MainActor.assumeIsolated { event(s, e) } }
@@ -139,14 +151,15 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
                     MainActor.assumeIsolated {
                         guard self.side["sunray.control"] != nil else { return }
                         var d = st(self.key ? r : 10); d.le(UInt16(id)); d.append(1)
-                        if r == 0, self.key { self.live = true; self.pending = [:]; self.files = [:]; self.shown = []; self.screen = 4; self.page = 1; self.pageNote(); self.lastNav = Date() }
+                        if r == 0, self.key { self.live = true; self.gone = false; self.lastFile = Date(); self.usedNo = []; self.pending = [:]; self.files = [:]; self.shown = []; self.screen = 4; self.page = 1; self.pageNote(); self.lastNav = Date() }
                         self.put(ch, 10, 10, d)
                     }
                 }
             } else if a == 3 {
                 dones += 1; sticky = false
                 if !pending.isEmpty { fail("結束時還有 \(pending.count) 張傳到一半的圖，沒有取消") }
-                var d = st(live && id == task ? 0 : 5); d.le(UInt16(id)); d.append(3)
+                if live { idleMax = max(idleMax, -lastFile.timeIntervalSinceNow) }
+                var d = st(live && !gone && id == task ? 0 : 5); d.le(UInt16(id)); d.append(3)
                 if !files.isEmpty { SelfTest.say("假儀表：結束時還有 \(files.count) 張圖沒刪") }
                 live = false; files = [:]; shown = []; pending = [:]; screen = 0; page = 0
                 turnPic = nil; infoPic = nil; wholePic = nil; nearPic = nil
@@ -164,7 +177,7 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
             func img(_ i: Int, _ what: String, _ w: Int) -> UIImage? {
                 let k = p.u16(i)
                 if k == 0 { return nil }
-                guard let f = files[k] else { fail("\(what) 用了沒傳好的圖 \(k)"); return nil }
+                guard let f = files[k] else { if !gone { fail("\(what) 用了沒傳好的圖 \(k)") }; return nil }
                 shown.insert(k)
                 if Int(f.img.size.width) != w || Int(f.img.size.height) != w { fail("\(what) 大小 \(f.img.size)") }
                 return f.img
@@ -184,9 +197,15 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
             let crc = UInt32(p.u16(22)) | UInt32(p.u16(24)) << 16, n = p.u16(26) | p.u16(28) << 16
             func ans(_ s: Int, _ v: Int) { var d = st(s); d.le(UInt16(task)); d.le(UInt16(ft)); d.le(UInt32(v)); reply(d) }
             guard live, p.u16(0) == task else { fail("傳圖的任務不對"); ans(8, 0); return }
+            fileCame()
+            if op == 1, !usedFt.insert(ft).inserted { fail("ftid \(ft) 重複") }
+            if gone { ans(5, 0); return }
             if op == 1 {
-                if !usedFt.insert(ft).inserted { fail("ftid \(ft) 重複") }
-                if files[no] != nil || no == 0 { fail("fileId \(no) 重複") }
+                if ghosts > 0 { ghosts -= 1; ans(21, 0); return }
+                if files.count >= room { full += 1; ans(1, 0); return }
+                if files[no] != nil || no == 0 || no > 250 { fail("fileId \(no) 重複或超過 250") }
+                if !usedNo.insert(no).inserted { reuse += 1 }
+                topNo = max(topNo, no)
                 pending[ft] = Send(no: no, crc: crc, size: n); ans(0, 0)
             } else if op == 2 {
                 guard let s = pending.removeValue(forKey: ft) else { fail("沒開始就完成"); ans(2, 0); return }
@@ -197,6 +216,9 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
                 if n > (png ? 31_680 : 38_830) { fail("圖太大 \(n)，比官方在車上傳過的還大") }
                 if png { if b[24] != 8 || b[25] != 6 { fail("PNG 不是 8 位元 RGBA：\(b[24]) \(b[25])") } } else { jpeg(b) }
                 files[no] = (ft, s.data, i); images += 1; bytes += n; most = max(most, files.count)
+                let heap = files.values.reduce(0) { $0 + $1.data.count }
+                heapMax = max(heapMax, heap)
+                if files.count > 21 || heap > 393_000 { fail("同時放 \(files.count) 張 \(heap / 1024) KB，比官方在車上放過的還多") }
                 sizes[png ? "轉彎圖" : "全螢幕頁", default: []].append(n)
                 ans(0, n)
             } else if op == 3 {
@@ -208,6 +230,8 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
             } else { fail("傳圖操作 \(op)"); ans(4, 0) }
         case 13:
             let ft = p.u16(2), q = p.u16(4)
+            fileCame()
+            if gone { reply(st(5)); return }
             guard live, p.u16(0) == task, var s = pending[ft] else { fail("資料沒有對應的傳圖"); reply(st(8)); return }
             if q != s.seq + 1 { fail("分段序號 \(q)") }
             if q == 2, refuse > 0 { refuse -= 1; var d = st(8); d.le(UInt16(task)); d.le(UInt16(ft)); d.append(Data(count: 10)); reply(d); return }
@@ -238,9 +262,12 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
         for x in [UInt8](d) + [UInt8](repeating: 0, count: (4 - d.count % 4) % 4) { c ^= UInt32(x); for _ in 0..<8 { c = c & 1 == 1 ? c >> 1 ^ 0xEDB88320 : c >> 1 } }
         return ~c
     }
-    func report(_ s: String) {
+    func report(_ s: String, forgot expect: Int = 0) {
+        if forgot != expect { fail("忘記導航 \(forgot) 次，應該 \(expect) 次") }
         let avg: (String) -> String = { k in let v = self.sizes[k] ?? [0]; return "\(v.reduce(0, +) / max(1, v.count) / 1024) KB（最大 \((v.max() ?? 0) / 1024)）" }
         SelfTest.say("\(s)：詢問 \(asks)、更新 \(navs)（最長間隔 \(String(format: "%.1f", gapMax)) 秒）、圖 \(images) 張、同時最多 \(most) 張、轉彎圖平均 \(avg("轉彎圖"))、全螢幕頁平均 \(avg("全螢幕頁"))、取消 \(cancels) 張、錯誤 \(errors)、圖示 \(icons)")
+        SelfTest.say(String(format: "　最久 %.0f 秒沒傳圖、忘記 %d 次、同時最大 %d KB、編號最大 %d、重用 %d 次", idleMax, forgot, heapMax / 1024, topNo, reuse))
+        full = 0; forgot = 0; idleMax = 0; heapMax = 0; topNo = 0; reuse = 0
         asks = 0; navs = 0; images = 0; bytes = 0; most = 0; icons = []; gapMax = 0; dones = 0; sizes = [:]; cancels = 0
     }
 }

@@ -269,6 +269,83 @@ enum SelfTest {
         await nap(2)
     }
 
+    /// 長程：長直路提早傳圖和補傳、儀表忘了導航、斷線後儀表先回 5 又沒按同意、編號用完重用、527 公里的路線
+    @MainActor static func long(_ v: Navigator) async {
+        let m = FakeMeter.shared, k = v.meter
+        func check(_ ok: Bool, _ s: String) { say("\(ok ? "◯" : "✗") \(s)") }
+        m.meter = k; m.answers = []; m.key = true; m.drive(false)
+        guard let far = try? Router.shared.route(.init(latitude: 25.0478, longitude: 121.5170), .init(latitude: 21.9450, longitude: 120.7970)) else { say("✗ 長路線算不出來"); return }
+        let t0 = Date(), all = Track(far), made = -t0.timeIntervalSinceNow
+        let gaps = zip(all.turns, all.turns.dropFirst()).map { (a: $0.s, len: $1.s - $0.s) }
+        say(String(format: "台北→墾丁 %.0f 公里、%d 個彎（整理 %.2f 秒）；兩個彎之間最長 %.1f 公里，超過 1.5 公里的 %d 段", all.total / 1000, all.turns.count, made, (gaps.map { $0.len }.max() ?? 0) / 1000, gaps.filter { $0.len > 1500 }.count))
+        // 1. 一段 5 到 9 公里沒有彎的路，前後各多騎一點
+        var pick: (r: RouteResult, t: Track, i: Int)?
+        for g in gaps where g.len > 5000 && g.len < 9000 {
+            guard let r = try? Router.shared.route(all.point(g.a - 300), all.point(min(all.total, g.a + g.len + 500))) else { continue }
+            let t = Track(r)
+            if let i = t.turns.indices.dropFirst().first(where: { t.turns[$0].s - t.turns[$0 - 1].s > 4500 }), t.total < 11000 { pick = (r, t, i); break }
+        }
+        guard let p = pick else { say("✗ 找不到夠長的直路"); return }
+        let i = p.i, begin = p.t.turns[i - 1].s, end = p.t.turns[i].s
+        say(String(format: "長直路測試：全長 %.1f 公里，第 %.0f 到 %.0f 公尺沒有彎", p.t.total / 1000, begin, end))
+        let goal = Place(name: "長程終點", detail: "", lat: p.r.line.last!.latitude, lon: p.r.line.last!.longitude)
+        Meter.top = 12; k.number(from: 8)       // 編號很快就用完，看重用有沒有問題
+        v.start(p.r, goal, sim: true)
+        guard await until(20, "開始", { k.phase == .running }) else { return }
+        v.rate = 4
+        _ = await until(60, "過彎") { v.place.pos > begin + 5 }
+        let t1 = Date()
+        _ = await until(20, "一過彎就傳下一個彎的圖") { k.has.contains { $0.hasSuffix("彎\(i)-1") } && k.has.contains { $0.hasSuffix("彎\(i)-2") } }
+        check(end - v.place.pos > 3000, String(format: "過彎後 %.1f 秒，下一個彎的兩張圖都在儀表裡，那時離彎還有 %.0f 公尺", -t1.timeIntervalSinceNow, end - v.place.pos))
+        // 2. 騎到一半儀表忘了導航 → 停車時自動重新詢問，圖接回來
+        _ = await until(60, "往前騎一點") { v.place.pos > p.t.total * 0.2 }
+        let a1 = m.asks; m.forgetNow()
+        _ = await until(90, "停車後重新詢問") { m.asks == a1 + 1 && k.phase == .running }
+        _ = await until(15, "圖接回來") { m.wholePic != nil && m.infoPic != nil && m.nearPic != nil }
+        check(m.asks == a1 + 1 && k.counts.lost == 1, String(format: "儀表忘了導航：停車時重新詢問 1 次就接回，位置 %.0f%%", v.place.pos / p.t.total * 100))
+        // 3. 藍牙斷線再連回來：先回 5 四次，再來沒按同意 → 騎一段停下來自動再問，不用碰手機
+        _ = await until(60, "離開停車點") { v.place.pos > p.t.total * 0.36 }
+        let a2 = m.asks; m.plug(false)
+        _ = await until(5, "斷線") { k.phase == .noMeter }
+        m.answers = [5, 5, 5, 5, 10]; await nap(1); m.plug(true)
+        _ = await until(60, "沒按同意") { if case .failed = k.phase { return true }; return false }
+        check(m.asks == a2 + 5, "剛接上時儀表先回 5：每 3 秒再問，共問 \(m.asks - a2) 次（最後一次沒按同意）")
+        _ = await until(120, "下次停車自動再問") { k.phase == .running }
+        check(m.asks == a2 + 6, "下次停車自動再問 \(m.asks - a2 - 5) 次就接回")
+        // 4. 慢慢騎一分多鐘，沒有新的圖要傳：每 30 秒補傳一張；其中兩個編號儀表說已經有了
+        _ = await until(30, "離開第二個停車點") { v.place.pos > p.t.total * 0.66 }
+        let c = k.counts; m.ghosts = 2; v.rate = 0.5
+        await nap(85)
+        check(k.counts.again >= c.again + 2 && m.ghosts == 0, "85 秒沒有新的圖要傳，補傳 \(k.counts.again - c.again) 次；編號重複時自動換號")
+        Meter.quiet = 3; await nap(40); Meter.quiet = 30      // 補傳得很勤，讓編號繞好幾圈
+        v.rate = 4
+        _ = await until(200, "到達") { v.done }
+        _ = await until(20, "收尾") { m.clean && k.phase == .idle }
+        check(m.forgot == 1 && m.idleMax < 36, String(format: "整趟最久 %.0f 秒沒傳圖，除了故意的那次，儀表沒有忘記導航", m.idleMax))
+        check(m.reuse > 0 && m.topNo <= 12, "編號 1 到 12 輪流用，重用 \(m.reuse) 次沒有撞號")
+        m.report("長直路", forgot: 1)
+        say("App 紀錄裡的統計和警告：" + k.book.lines.filter { $0.contains("📊") || $0.contains("⚠️") || $0.contains("❌") || $0.contains("🔁") }.suffix(24).joined(separator: "⏎"))
+        v.close(); await nap(2)
+        Meter.top = 250; k.number(from: 0)
+        // 5. 527 公里的路線：開始、停車頁、跑一下，畫面會不會卡。順便假裝儀表只放得下 5 張
+        m.room = 5
+        v.start(far, Place(name: "墾丁", detail: "", lat: 21.9450, lon: 120.7970), sim: true)
+        v.paused = true
+        _ = await until(20, "長路線開始") { k.phase == .running && m.wholePic != nil && m.infoPic != nil && m.nearPic != nil }
+        await both("28long"); v.paused = false; v.rate = 4
+        var slow = 0.0
+        for _ in 0..<200 { let t = Date(); await nap(0.1); slow = max(slow, -t.timeIntervalSinceNow - 0.1) }
+        check(slow < 4 && m.navs > 15, String(format: "527 公里導航 20 秒：畫面最多卡 %.2f 秒，更新 %d 次，記憶體 %d MB，剩 %@、%@ 到", slow, m.navs, mem(), v.show.left, v.show.eta))
+        check(m.full > 0 && m.full < 4 && m.most <= 5, "儀表只放得下 5 張：試過 \(m.full) 次就改成只放最急的，停車頁都在")
+        v.stop()
+        _ = await until(20, "長路線收尾") { m.clean && k.phase == .idle }
+        m.room = 99
+        m.report("527 公里")
+        let fake = (0..<4000).map { "12:00:00.000 " + ($0 % 5 == 0 ? "📍 \($0)" : $0 % 97 == 0 ? "⚠️ 測試 \($0)" : "🖼 圖 \($0)") }.joined(separator: "\n"), short = LogBook.brief(fake)
+        check(short.split(separator: "\n").count < 600 && short.components(separatedBy: "⚠️").count == fake.components(separatedBy: "⚠️").count, "4,000 行的紀錄複製時縮成 \(short.split(separator: "\n").count) 行，警告都還在")
+        await nap(1)
+    }
+
     /// 真的導航（餵假定位）：第一個彎沒轉，看重新規劃，再走到底
     @MainActor static func miss(_ v: Navigator) async {
         let m = FakeMeter.shared

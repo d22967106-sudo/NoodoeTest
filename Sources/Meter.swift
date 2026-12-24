@@ -48,8 +48,22 @@ struct Pipe { let input: InputStream, output: OutputStream, owner: AnyObject? }
         if lines.count > 5000 { lines.removeFirst(1000) }
         try? file?.write(contentsOf: Data((l + "\n").utf8))
     }
-    var text: String { (try? String(contentsOf: Self.now, encoding: .utf8)) ?? lines.joined(separator: "\n") }
-    var last: String { (try? String(contentsOf: Self.old, encoding: .utf8)) ?? "" }
+    var text: String { Self.brief((try? String(contentsOf: Self.now, encoding: .utf8)) ?? lines.joined(separator: "\n")) }
+    var last: String { Self.brief((try? String(contentsOf: Self.old, encoding: .utf8)) ?? "") }
+    /// 騎好幾個小時的紀錄很長：頭尾各留 200 行，中間去掉一切正常的，定位每 5 分鐘留一筆
+    nonisolated static func brief(_ s: String) -> String {
+        let l = s.split(separator: "\n", omittingEmptySubsequences: false)
+        guard l.count > 1200 else { return s }
+        var n = 0
+        let mid = l[200..<(l.count - 200)].filter { x in
+            if x.contains("📍") { n += 1; return n % 20 == 1 }
+            return !["🖼", "🛵", "🛑", "📺"].contains { x.contains($0) } || x.contains("❌") || x.contains("⚠️")
+        }
+        var out = Array(l.prefix(200))
+        out += mid
+        out += l.suffix(200)
+        return "（紀錄共 \(l.count) 行，中間只留重點）\n" + out.joined(separator: "\n")
+    }
 }
 
 /// 一次導航更新。圖用名字指定，還沒傳好的就先不帶
@@ -108,6 +122,26 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
     }
     private var ft: UInt16 = 13, fileNo: UInt16 = 0
     private var store: [String: (file: UInt16, ft: UInt16, used: Date)] = [:]
+    private var taken = Set<UInt16>()                        // 儀表裡還有的圖的編號，包括沒刪成功的
+    /// 圖的編號 1 到 250 輪流用（官方 Android 也是刪掉再重用；有人在 AK550 上用到 250）
+    /// quiet：這麼多秒沒傳圖就補傳一張。儀表太久沒收到圖可能會忘記這趟導航：有人讀儀表的程式推算是 40 到 60 秒
+    #if targetEnvironment(simulator)
+    static var top: UInt16 = 250, quiet = 30.0
+    func number(from n: UInt16) { fileNo = n }
+    var has: [String] { store.keys.sorted() }
+    var counts: (ok: Int, bad: Int, again: Int, lost: Int, idle: Double) { (tally.ok, tally.bad, tally.again, tally.lost, tally.idle) }
+    #else
+    static let top: UInt16 = 250, quiet = 30.0
+    #endif
+    private var lastFile = Date()                            // 最後一次傳圖的動作
+    private var refused = 0                                  // 連續幾張圖一開始就傳不進去
+    private var cap = Int.max                                // 儀表最多放得下幾張；放不下時只留 want 前面的
+    /// 儀表不收圖了，可能忘了這趟導航。等停車再重新開始，因為要再按一次「同意」
+    var forgotten: Bool { refused > 1 && phase == .running }
+    var still = false                                        // 車子停著，由導航每秒更新
+    private var reopened = Date.distantPast
+    private struct Tally { var ok = 0, bad = 0, again = 0, idle = 0.0, asks = 0, lost = 0, navs = 0 }
+    private var tally = Tally()                              // 整趟的統計，結束時寫進紀錄
     private var bad: [String: (n: Int, until: Date)] = [:]
     private var sending = false, told = false
     private var lastNav = Date.distantPast, lastRide = Date.distantPast, dataRetry = Date.distantPast
@@ -184,7 +218,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         outC = Data(); outD = Data(); inbox = [:]
         beat?.invalidate(); beat = nil
         key = nil; moving = nil; screen = -1; page = 0; offs = 0
-        taskOpen = false; store = [:]; bad = [:]
+        taskOpen = false; store = [:]; bad = [:]; taken = []; refused = 0
         let w = waiters
         waiters = [:]
         for x in w.values { x.done(nil) }
@@ -210,7 +244,11 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         return f + d
     }
     private func send(_ cmd: UInt8, _ attr: UInt8, _ d: Data = Data(), data: Bool = false) {
-        if data { outD.append(pack(cmd, attr, d)); flushD() } else { outC.append(pack(cmd, attr, d)); flushC() }
+        if data {
+            if taskOpen { tally.idle = max(tally.idle, -lastFile.timeIntervalSinceNow) }
+            lastFile = Date()
+            outD.append(pack(cmd, attr, d)); flushD()
+        } else { outC.append(pack(cmd, attr, d)); flushC() }
     }
     /// 能寫多少先寫多少，剩下的等通道有空再寫
     private func write(_ q: Data, _ o: OutputStream?) -> Data {
@@ -369,7 +407,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
     // MARK: 導航任務
     func begin() {
         guard !wanted else { return }
-        wanted = true; again = false; hurry = false
+        wanted = true; again = false; hurry = false; still = false; tally = Tally()
         let old = loop
         loop = Task { await old?.value; await run() }
     }
@@ -386,6 +424,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         await endTask()
         await loop?.value
         want = []
+        if tally.asks > 0 { log(String(format: "📊 這趟：詢問 %d 次、更新 %d 次、傳圖 %d 張（沒傳成 %d）、最久 %.0f 秒沒傳圖（補傳 %d 次）、儀表不收圖 %d 次", tally.asks, tally.navs, tally.ok, tally.bad, tally.idle, tally.again, tally.lost)) }
         phase = .idle
         if ctl != nil, UIApplication.shared.applicationState == .background { close("導航結束，讓出儀表") }   // 鎖著螢幕到達時，進背景那次還在導航，沒關到
     }
@@ -420,7 +459,8 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
             if st == 0 {
                 tries = 0
                 phase = .running
-                await wait { key == false || !taskOpen || !wanted }
+                await wait { key == false || !taskOpen || !wanted || (forgotten && still && -reopened.timeIntervalSinceNow > 120) }
+                if forgotten, still, wanted, taskOpen, key != false { reopened = Date(); log("🔁 儀表不收圖了，趁停車重新開始，請再按一次同意") }
                 if key == false { phase = .keyOff }
                 if wanted { await endTask() }
                 continue
@@ -428,11 +468,16 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
             if ctl == nil || key == false { continue }
             if st == 15 { phase = .refused } else {
                 tries += 1
-                if tries < 3 { await endOld(); log("3 秒後再問一次"); await nap(3); continue }
+                if tries < (st == 5 || st == 13 ? 10 : 3) { await endOld(); log("3 秒後再問一次"); await nap(3); continue }   // 剛接上時儀表可能先回 5，要等它準備好（AK550 車主實測）
                 phase = .failed(st == 10 || st < 0 ? "儀表等不到「同意」" : "儀表回狀態 \(Self.name(st))")
             }
             tries = 0
-            await wait { again || ctl == nil || key == false || !wanted }   // 不再自動問；手機上按「再問一次」或鑰匙重開才問
+            let at = Date(), auto = st != 15
+            var rode = false
+            await wait {   // 按了「不同意」就不再自動問；其他的，騎一段再停下來時自動再問一次，不用拿手機出來按
+                if !still { rode = true }
+                return again || ctl == nil || key == false || !wanted || (auto && rode && still && -at.timeIntervalSinceNow > 10)
+            }
             again = false
         }
     }
@@ -452,12 +497,13 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         send(2, 2, phone(gps: 0x19))
         openData()
         task = task >= 30000 ? 1 : task + 1
+        tally.asks += 1
         let id = Int(task), t = Date()
         let r = await request(10, 2, deal(1), timeout: 30, ok: { $0.count < 4 || $0.u16(2) == id })
         let st = r?.u16(0) ?? -1
         log("詢問 \(id) → \(st < 0 ? "沒有回覆" : Self.name(st))，\(String(format: "%.1f", -t.timeIntervalSinceNow)) 秒")
         if st == 0 {
-            store = [:]; bad = [:]; taskOpen = true; navCount = 0; left = id
+            store = [:]; bad = [:]; taken = []; refused = 0; cap = .max; lastFile = Date(); taskOpen = true; navCount = 0; left = id
             nav(-1, 105, Frame())          // 載入中
             lastNav = Date(timeIntervalSinceNow: 0.5); lastRide = Date()
         } else { closeData() }
@@ -486,7 +532,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         guard taskOpen, !closing else { return }
         closing = true
         await wait(3) { !sending }      // 正在傳的那張會自己收尾（傳完或取消）
-        for (_, v) in store.sorted(by: { $0.value.file < $1.value.file }) where ctl != nil { await drop(v.file, v.ft) }
+        if refused < 2 { for (_, v) in store.sorted(by: { $0.value.file < $1.value.file }) where ctl != nil { await drop(v.file, v.ft) } }
         store = [:]
         if ctl != nil {
             let r = await finishTask(Int(task))
@@ -528,60 +574,104 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         d.le(file(f.info)); d.le(a); xy(&d, a, f.allAt)              // 到達資訊、全程圖
         d.le(n); xy(&d, n, f.nearAt); d.le(ff); d.le(ff)         // 附近地圖；轉彎圖位置由儀表決定
         d.append(contentsOf: [1, night ? 1 : 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff])   // 靠左、夜間、速限、單位、測速、測速距離、角度、轉彎後圖示
-        navCount += 1
+        navCount += 1; tally.navs += 1
         send(8, 16, d)
     }
 
     // MARK: 傳圖
-    /// 一次傳一張；都傳好了就把用不到的刪掉
+    /// 一次傳一張；都傳好了就把用不到的刪掉；太久沒傳就補傳一張
     private func pump() {
         guard running, !sending else { return }
         let now = Date()
-        if let p = want.first(where: { store[$0.key] == nil && (bad[$0.key]?.until ?? now) <= now }) {
+        if forgotten, now.timeIntervalSince(lastFile) < Self.quiet { return }   // 儀表不收圖時，每 30 秒試一張就好
+        let need = want.prefix(cap)
+        func ready() -> Bool {
             if dat == nil {
-                guard now >= dataRetry else { return }
+                guard now >= dataRetry else { return false }
                 dataRetry = now.addingTimeInterval(5)
                 openData()
             }
+            return true
+        }
+        if let p = need.first(where: { store[$0.key] == nil && (bad[$0.key]?.until ?? now) <= now }) {
+            guard ready() else { return }
             sending = true
             Task {
                 let img = await Task.detached(priority: .userInitiated) { p.make() }.value
                 let ok = running ? await upload(p.key, img) : true
-                if !ok { let n = (bad[p.key]?.n ?? 0) + 1; bad[p.key] = (n, Date(timeIntervalSinceNow: n > 1 ? 30 : 2)) }
+                if !ok { let n = (bad[p.key]?.n ?? 0) + 1; bad[p.key] = (n, Date(timeIntervalSinceNow: n > 1 ? 30 : 2)); tally.bad += 1 }
                 sending = false
                 pump()
             }
-        } else if let (k, v) = store.first(where: { k, v in now.timeIntervalSince(v.used) > 3 && !want.contains { $0.key == k } }) {
+        } else if let (k, v) = store.first(where: { k, v in now.timeIntervalSince(v.used) > 3 && !need.contains { $0.key == k } }) {
             sending = true
             store[k] = nil
             Task { await drop(v.file, v.ft); sending = false; pump() }
+        } else if now.timeIntervalSince(lastFile) > Self.quiet, !forgotten, let p = need.last(where: { store[$0.key] != nil }), let v = store[p.key], ready() {
+            // 排最後的是最遠的彎，沒有在顯示：換個編號再傳一次，儀表改用新的以後再刪舊的
+            sending = true
+            Task {
+                let img = await Task.detached(priority: .userInitiated) { p.make() }.value
+                if running, await upload(p.key, img) {
+                    tally.again += 1
+                    await nap(1.5)
+                    if taskOpen, dat != nil { await drop(v.file, v.ft) }
+                }
+                sending = false
+                pump()
+            }
         }
+    }
+
+    /// 下一個沒在用的編號
+    private func number() -> UInt16 {
+        if taken.count > Int(Self.top) * 4 / 5 { taken = Set(store.values.map(\.file)) }
+        repeat { fileNo = fileNo >= Self.top ? 1 : fileNo + 1 } while taken.contains(fileNo)
+        return fileNo
     }
 
     /// 控制 11 開始 → 資料 13（每段 16384 bytes）→ 控制 11 完成。開始以後不是完成就是取消，和官方一樣不留半張在儀表裡
     private func upload(_ k: String, _ img: Data) async -> Bool {
         guard !img.isEmpty else { log("❌ 圖 \(k) 是空的"); return false }
         ft = ft >= 30000 ? 14 : ft + 1
-        fileNo = fileNo >= 60000 ? 1 : fileNo + 1
-        let id = ft, no = fileNo, my = task, crc = Self.crc(img), t = Date()
-        let ok: (Data) -> Bool = { $0.count < 6 || $0.u16(4) == Int(id) }
+        var id = ft, no = number()
+        let my = task, crc = Self.crc(img), t = Date()
+        func mine() -> (Data) -> Bool { let i = Int(id); return { $0.count < 6 || $0.u16(4) == i } }   // 這張圖的回覆
         func ctrl(_ op: UInt16) -> Data {
             var d = Data()
             d.le(my); d.le(op); d.le(id); d.le(no); d.append(Data(count: 14)); d.le(crc); d.le(Int32(img.count)); d.le(UInt16(0))
             return d
         }
         func step(_ c: UInt8, _ d: Data, _ what: String) async -> Bool {
-            let r = await request(c, 2, d, timeout: 5, data: true, ok: ok)
+            let r = await request(c, 2, d, timeout: 5, data: true, ok: mine())
             if r?.u16(0) == 0 { return true }
             log("❌ 傳圖 \(k) \(what)：\(r.map { Self.name($0.u16(0)) } ?? "沒有回覆")")
             return false
         }
         func cancel(_ why: String) async -> Bool {
-            let r = await request(11, 2, ctrl(4), timeout: 3, data: true, ok: ok)
+            let r = await request(11, 2, ctrl(4), timeout: 3, data: true, ok: mine())
             log("🖼 \(k) 取消（\(why)）：\(r.map { Self.name($0.u16(0)) } ?? "沒有回覆")")
+            if r?.u16(0) == 0 { taken.remove(no) }
             return false
         }
-        guard await step(11, ctrl(1), "開始") else { return false }
+        for n in 1...4 {
+            let s = await request(11, 2, ctrl(1), timeout: 5, data: true, ok: mine())?.u16(0)
+            if s == 0 { refused = 0; taken.insert(no); break }
+            guard running, my == task else { return false }
+            log("❌ 傳圖 \(k) 開始：\(s.map { Self.name($0) } ?? "沒有回覆")")
+            if s == 21, n < 4 {   // 這個編號儀表裡還有：換下一個
+                taken.insert(no)
+                ft = ft >= 30000 ? 14 : ft + 1
+                id = ft; no = number()
+                continue
+            }
+            if s == 1, store.count < cap { cap = max(2, store.count); log("⚠️ 儀表放不下更多圖，之後最多放 \(cap) 張，先放最急的") }
+            if s != 1, s != 13, s != 21 {   // 記憶體不足、忙碌以外的
+                refused += 1
+                if refused == 2 { tally.lost += 1; log("⚠️ 儀表連續不收圖，可能忘了這趟導航；箭頭和距離照送，停車時再重新開始") }
+            }
+            return false
+        }
         var off = 0, n: UInt16 = 1
         while off < img.count {
             guard running, my == task else { return await cancel("導航停了") }
@@ -593,7 +683,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         }
         guard await step(11, ctrl(2), "完成") else { return await cancel("沒傳好") }
         guard my == task, taskOpen else { return false }
-        store[k] = (no, id, Date())
+        store[k] = (no, id, Date()); tally.ok += 1
         log(String(format: "🖼 %@ %.1f KB %.2f 秒，儀表裡 %d 張", k, Double(img.count) / 1024, -t.timeIntervalSinceNow, store.count))
         if img.first == 0xff, !told { told = true; log("整頁圖的結構 \(Self.marks(img))（官方是 E0 E1 ED C0 C4 C4 C4 C4 DB DB DD DA）") }
         return true
@@ -604,7 +694,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         var d = Data()
         d.le(task); d.le(UInt16(3)); d.le(id); d.le(no); d.append(Data(count: 24))
         let r = await request(11, 2, d, timeout: 3, data: true, ok: { $0.count < 6 || $0.u16(4) == Int(id) })
-        if r?.u16(0) != 0 { log("⚠️ 刪圖 \(no)：\(r.map { Self.name($0.u16(0)) } ?? "沒有回覆")") }
+        if r?.u16(0) == 0 { taken.remove(no) } else { log("⚠️ 刪圖 \(no)：\(r.map { Self.name($0.u16(0)) } ?? "沒有回覆")") }
     }
 
     /// JPEG 裡各段的代號，儀表不收或顯示怪怪的時候拿來和官方比

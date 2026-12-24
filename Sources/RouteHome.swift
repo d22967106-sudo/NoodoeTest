@@ -712,6 +712,7 @@ struct RouteHome: View {
         await SelfTest.pictures()
         SelfTest.follow()
         await SelfTest.drive(nav)
+        await SelfTest.long(nav)
         // 真的導航：起點選在別處，按「開始導航」要改從目前位置出發
         p.from = Place(name: "別的地方", detail: "", lat: 25.0520, lon: 121.5200)
         await go("北門", 25.0471, 121.5113, nil)
