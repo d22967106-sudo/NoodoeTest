@@ -614,7 +614,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
                 let img = await Task.detached(priority: .userInitiated) { p.make() }.value
                 if running, await upload(p.key, img) {
                     tally.again += 1
-                    await nap(1.5)
+                    await wait(1.5) { !running }   // 等儀表改用新的；這時熄火就不等了
                     if taskOpen, dat != nil { await drop(v.file, v.ft) }
                 }
                 sending = false

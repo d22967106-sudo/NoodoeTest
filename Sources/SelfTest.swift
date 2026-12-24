@@ -346,6 +346,51 @@ enum SelfTest {
         await nap(1)
     }
 
+    /// 中繼點的路線：照順序經過、距離對得起來、接縫沒有斷
+    @MainActor static func viaRoutes() {
+        let a = CLLocationCoordinate2D(latitude: 25.0478, longitude: 121.5170), z = CLLocationCoordinate2D(latitude: 24.8016, longitude: 120.9717)
+        let v = [("板橋車站", 25.0143, 121.4637), ("桃園車站", 24.9893, 121.3133), ("中壢車站", 24.9537, 121.2257)].map { Place(name: $0.0, detail: "", lat: $0.1, lon: $0.2) }
+        guard let r = try? Router.shared.route(a, z, via: v) else { say("✗ 中繼點路線算不出來"); return }
+        var sum = 0.0, p = a
+        for q in v.map(\.at) + [z] { sum += (try? Router.shared.route(p, q))?.km ?? 1e6; p = q }
+        let names = r.turns.filter { $0.type == Turn.via }.map(\.road), order = zip(r.turns, r.turns.dropFirst()).allSatisfy { $0.b <= $1.b }
+        let far = r.vias.map { Router.km(r.line[$0.b], $0.place.at) * 1000 }.max() ?? 1e6, steps = r.turns.reduce(0.0) { $0 + $1.km }
+        let t = Track(r), near = r.vias.map { Router.km(r.line[$0.b], r.line[min($0.b + 1, r.line.count - 1)]) }.max() ?? 1e6
+        let ok = names == v.map(\.name) && order && far < 120 && near < 0.6 && abs(steps - r.km) < 0.5 && r.km < sum + 4 && t.vias.count == 3 && abs(t.total / 1000 - r.km) < 1
+        say(String(format: "%@ 三個中繼點 %@：%.1f 公里（一段一段算 %.1f），各步相加 %.1f，離中繼點最遠 %.0f 公尺，%d 毫秒", ok ? "◯" : "✗", names.joined(separator: "、"), r.km, sum, steps, far, r.ms))
+        say("中繼點前後：" + r.turns.enumerated().filter { i, x in x.type == Turn.via || (i > 0 && r.turns[i - 1].type == Turn.via) }.map { "\($1.text) \($1.road) \(kmText($1.km))" }.joined(separator: "｜"))
+        do { _ = try Router.shared.route(a, z, via: [Place(name: "綠島", detail: "", lat: 22.6620, lon: 121.4900)]); say("✗ 到不了的中繼點沒有說") } catch { say("◯ 到不了的中繼點：\(error.localizedDescription)") }
+    }
+
+    /// 模擬騎一趟有兩個中繼點的：第一個經過後自動接下一段，第二個跳過
+    @MainActor static func viaRide(_ v: Navigator) async {
+        let m = FakeMeter.shared, k = v.meter
+        func check(_ ok: Bool, _ s: String) { say("\(ok ? "◯" : "✗") \(s)") }
+        let two = [Place(name: "大安森林公園", detail: "", lat: 25.0297, lon: 121.5363), Place(name: "忠孝復興", detail: "", lat: 25.0416, lon: 121.5438)], z = Place(name: "松山文創園區", detail: "", lat: 25.0437, lon: 121.5606)
+        guard let r = try? Router.shared.route(.init(latitude: 25.0149, longitude: 121.5343), z.at, via: two) else { say("✗ 中繼點測試路線算不出來"); return }
+        m.answers = []; m.key = true
+        v.start(r, z, sim: true)
+        v.paused = true
+        guard await until(20, "開始", { k.phase == .running && m.infoPic != nil && m.wholePic != nil }) else { return }
+        await both("29via"); v.paused = false; v.rate = 4
+        _ = await until(120, "快到第一個中繼點") { (v.road?.vias.first?.s ?? 0) - v.place.pos < 140 && m.turnPic != nil }
+        v.paused = true; await nap(1.5); await both("30viapin")
+        check(m.icon == 2, "快到中繼點：儀表圖示 \(m.icon)（2＝目的地近），還有 \(m.dist) 公尺")
+        v.paused = false
+        _ = await until(60, "過第一個中繼點") { v.todo.count == 1 && v.place.pos > (v.road?.vias.first?.s ?? 1e9) + 10 }
+        await nap(2)
+        check(k.phase == .running && !v.done && ![104, 106].contains(m.icon), "過了第一個中繼點，儀表直接接下一段，圖示 \(m.icon)")
+        let old = v.road
+        v.skip()
+        _ = await until(20, "跳過後換新路線") { v.road !== old }
+        check(v.todo.isEmpty && v.road?.vias.isEmpty == true, "跳過第二個中繼點：新路線不再繞過去，剩 \(v.show.km)")
+        _ = await until(240, "到達") { v.done }
+        _ = await until(20, "收尾") { m.clean && k.phase == .idle }
+        m.report("中繼點")
+        say("App 紀錄：" + k.book.lines.filter { $0.contains("📌") || $0.contains("⏭") || $0.contains("新路線") || $0.contains("⚠️") }.suffix(8).joined(separator: "⏎"))
+        v.close(); await nap(2)
+    }
+
     /// 真的導航（餵假定位）：第一個彎沒轉，看重新規劃，再走到底
     @MainActor static func miss(_ v: Navigator) async {
         let m = FakeMeter.shared
@@ -362,7 +407,7 @@ enum SelfTest {
         _ = await until(10, "儀表導航中") { v.meter.phase == .running }
         m.drive(true)
         let t0 = Date()
-        while !v.done, v.on, -t0.timeIntervalSinceNow < 260 {
+        while !v.done, v.on, -t0.timeIntervalSinceNow < 450 {
             if wrong >= 0 {   // 直直騎，直到換了新路線
                 wrong += 13
                 feed(.init(latitude: o.latitude + wrong * cos(h * .pi / 180) / 110570, longitude: o.longitude + wrong * sin(h * .pi / 180) / 101000), 13, h)
@@ -380,6 +425,7 @@ enum SelfTest {
             await nap(1)
         }
         if re != 1 { say("✗ 重新規劃 \(re) 次，應該 1 次") }
+        say("\(v.todo.isEmpty && v.meter.book.lines.contains { $0.contains("📌 到中繼點「西門」") } ? "◯" : "✗") 走錯路重新規劃後，仍然經過中繼點")
         if !v.done { say("✗ 沒有走到底，位置 \(v.place)") }
         _ = await until(15, "收尾") { m.clean && v.meter.phase == .idle }
         m.report("真的導航")

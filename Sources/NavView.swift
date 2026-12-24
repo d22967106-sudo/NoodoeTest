@@ -5,6 +5,7 @@ struct NavView: View {
     @ObservedObject var nav: Navigator
     @ObservedObject var meter: Meter
     @State private var ask = false
+    @State private var skip = false
 
     var body: some View {
         VStack(spacing: 14) {
@@ -26,6 +27,10 @@ struct NavView: View {
         .confirmationDialog("要結束導航嗎？", isPresented: $ask, titleVisibility: .visible) {
             Button("結束導航", role: .destructive) { nav.stop() }
             Button("繼續", role: .cancel) {}
+        }
+        .confirmationDialog("不去「\(nav.todo.first?.name ?? "")」了嗎？", isPresented: $skip, titleVisibility: .visible) {
+            Button("跳過這個中繼點") { nav.skip() }
+            Button("照原來的走", role: .cancel) {}
         }
     }
 
@@ -84,6 +89,14 @@ struct NavView: View {
                 item("到達", nav.show.eta); Spacer(); item("還有", nav.show.left); Spacer(); item("距離", nav.show.km); Spacer(); item("時速", "\(nav.show.speed)")
             }
             if !nav.show.note.isEmpty { Text(nav.show.note).font(.footnote.weight(.medium)).foregroundStyle(Tea.accent) }
+            if !nav.show.via.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "mappin").foregroundStyle(Tea.accent)
+                    Text(nav.show.via).lineLimit(1).foregroundStyle(Tea.ink)
+                    Spacer(minLength: 0)
+                    Button("跳過") { skip = true }.buttonStyle(TeaLine())
+                }.font(.footnote.weight(.medium))
+            }
         }
         .padding(.horizontal, 18).padding(.vertical, 12).background(Tea.paper, in: RoundedRectangle(cornerRadius: 20)).overlay(RoundedRectangle(cornerRadius: 20).stroke(Tea.line, lineWidth: 1))
     }

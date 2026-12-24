@@ -84,7 +84,7 @@ enum Painter {
         let n = 265.0, half = n / 2, k = night ? Skin.night : Skin.day, a = t.turns[i], s = a.s
         let least = stage == 1 ? 130.0 : a.type == 26 ? 85 : 62, join = stage == 1 ? 220.0 : 75
         var last = s, j = i, count = 1
-        while !a.end, count < 3, j + 1 < t.turns.count, !t.turns[j + 1].end, t.turns[j + 1].s - last <= join, t.turns[j + 1].s - s <= join * 1.7 { j += 1; last = t.turns[j].s; count += 1 }
+        while !a.end, !a.via, count < 3, j + 1 < t.turns.count, !t.turns[j + 1].end, !t.turns[j + 1].via, t.turns[j + 1].s - last <= join, t.turns[j + 1].s - s <= join * 1.7 { j += 1; last = t.turns[j].s; count += 1 }
         let from = i > 0 ? t.turns[i - 1].s + 3 : 0
         let up = s > 8 ? t.heading(max(s - 32, min(from, s - 7)), s - 2) : t.heading(s, s + 20), c0 = t.point(s)
         var v = Lens(c0, up: up, mpp: least / half, o: CGPoint(x: half, y: half), n: n)
@@ -111,7 +111,7 @@ enum Painter {
             let r = line(s - 800, last + 800)
             stroke(c, r, w + 5, night ? k.rim : k.edge); stroke(c, r, w, k.route)
             let end = v.px(t.point(t.total))
-            if a.end { pin(c, end, k, 1.35) } else {
+            if a.end { pin(c, end, k, 1.35) } else if a.via { pin(c, v.px(c0), k, 1.35) } else {
                 let far = a.type == 26 ? max(72, 110 / v.mpp) : 72.0
                 var q = line(s - 44 * v.mpp, last + far * v.mpp)
                 let less = far - (min(t.total, last + far * v.mpp) - last) / v.mpp   // 彎過去就到了：箭頭還是畫完整
@@ -150,6 +150,7 @@ enum Painter {
             else { ground(c, v, k, 2, 4, [0: 1.5, 1: 2]) }
             let q = clean(t.part(pos, t.total).map { v.px($0) })
             stroke(c, q, 13, k.rim); stroke(c, q, 8.5, k.arrow)
+            for x in t.vias where x.s > pos { pin(c, v.px(t.point(x.s)), k, 0.95) }
             pin(c, v.px(t.point(t.total)), k, 1.5)
         }
     }
@@ -160,10 +161,11 @@ enum Painter {
             ground(c, v, k, 0, 3, [1: 15, 2: 13, 3: 11, 4: 8, 5: 4, 0: 12])
             let q = clean(t.part(pos - 700, pos + 1200).map { v.px($0) })
             stroke(c, q, 19, k.rim); stroke(c, q, 13, k.arrow)
+            for x in t.vias where x.s > pos - 50 && x.s < pos + 1200 { pin(c, v.px(t.point(x.s)), k, 1.2) }
             if t.total - pos < 1200 { pin(c, v.px(t.point(t.total)), k, 1.5) }
         }
     }
-    static func info(_ name: String, eta: String, left: String, km: String, battery: Int, night: Bool) -> Data {
+    static func info(_ name: String, eta: String, left: String, km: String, battery: Int, via: String = "", night: Bool) -> Data {
         page(night) { c, k in
             k.page.setFill(); c.fill(CGRect(x: 0, y: 0, width: 480, height: 480))
             text(name, 240, 86, 34, k.ink, .bold, 300)
@@ -172,7 +174,8 @@ enum Painter {
             k.line.setFill(); c.fill(CGRect(x: 90, y: 258, width: 300, height: 2)); c.fill(CGRect(x: 239, y: 276, width: 2, height: 70))
             text("還有", 152, 288, 22, k.sub, .regular); text(left, 152, 326, 32, k.ink, .bold, 160)
             text("距離", 328, 288, 22, k.sub, .regular); text(km, 328, 326, 32, k.ink, .bold, 160)
-            if battery >= 0 { text("手機電量 \(battery)%", 240, 392, 24, k.sub, .regular) }
+            if !via.isEmpty { text(via, 240, 384, 25, k.ink, .bold, 320) }
+            if battery >= 0 { text("手機電量 \(battery)%", 240, via.isEmpty ? 392 : 426, via.isEmpty ? 24 : 22, k.sub, .regular) }
         }
     }
 

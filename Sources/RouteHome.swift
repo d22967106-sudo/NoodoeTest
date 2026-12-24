@@ -15,6 +15,7 @@ final class Planner: NSObject, ObservableObject, CLLocationManagerDelegate {
     @Published var online = true
     @Published var from: Place?            // nil＝目前位置
     @Published var to: Place?
+    @Published var via: [Place] = []       // 中繼點，照順序
     @Published var result: RouteResult?
     @Published var busy = false
     @Published var waiting = false         // 等定位
@@ -78,8 +79,28 @@ final class Planner: NSObject, ObservableObject, CLLocationManagerDelegate {
         go()
     }
 
+    func clear() { from = nil; to = nil; via = []; go() }
+
+    static let mostVia = 5
+    func addVia(_ x: Place) {
+        guard via.count < Self.mostVia else { return }
+        via.append(x)
+        recent = Array(([x] + recent.filter { $0.id != x.id }).prefix(15))
+        go()
+    }
+    func dropVia(_ i: Int) { guard via.indices.contains(i) else { return }; via.remove(at: i); go() }
+    func liftVia(_ i: Int) { guard i > 0, via.indices.contains(i) else { return }; via.swapAt(i, i - 1); go() }
+
     func toggle(_ x: Place) {
         if saved.contains(where: { $0.id == x.id }) { saved.removeAll { $0.id == x.id } } else { saved.insert(x, at: 0) }
+    }
+
+    func pick(_ x: Place, _ k: SearchView.Kind) {
+        switch k {
+        case .to: setTo(x)
+        case .from: from = x; go()
+        case .via: addVia(x)
+        }
     }
 
     func swap() {
@@ -87,6 +108,7 @@ final class Planner: NSObject, ObservableObject, CLLocationManagerDelegate {
         guard let f = from ?? here.map({ Place(name: "剛才的位置", detail: "", lat: $0.latitude, lon: $0.longitude) }) else { return }
         from = t
         to = f
+        via.reverse()
         go()
     }
 
@@ -102,9 +124,9 @@ final class Planner: NSObject, ObservableObject, CLLocationManagerDelegate {
             return
         }
         busy = true
-        let my = job, b = to.at
+        let my = job, b = to.at, v = via
         Task.detached(priority: .userInitiated) {
-            let r: Result<RouteResult, Error> = Result { try Router.shared.route(a, b) }
+            let r: Result<RouteResult, Error> = Result { try Router.shared.route(a, b, via: v) }
             await self.finish(my, r)
         }
     }
@@ -156,7 +178,11 @@ enum OnlineSearch {
 
 // MARK: - 選地點
 struct SearchView: View {
-    enum Kind: Int, Identifiable { case from, to; var id: Int { rawValue } }
+    enum Kind: Int, Identifiable {
+        case from, to, via
+        var id: Int { rawValue }
+        var name: String { self == .to ? "目的地" : self == .from ? "起點" : "中繼點" }
+    }
     let kind: Kind
     @ObservedObject var p: Planner
     let onMap: () -> Void
@@ -173,7 +199,7 @@ struct SearchView: View {
     var body: some View {
         VStack(spacing: 14) {
             ZStack {
-                Text(kind == .to ? "選目的地" : "選起點").font(.headline).foregroundStyle(Tea.ink)
+                Text("選\(kind.name)").font(.headline).foregroundStyle(Tea.ink)
                 HStack { Button("關閉") { dismiss() }.foregroundStyle(Tea.sub); Spacer() }
             }.padding(.top, 18)
             HStack(spacing: 10) {
@@ -260,7 +286,7 @@ struct SearchView: View {
     }
 
     private func pick(_ x: Place) {
-        if kind == .to { p.setTo(x) } else { p.from = x; p.go() }
+        p.pick(x, kind)
         dismiss()
     }
 
@@ -414,6 +440,7 @@ struct RouteHome: View {
             fit()
             if auto, let r = p.result, let to = p.to { auto = false; nav.start(r, to, sim: false) }
         }
+        .onReceive(nav.$done) { if $0, !nav.sim { p.clear() } }   // 真的走完了，下一趟重新選
         .onChange(of: p.error) { _, e in if e != nil { auto = false } }
         .onChange(of: p.here == nil) { _, none in   // 第一次抓到位置就把地圖移過去
             if !none, let h = p.here, p.result == nil, picking == nil { cam = .region(MKCoordinateRegion(center: h, latitudinalMeters: 1500, longitudinalMeters: 1500)) }
@@ -482,6 +509,11 @@ struct RouteHome: View {
                 ForEach(r.turns.filter(\.isTurn)) { t in
                     Annotation("", coordinate: t.at) { Circle().fill(.white).frame(width: 9, height: 9).overlay(Circle().stroke(Tea.accent, lineWidth: 2.5)) }
                 }
+                ForEach(Array(r.vias.enumerated()), id: \.offset) { i, x in
+                    Annotation("", coordinate: r.line[x.b]) {
+                        Text("\(i + 1)").font(.footnote.weight(.bold)).foregroundStyle(.white).frame(width: 26, height: 26).background(Tea.accent, in: Circle()).overlay(Circle().stroke(.white, lineWidth: 2))
+                    }
+                }
                 if let a = r.line.first { Annotation("", coordinate: a) { Circle().fill(.white).frame(width: 16, height: 16).overlay(Circle().stroke(Tea.accent, lineWidth: 4)) } }
                 if let b = r.line.last {
                     Annotation("", coordinate: b) { Image(systemName: "flag.checkered").font(.system(size: 13, weight: .bold)).foregroundStyle(.white).frame(width: 30, height: 30).background(Tea.ink, in: Circle()) }
@@ -532,6 +564,7 @@ struct RouteHome: View {
             VStack(spacing: 16) {
                 TeaNote(text: e, color: Tea.brick)
                 Button("再試一次") { p.go() }.buttonStyle(TeaFill(wide: true))
+                if !p.via.isEmpty { stops }
             }.padding(20)
         } else if let r = p.result {
             panel(r)
@@ -560,7 +593,7 @@ struct RouteHome: View {
 
     private func pickBar(_ k: SearchView.Kind) -> some View {
         VStack(spacing: 18) {
-            Text("移動地圖，讓十字對準\(k == .to ? "目的地" : "起點")").font(.headline).foregroundStyle(Tea.ink)
+            Text("移動地圖，讓十字對準\(k.name)").font(.headline).foregroundStyle(Tea.ink)
             HStack(spacing: 14) {
                 Button("取消") { picking = nil }.buttonStyle(TeaLine())
                 Button("選這裡") {
@@ -568,7 +601,7 @@ struct RouteHome: View {
                     let n = OfflineSearch.shared?.nearest(c.latitude, c.longitude)
                     let x = Place(name: n.map { $0 + "附近" } ?? "地圖上的點", detail: "在地圖上選的", lat: c.latitude, lon: c.longitude)
                     picking = nil
-                    if k == .to { p.setTo(x) } else { p.from = x; p.go() }
+                    p.pick(x, k)
                 }.buttonStyle(TeaFill())
             }
         }.padding(.top, 26)
@@ -592,12 +625,14 @@ struct RouteHome: View {
                     Button { begin(r, sim: false) } label: { Label("開始導航", systemImage: "location.north.fill") }.buttonStyle(TeaFill(wide: true))
                     Button("模擬行駛") { begin(r, sim: true) }.buttonStyle(TeaLine())
                 }.padding(.vertical, 2)
+                stops
                 if d.noDraw {
                     TeaNote(text: "再下載約 25 MB 的道路資料，儀表的路線圖才會畫出周邊道路。", icon: "arrow.down.circle")
                     Button("下載道路資料") { Task { await d.download() } }.buttonStyle(TeaLine())
                 }
                 if r.main { TeaNote(text: "有一段圖上的機車道沒接好，路線先畫在主線。騎到那裡請照標誌走機車道或慢車道。") }
                 if r.ferry { TeaNote(text: "這條路線要搭渡輪。", icon: "ferry") }
+                ForEach(r.vias.filter { $0.gap > 0.15 }, id: \.place.id) { x in TeaNote(text: "中繼點「\(x.place.name)」旁邊沒有路，路線只到最近的路，還差約 \(kmText(x.gap))。") }
                 if r.gapB > 0.15 { TeaNote(text: "目的地旁邊沒有路，路線只到最近的路，離目的地約 \(kmText(r.gapB))。") }
                 if r.gapA > 0.15 { TeaNote(text: "起點離最近的路約 \(kmText(r.gapA))。") }
                 HStack(spacing: 8) {
@@ -609,6 +644,29 @@ struct RouteHome: View {
                 ForEach(r.turns) { t in Button { show(t) } label: { turnRow(t) } }
             }.padding(.horizontal, 20).padding(.bottom, 24)
         }.scrollIndicators(.hidden)
+    }
+
+    /// 中繼點：加、往前移、刪掉
+    private var stops: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(Array(p.via.enumerated()), id: \.offset) { i, x in
+                HStack(spacing: 10) {
+                    Text("\(i + 1)").font(.footnote.weight(.bold)).foregroundStyle(.white).frame(width: 24, height: 24).background(Tea.accent, in: Circle())
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(x.name).font(.subheadline.weight(.semibold)).foregroundStyle(Tea.ink).lineLimit(1)
+                        if !x.detail.isEmpty { Text(x.detail).font(.caption).foregroundStyle(Tea.sub).lineLimit(1) }
+                    }
+                    Spacer(minLength: 6)
+                    if i > 0 { Button { p.liftVia(i) } label: { Image(systemName: "arrow.up").frame(width: 34, height: 34) }.accessibilityLabel("往前移") }
+                    Button { p.dropVia(i) } label: { Image(systemName: "xmark").frame(width: 34, height: 34) }.accessibilityLabel("刪除中繼點")
+                }.foregroundStyle(Tea.sub)
+            }
+            if p.via.count < Planner.mostVia {
+                Button { sheet = .via } label: { Label(p.via.isEmpty ? "加中繼點" : "再加一個中繼點", systemImage: "plus") }.buttonStyle(TeaLine())
+            }
+        }
+        .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+        .background(Tea.paper, in: RoundedRectangle(cornerRadius: 16)).overlay(RoundedRectangle(cornerRadius: 16).stroke(Tea.line, lineWidth: 1))
     }
 
     /// 真的導航一定從目前位置出發；模擬就照畫面上這條路線
@@ -648,8 +706,9 @@ struct RouteHome: View {
     }
 
     private func google(_ r: RouteResult) {
+        let mid = p.via.map { "\($0.lat),\($0.lon)" }.joined(separator: "%7C"), way = mid.isEmpty ? "" : "&waypoints=" + mid
         guard let a = p.from?.at ?? r.line.first, let b = p.to?.at,
-              let u = URL(string: "https://www.google.com/maps/dir/?api=1&origin=\(a.latitude),\(a.longitude)&destination=\(b.latitude),\(b.longitude)&travelmode=two-wheeler") else { return }
+              let u = URL(string: "https://www.google.com/maps/dir/?api=1&origin=\(a.latitude),\(a.longitude)&destination=\(b.latitude),\(b.longitude)\(way)&travelmode=two-wheeler") else { return }
         UIApplication.shared.open(u)
     }
 
@@ -659,6 +718,7 @@ struct RouteHome: View {
         if case .ready(let s) = d.state { built = s }
         let f: (CLLocationCoordinate2D?) -> String = { c in c.map { String(format: "%.5f,%.5f", $0.latitude, $0.longitude) } ?? "?" }
         var s = "NoodoeTest \(appVersion) 路線回報｜圖檔 \(built)\n起點 \(p.from?.name ?? "目前位置") \(f(r.line.first))\n終點 \(p.to?.name ?? "") \(f(r.line.last))\n"
+        for (i, x) in r.vias.enumerated() { s += "中繼點 \(i + 1) \(x.place.name) \(f(x.place.at))\n" }
         s += "\(kmText(r.km))、\(minText(r.minutes))、主線 \(r.main ? "有" : "無")、計算 \(r.ms) 毫秒\n"
         for t in r.turns { s += "\(t.id + 1). \(t.text) \(t.road) \(kmText(t.km))\(t.main ? "（主線）" : "")\(t.hook ? "（兩段式）" : "")\n" }
         Task {
@@ -709,12 +769,22 @@ struct RouteHome: View {
         await go("松山機場", 25.0631, 121.5519, nil)
         if let r = p.result, let t = r.turns.first(where: \.hook) ?? r.turns.first(where: \.isTurn) { tall = true; show(t); await nap(5); await SelfTest.shot("03turn"); tall = false }
         about = true; await nap(2); await SelfTest.shot("11about"); about = false; await nap(1)
+        p.via = [Place(name: "大安森林公園", detail: "台北市大安區", lat: 25.0297, lon: 121.5363), Place(name: "台北101", detail: "台北市信義區", lat: 25.0338, lon: 121.5645)]
+        await go("松山機場", 25.0631, 121.5519, "04via")
+        tall = true; await nap(2); await SelfTest.shot("05via"); tall = false
+        SelfTest.say("\(p.result?.vias.count == 2 ? "◯" : "✗") 畫面上加兩個中繼點：\(p.result.map { kmText($0.km) } ?? "沒有路線")")
+        p.liftVia(1); for _ in 0..<40 { await nap(0.5); if p.result != nil { break } }
+        SelfTest.say("\(p.result?.vias.first?.place.name == "台北101" ? "◯" : "✗") 第二個往前移：\(p.result?.vias.map(\.place.name).joined(separator: "、") ?? "")")
+        p.via = []
+        SelfTest.viaRoutes()
         await SelfTest.pictures()
         SelfTest.follow()
         await SelfTest.drive(nav)
         await SelfTest.long(nav)
+        await SelfTest.viaRide(nav)
         // 真的導航：起點選在別處，按「開始導航」要改從目前位置出發
         p.from = Place(name: "別的地方", detail: "", lat: 25.0520, lon: 121.5200)
+        p.via = [Place(name: "西門", detail: "", lat: 25.0421, lon: 121.5081)]
         await go("北門", 25.0471, 121.5113, nil)
         SelfTest.feeding = true
         if let r = p.result { begin(r, sim: false) }

@@ -11,10 +11,11 @@ struct NavTurn {
     let text: String, road: String, symbol: String
     let hook: Bool
     var end: Bool { type == 4 }
+    var via: Bool { type == Turn.via }
     /// 儀表內建圖示：遠、近（500 公尺內）
     var icon: (UInt8, UInt8) {
         switch type {
-        case 4: return (1, 2)
+        case 4, Turn.via: return (1, 2)      // 中繼點也用「目的地」圖示，官方在這台車上用過
         case 9: return (30, 31)
         case 10: return (23, 24)
         case 11: return (15, 16)
@@ -33,6 +34,7 @@ struct NavTurn {
 
 final class Track: @unchecked Sendable {
     let line: [CLLocationCoordinate2D], s: [Double], turns: [NavTurn], seconds: Double
+    let vias: [(place: Place, s: Double)]                       // 中繼點，從起點算幾公尺
     var total: Double { s[s.count - 1] }
     private static let skip: Set<Int> = [0, 1, 2, 3, 4, 5, 6, 7, 8, 17, 22, 25, 27, 28, 29, 37, 38]   // 出發、直走、匯入等，不用提示
 
@@ -42,6 +44,7 @@ final class Track: @unchecked Sendable {
         var a = [0.0]
         for i in 1..<l.count { a.append(a[i - 1] + Router.km(l[i - 1], l[i]) * 1000) }
         line = l; s = a; seconds = r.seconds
+        vias = r.vias.map { ($0.place, a[min($0.b, a.count - 1)]) }
         var t = r.turns.filter { !Self.skip.contains($0.type) && $0.b < a.count }.map { NavTurn(s: a[$0.b], type: $0.type, text: $0.text, road: $0.road, symbol: $0.symbol, hook: $0.hook) }
         t.append(NavTurn(s: a[a.count - 1], type: 4, text: "目的地", road: "", symbol: "flag.checkered", hook: false))
         turns = t
@@ -104,7 +107,8 @@ struct Follower {
         guard let m else { return .ok }
         gap = m.d
         let ahead = c != nil && m.s < t.total - 3 ? abs(Router.diff(c!, t.heading(m.s + 1, m.s + 14))) : 0, tol = 30 + min(f.acc, 40) * 0.6
-        let left = t.turns.contains { (12...16).contains($0.type) && abs($0.s - pos) < 70 }   // 左轉常要兩段式：先往前騎、再待轉，不算走錯
+        // 左轉常要兩段式：先往前騎、再待轉，不算走錯；到中繼點附近會找地方停，也放寬
+        let left = t.turns.contains { (12...16).contains($0.type) && abs($0.s - pos) < 70 || $0.via && abs($0.s - pos) < 100 }
         if c != nil, m.g > 125, v > 3, m.d < tol { wrong += 1 } else { wrong = 0 }
         if m.d > tol + (left ? 12 : 0) { bad += v <= 1.5 ? 0 : ahead > 35 ? 2 : 1 } else if ahead > 45, m.d > 16, v > 3, !left { bad += 1.5 } else {
             bad = 0

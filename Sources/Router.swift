@@ -10,15 +10,20 @@ struct Turn: Identifiable {
     let at: CLLocationCoordinate2D
     let main: Bool                       // 圖上機車道沒接好，暫時沿主線算
     let hook: Bool                       // 禁止直接左轉的路口，要兩段式左轉
-    var isTurn: Bool { ![0, 1, 2, 3, 4, 5, 6, 7, 8, 22].contains(type) }
+    var isTurn: Bool { ![0, 1, 2, 3, 4, 5, 6, 7, 8, 22, Self.via].contains(type) }
+    static let via = 99                  // 中繼點
 }
+
+/// 中繼點：b＝在路線的第幾點，gap＝離最近的路幾公里
+struct Via { let place: Place, b: Int, gap: Double }
 
 struct RouteResult: Identifiable {
     let id = UUID()
     let km: Double, minutes: Int, seconds: Double, ms: Int
     let turns: [Turn]
     let line: [CLLocationCoordinate2D]
-    let shape: String
+    let shapes: [String]
+    let vias: [Via]
     let main: Bool, ferry: Bool
     let gapA: Double, gapB: Double       // 起點、終點離最近的路多遠（公里）
     var turnCount: Int { turns.filter(\.isTurn).count }
@@ -191,35 +196,65 @@ final class Router: @unchecked Sendable {
     }
     // ---- 以上照 map/plan.py ----
 
-    /// heading＝騎車中重算時的車頭方向
-    func route(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D, heading: Double? = nil) throws -> RouteResult {
-        let t0 = Date()
-        let (t, line) = try best(a, b, heading)
-        guard let g = t.legs.first else { throw Err("算路線失敗：沒有結果") }
-        let hooks = OfflineSearch.shared?.hooks ?? []
-        let turns = Self.tidy(g.maneuvers, line).enumerated().map { i, m -> Turn in
-            let p = line.indices.contains(m.b) ? line[m.b] : b
-            var hook = false
-            if [14, 15, 16].contains(m.type), line.indices.contains(m.b) {
-                let h = Self.bearing(Self.along(line, m.b, -1), p)
-                hook = hooks.contains { kmBetween(p.latitude, p.longitude, $0.lat, $0.lon) < 0.045 && ($0.dir < 0 || abs(Self.diff(h, $0.dir)) < 40) }
+    /// heading＝騎車中重算時的車頭方向；via＝依序經過的中繼點
+    func route(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D, heading: Double? = nil, via: [Place] = []) throws -> RouteResult {
+        let t0 = Date(), hooks = OfflineSearch.shared?.hooks ?? []
+        var line: [CLLocationCoordinate2D] = [], turns: [Turn] = [], shapes: [String] = [], vias: [Via] = []
+        var km = 0.0, sec = 0.0, main = false, ferry = false, from = a, head = heading
+        for (n, to) in (via.map(\.at) + [b]).enumerated() {
+            var part: (Resp.Trip, [CLLocationCoordinate2D])
+            do {
+                part = try best(from, to, head)
+                // 到中繼點以後照原方向往前走；要繞很遠才掉頭的話，就直接從中繼點往回走
+                if n > 0, let x = try? best(from, to, nil), part.0.summary.time > x.0.summary.time + 90 { part = x }
+            } catch {
+                if via.isEmpty { throw error }
+                throw Err("往「\(n < via.count ? via[n].name : "目的地")」：\(error.localizedDescription)")
             }
-            let (s, icon) = Self.words(m.type, m.exit)
-            return Turn(id: i, type: m.type, b: m.b, text: s, road: Self.road(m.names), symbol: icon, km: m.km, at: p, main: m.main, hook: hook)
+            let (t, l) = part
+            guard let g = t.legs.first, let last = l.last else { throw Err("算路線失敗：沒有結果") }
+            let off = max(0, line.count - 1)
+            line += line.isEmpty ? l : Array(l.dropFirst())
+            var ms = Self.tidy(g.maneuvers, l)
+            if n > 0, let s = ms.first, let v = turns.popLast() {   // 中繼點到下一個彎的距離，寫在中繼點那一行
+                let back = head.map { l.count > 1 && abs(Self.diff($0, Self.bearing(l[0], Self.along(l, 0, 1)))) > 120 } ?? false
+                turns.append(Turn(id: v.id, type: v.type, b: v.b, text: back ? "中繼點，之後往回走" : v.text, road: v.road, symbol: v.symbol, km: s.km, at: v.at, main: s.main, hook: false))
+                ms.removeFirst()
+            }
+            for m in ms {
+                let p = l.indices.contains(m.b) ? l[m.b] : to
+                if n < via.count, (4...6).contains(m.type) {
+                    turns.append(Turn(id: turns.count, type: Turn.via, b: off + m.b, text: "中繼點", road: via[n].name, symbol: "mappin", km: 0, at: p, main: false, hook: false))
+                    continue
+                }
+                var hook = false
+                if [14, 15, 16].contains(m.type), l.indices.contains(m.b) {
+                    let h = Self.bearing(Self.along(l, m.b, -1), p)
+                    hook = hooks.contains { kmBetween(p.latitude, p.longitude, $0.lat, $0.lon) < 0.045 && ($0.dir < 0 || abs(Self.diff(h, $0.dir)) < 40) }
+                }
+                let (w, icon) = Self.words(m.type, m.exit)
+                turns.append(Turn(id: turns.count, type: m.type, b: off + m.b, text: w, road: Self.road(m.names), symbol: icon, km: m.km, at: p, main: m.main, hook: hook))
+            }
+            if n < via.count { vias.append(Via(place: via[n], b: line.count - 1, gap: Self.km(to, last))) }
+            km += t.summary.length; sec += t.summary.time; shapes.append(g.shape)
+            main = main || t.summary.has_toll ?? false; ferry = ferry || t.summary.has_ferry ?? false
+            from = last; head = l.count > 1 ? Self.bearing(Self.along(l, l.count - 1, -1), last) : nil
         }
-        return RouteResult(km: t.summary.length, minutes: max(1, Int((t.summary.time / 60).rounded())), seconds: t.summary.time, ms: Int(Date().timeIntervalSince(t0) * 1000),
-                           turns: turns, line: line, shape: g.shape, main: t.summary.has_toll ?? false, ferry: t.summary.has_ferry ?? false,
+        return RouteResult(km: km, minutes: max(1, Int((sec / 60).rounded())), seconds: sec, ms: Int(Date().timeIntervalSince(t0) * 1000),
+                           turns: turns, line: line, shapes: shapes, vias: vias, main: main, ferry: ferry,
                            gapA: line.first.map { Self.km(a, $0) } ?? 0, gapB: line.last.map { Self.km(b, $0) } ?? 0)
     }
 
     /// 路線經過的道路編號，回報問題時用
     func ways(_ r: RouteResult) -> String {
-        let rq: [String: Any] = ["encoded_polyline": r.shape, "shape_match": "edge_walk", "costing": "motorcycle", "costing_options": Self.options,
-                                 "filters": ["attributes": ["edge.way_id"], "action": "include"]]
-        guard let s = try? engine().traceAttributes(rawRequest: try json(rq)),
-              let j = try? JSONSerialization.jsonObject(with: Data(s.utf8)) as? [String: Any], let es = j["edges"] as? [[String: Any]] else { return "讀不到" }
         var o: [Int] = []
-        for e in es { if let w = (e["way_id"] as? NSNumber)?.intValue, o.last != w { o.append(w) } }
+        for shape in r.shapes {
+            let rq: [String: Any] = ["encoded_polyline": shape, "shape_match": "edge_walk", "costing": "motorcycle", "costing_options": Self.options,
+                                     "filters": ["attributes": ["edge.way_id"], "action": "include"]]
+            guard let s = try? engine().traceAttributes(rawRequest: try json(rq)),
+                  let j = try? JSONSerialization.jsonObject(with: Data(s.utf8)) as? [String: Any], let es = j["edges"] as? [[String: Any]] else { return "讀不到" }
+            for e in es { if let w = (e["way_id"] as? NSNumber)?.intValue, o.last != w { o.append(w) } }
+        }
         return o.prefix(400).map(String.init).joined(separator: ",")
     }
 
