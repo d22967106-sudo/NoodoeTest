@@ -97,7 +97,7 @@ enum Painter {
         while !a.end, !a.via, count < 3, j + 1 < t.turns.count, !t.turns[j + 1].end, !t.turns[j + 1].via, t.turns[j + 1].s - last <= join, t.turns[j + 1].s - s <= join * 1.7 { j += 1; last = t.turns[j].s; count += 1 }
         let from = i > 0 ? t.turns[i - 1].s + 3 : 0
         let up = s > 8 ? t.heading(max(s - 32, min(from, s - 7)), s - 2) : t.heading(s, s + 20), c0 = t.point(s)
-        var v = Lens(c0, up: up, mpp: least / half, o: CGPoint(x: half, y: half), n: n)
+        var v = Lens(c0, up: up, mpp: least / half, o: CGPoint(x: half, y: half + (a.end || a.via ? 44 : 0)), n: n)      // 圖釘在點的上方，往下移才放得下
         if last > s {   // 連續彎：縮放到全部放得下
             let w = Lens(c0, up: up, mpp: 1, o: .zero, n: n), q = t.part(s - least * 0.35, last + least * 0.45).map { w.px($0) }
             let xs = q.map(\.x), ys = q.map(\.y), cx = (xs.min()! + xs.max()!) / 2, cy = (ys.min()! + ys.max()!) / 2
@@ -192,7 +192,7 @@ enum Painter {
         let k = night ? Skin.night : Skin.day
         return png(265, 92) { c in
             bar(c, CGRect(x: 18, y: 24, width: 229, height: 62), 31, k.arrow)
-            if let then, let q = shape(then) {
+            if let then, word.count < 5, let q = shape(then) {
                 text(word, 100, 54, 44, k.rim, .bold, 118)
                 bar(c, CGRect(x: 164, y: 33, width: 74, height: 44), 22, k.rim)
                 glyph(c, q, 201, 55, 0.27, k.arrow, 27)
@@ -412,7 +412,7 @@ enum Painter {
     }
     private static func text(_ s: String, _ x: Double, _ y: Double, _ size: Double, _ col: UIColor, _ weight: UIFont.Weight, _ most: Double = 460) {
         var a: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: size, weight: weight), .foregroundColor: col], z = (s as NSString).size(withAttributes: a)
-        if z.width > most { a[.font] = UIFont.systemFont(ofSize: max(size * 0.62, size * most / z.width), weight: weight); z = (s as NSString).size(withAttributes: a) }   // 太長先縮小，再不行就截掉
+        if z.width > most { a[.font] = UIFont.systemFont(ofSize: max(size * 0.62, size * most / z.width * 0.98), weight: weight); z = (s as NSString).size(withAttributes: a) }   // 太長先縮小，再不行就截掉
         var t = s
         while z.width > most, t.count > 2 { t = String(t.dropLast(2)) + "…"; z = (t as NSString).size(withAttributes: a) }
         (t as NSString).draw(at: CGPoint(x: x - z.width / 2, y: y - z.height / 2), withAttributes: a)

@@ -8,6 +8,28 @@ import Combine
 enum SelfTest {
     static let env = ProcessInfo.processInfo.environment
     static func say(_ s: String) { print("T| " + s); fflush(stdout) }
+    /// 測試中途不見時，印出是誰叫它結束、當下跑到哪一行
+    static func watchEnd() {
+        let n = 1 << 17
+        var st = stack_t(ss_sp: malloc(n), ss_size: n, ss_flags: 0)
+        sigaltstack(&st, nil)
+        for s in [SIGILL, SIGTRAP, SIGABRT, SIGSEGV, SIGBUS, SIGFPE, SIGSYS, SIGTERM, SIGHUP, SIGPIPE, SIGINT, SIGXCPU] {
+            var a = sigaction()
+            a.__sigaction_u.__sa_handler = { n in SelfTest.trace("✗ 收到訊號 \(n)"); signal(n, SIG_DFL); raise(n) }
+            a.sa_flags = Int32(SA_ONSTACK)
+            sigaction(s, &a, nil)
+        }
+        atexit { SelfTest.trace("結束（exit）") }
+        NSSetUncaughtExceptionHandler { e in SelfTest.trace("✗ 例外 \(e.name.rawValue)：\(e.reason ?? "")"); print(e.callStackSymbols.joined(separator: "\n")); fflush(stdout) }
+    }
+    static func trace(_ s: String) {
+        var b = [UnsafeMutableRawPointer?](repeating: nil, count: 48)
+        let c = backtrace(&b, 48)
+        let m = "T| \(s)，主執行緒 \(pthread_main_np())\n"
+        _ = m.withCString { write(1, $0, strlen($0)) }
+        backtrace_symbols_fd(&b, c, 1)
+        usleep(400_000)
+    }
 
     static var offline = false
     static var query: String?

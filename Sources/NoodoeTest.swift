@@ -11,6 +11,7 @@ struct NoodoeTestApp: App {
     init() {
         Tea.apply()
         #if targetEnvironment(simulator)
+        SelfTest.watchEnd()
         let port: MeterPort = FakeMeter.shared
         #else
         let port: MeterPort = RealPort()
