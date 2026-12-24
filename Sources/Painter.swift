@@ -46,13 +46,13 @@ extension UIColor {
 
 /// 白天奶茶色、晚上深咖啡色
 struct Skin {
-    let water, land, green, edge, road, fast, route, arrow, rim, pin, page, ink, sub, line, out: UIColor
+    let water, land, green, edge, road, fast, route, arrow, rim, pin, page, ink, sub, line, out, trim: UIColor      // pin＝目的地圖釘（奶茶色），trim＝它的邊
     private init(_ v: [UInt32]) {
         let c = v.map { UIColor(hex: $0) }
-        water = c[0]; land = c[1]; green = c[2]; edge = c[3]; road = c[4]; fast = c[5]; route = c[6]; arrow = c[7]; rim = c[8]; pin = c[9]; page = c[10]; ink = c[11]; sub = c[12]; line = c[13]; out = c[14]
+        water = c[0]; land = c[1]; green = c[2]; edge = c[3]; road = c[4]; fast = c[5]; route = c[6]; arrow = c[7]; rim = c[8]; pin = c[9]; page = c[10]; ink = c[11]; sub = c[12]; line = c[13]; out = c[14]; trim = c[15]
     }
-    static let day = Skin([0xC4D8DE, 0xEEDFCC, 0xDDDCB4, 0xD9C3A8, 0xFFFFFF, 0xE3CDB3, 0xE0A468, 0x6E3209, 0xFFFBF5, 0xB4483A, 0xFBF6EF, 0x3A2618, 0x7D6450, 0xE5D3BF, 0xFFFFFF])
-    static let night = Skin([0x1D2B30, 0x2B1D13, 0x2F2B18, 0x1A100A, 0x5A4230, 0x412E20, 0x9A5B28, 0xFFD08F, 0x1A100A, 0xFF9C7A, 0x1C110A, 0xFFF3E2, 0xC9AB8C, 0x4A3524, 0x000000])
+    static let day = Skin([0xC4D8DE, 0xEEDFCC, 0xDDDCB4, 0xD9C3A8, 0xFFFFFF, 0xE3CDB3, 0xE0A468, 0x6E3209, 0xFFFBF5, 0xC4935F, 0xFBF6EF, 0x3A2618, 0x7D6450, 0xE5D3BF, 0xFFFFFF, 0x6E3209])
+    static let night = Skin([0x1D2B30, 0x2B1D13, 0x2F2B18, 0x1A100A, 0x5A4230, 0x412E20, 0x9A5B28, 0xFFD08F, 0x1A100A, 0xEBC9A0, 0x1C110A, 0xFFF3E2, 0xC9AB8C, 0x4A3524, 0x000000, 0x1A100A])
 }
 
 /// 把經緯度換成圖上的點；up＝圖的上方是哪個方向（度），mpp＝一點幾公尺，o＝at 在圖上的位置
@@ -135,7 +135,7 @@ enum Painter {
             stroke(c, way, w + 11, k.edge); stroke(c, way, w + 6, k.route)
             if a.end || a.via {
                 let p = a.end ? end : here, z = 3.5
-                pin(c, p, k, z, a.via ? k.arrow : k.pin, a.via ? 8.6 : 5)
+                pin(c, p, k, z, a.via ? k.arrow : nil, a.via ? 8.6 : 5)
                 if a.via { text("\(no)", p.x, p.y - 24 * z, 44, k.arrow, .heavy) }
             } else {
                 arrow(c, tip, k, w)
@@ -248,7 +248,7 @@ enum Painter {
             else { ground(c, v, k, 2, 4, [0: 1.5, 1: 2]) }
             let q = clean(t.part(pos, t.total).map { v.px($0) })
             stroke(c, q, 13, k.rim); stroke(c, q, 8.5, k.arrow)
-            for x in t.vias where x.s > pos { pin(c, v.px(t.point(x.s)), k, 0.95) }
+            for x in t.vias where x.s > pos { pin(c, v.px(t.point(x.s)), k, 0.95, k.arrow) }
             pin(c, v.px(t.point(t.total)), k, 1.5)
         }
     }
@@ -259,7 +259,7 @@ enum Painter {
             ground(c, v, k, 0, 3, [1: 15, 2: 13, 3: 11, 4: 8, 5: 4, 0: 12])
             let q = clean(t.part(pos - 700, pos + 1200).map { v.px($0) })
             stroke(c, q, 19, k.rim); stroke(c, q, 13, k.arrow)
-            for x in t.vias where x.s > pos - 50 && x.s < pos + 1200 { pin(c, v.px(t.point(x.s)), k, 1.2) }
+            for x in t.vias where x.s > pos - 50 && x.s < pos + 1200 { pin(c, v.px(t.point(x.s)), k, 1.2, k.arrow) }
             if t.total - pos < 1200 { pin(c, v.px(t.point(t.total)), k, 1.5) }
         }
     }
@@ -403,11 +403,14 @@ enum Painter {
         if let rim { stroke(c, body, w + edge * 2, rim); head(edge, rim) }
         stroke(c, body, w, col); head(0, col)
     }
+    /// 圖釘。沒給顏色＝目的地：奶茶色，多一圈深色邊，在淺色地圖上才清楚；中繼點用箭頭的顏色
     private static func pin(_ c: CGContext, _ p: CGPoint, _ k: Skin, _ z: Double, _ col: UIColor? = nil, _ hole: Double = 5) {
         let o = CGPoint(x: p.x, y: p.y - 24 * z), b = CGMutablePath()
         b.addArc(center: o, radius: 13 * z, startAngle: .pi * 5 / 6, endAngle: .pi / 6, clockwise: false)
         b.addLine(to: p); b.closeSubpath()
-        c.addPath(b); c.setFillColor((col ?? k.pin).cgColor); c.setStrokeColor(k.rim.cgColor); c.setLineWidth(2.5 * z); c.setLineJoin(.round); c.drawPath(using: .fillStroke)
+        c.setLineJoin(.round)
+        if col == nil { c.addPath(b); c.setStrokeColor(k.rim.cgColor); c.setLineWidth(4.3 * z); c.strokePath() }
+        c.addPath(b); c.setFillColor((col ?? k.pin).cgColor); c.setStrokeColor((col == nil ? k.trim : k.rim).cgColor); c.setLineWidth((col == nil ? 1.7 : 2.5) * z); c.drawPath(using: .fillStroke)
         c.setFillColor(k.rim.cgColor); c.fillEllipse(in: CGRect(x: o.x - hole * z, y: o.y - hole * z, width: hole * 2 * z, height: hole * 2 * z))
     }
     private static func text(_ s: String, _ x: Double, _ y: Double, _ size: Double, _ col: UIColor, _ weight: UIFont.Weight, _ most: Double = 460) {
