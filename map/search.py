@@ -3,6 +3,8 @@ import math, re, sqlite3, struct, zlib
 from twlib import norm, norm_addr
 ALIAS = {'小七': '7eleven', '711': '7eleven', '7-11': '7eleven', '7-eleven': '7eleven', '統一超商': '7eleven', '中油': '台灣中油'}
 KIND = {'加油站': '加油站', '超商': '便利商店', '便利商店': '便利商店', '廁所': '廁所', '停車場': '停車場', '機車行': '機車行', '醫院': '醫院', '警察局': '警察局', '藥局': '藥局'}
+LAND = {'地名', '自然景點', '景點', '湖潭', '古蹟', '車站', '學校', '市場夜市'}
+COMMON = set('溫泉 夜市 市場 公園 老街 步道 瀑布 沙灘 燈塔 圖書館 國小 國中 民宿 露營區 觀景台'.split())
 def km(a, b, c, d): return math.hypot((a - c) * 110.57, (b - d) * 111.32 * math.cos(math.radians(a)))
 class Search:
     def __init__(s, path):
@@ -48,8 +50,10 @@ class Search:
                 if ids is None or d in ids:
                     m = match(k, x)
                     if i not in c or m > c[i][0]: c[i] = (m, n, kd, w, d, la, lo)
-        add(q); chain = sum(v[0] >= 50 and v[2] in ('便利商店', '加油站', '超市', '商店', '餐廳', '咖啡飲料', '銀行', '郵局', '藥局') for v in c.values()) > 15  # 連鎖店：近的優先
+        add(q); same = [v for v in c.values() if v[0] == 100]; spot = any(v[2] in LAND for v in same)  # 名字完全一樣的；spot＝是地標
+        chain = not spot and sum(v[0] >= 50 and v[2] in ('便利商店', '加油站', '超市', '商店', '餐廳', '咖啡飲料', '銀行', '郵局', '藥局') for v in c.values()) > 15  # 連鎖店：近的優先
+        near = q in COMMON or (not chain and not spot and not any(v[3] >= 45 for v in same) and sum(v[0] >= 40 for v in c.values()) > 25)  # 一般名詞也是近的優先
         rest, ids = s.region(q)
         if ids and rest != q: add(rest, ids)
-        return [out(150 - far(la, lo) if chain and m >= 50 else m + .6 * w - 9 * math.log10(1 + far(la, lo)), n, kd, d, la, lo) for m, n, kd, w, d, la, lo in c.values()]
+        return [out(150 - far(la, lo) if (chain and m >= 50) or (near and m >= 40) else m + .6 * w - 9 * math.log10(1 + far(la, lo)), n, kd, d, la, lo) for m, n, kd, w, d, la, lo in c.values()]
     def find(s, text, lat=23.9, lon=120.7, n=5): return sorted(s.address(text) + s.places(text, lat, lon), key=lambda x: -x[0])[:n]
