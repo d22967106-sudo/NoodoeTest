@@ -31,6 +31,10 @@ final class Planner: NSObject, ObservableObject, CLLocationManagerDelegate {
         saved = Self.read("saved")
         recent = Self.read("recent")
         super.init()
+        let t = Self.read("trip")              // 上次導航到一半 App 被關掉：接回目的地和剩下的中繼點
+        to = t.first
+        via = Array(t.dropFirst())
+        UserDefaults.standard.removeObject(forKey: "trip")
         lm.delegate = self
         lm.desiredAccuracy = kCLLocationAccuracyBest
         lm.distanceFilter = 10
@@ -50,6 +54,7 @@ final class Planner: NSObject, ObservableObject, CLLocationManagerDelegate {
         lm.requestWhenInUseAuthorization()
         if here == nil, let x = lm.location { here = x.coordinate; stale = true }   // 室內沒網路時定位很慢，先用上次的位置
         lm.startUpdatingLocation()
+        if to != nil, result == nil, !busy { go() }
     }
 
     func rest() { lm.stopUpdatingLocation() }
@@ -80,6 +85,12 @@ final class Planner: NSObject, ObservableObject, CLLocationManagerDelegate {
     }
 
     func clear() { from = nil; to = nil; via = []; go() }
+    /// 騎到一半結束：留下還沒到的中繼點，從現在的位置重算
+    func again(_ left: [Place]) {
+        guard to != nil else { return }
+        via = left; from = nil; here = nil; result = nil
+        start()
+    }
 
     static let mostVia = 5
     func addVia(_ x: Place) {
@@ -431,6 +442,7 @@ struct RouteHome: View {
             if hidden { Tea.page } else if d.ready { main } else { DownloadView(d: d) }
         }
         .onReceive(nav.$on) { on in   // 導航時收掉後面的地圖，省電省記憶體
+            if !on, hidden, !nav.sim, !nav.done { p.again(nav.todo) }
             if hidden != on { hidden = on }
             if on { p.rest() }
         }
@@ -739,7 +751,12 @@ struct RouteHome: View {
         let t0 = Date()
         await nap(1)
         SelfTest.say(String(format: "主執行緒延遲 %.1f 秒", -t0.timeIntervalSinceNow - 1))
-        if d.ready { await nap(3); await SelfTest.shot("12again"); SelfTest.say("完成"); exit(0) }
+        if d.ready {   // 上一次是在導航中被關掉的
+            for _ in 0..<60 { await nap(0.5); if p.result != nil { break } }
+            let left = p.result?.vias.map(\.place.name) ?? []
+            SelfTest.say("\(p.to?.name == "松山機場" && left == ["台北101"] ? "◯" : "✗") 導航中 App 被關掉，再打開：目的地 \(p.to?.name ?? "無")，剩下的中繼點 \(left.joined(separator: "、"))")
+            await nap(3); await SelfTest.shot("12again"); SelfTest.say("完成"); exit(0)
+        }
         if SelfTest.env["NT_QUICK"] != nil {   // 只測「從 0.9 升級」和各畫面
             await d.download()
             d.pretend09()
@@ -789,6 +806,20 @@ struct RouteHome: View {
         SelfTest.feeding = true
         if let r = p.result { begin(r, sim: false) }
         await SelfTest.miss(nav)
+        SelfTest.say("\(p.to == nil && p.via.isEmpty ? "◯" : "✗") 走完以後回到「要去哪裡」")
+        // 停在第一個中繼點旁邊熄火、再騎到一半結束：只剩第二個；再開始導航，導航中 App 被關掉
+        p.via = [Place(name: "西門", detail: "", lat: 25.0421, lon: 121.5081), Place(name: "台北101", detail: "", lat: 25.0338, lon: 121.5645)]
+        await go("松山機場", 25.0631, 121.5519, nil)
+        if let r = p.result { begin(r, sim: false) }
+        await SelfTest.parked(nav)
+        nav.stop()
+        await nap(1)
+        for _ in 0..<60 { await nap(0.5); if p.result != nil { break } }
+        SelfTest.say("\(p.via.map(\.name) == ["台北101"] && p.result?.vias.count == 1 ? "◯" : "✗") 騎到一半結束：剩下的中繼點 \(p.via.map(\.name).joined(separator: "、"))")
+        await nap(8)
+        if let r = p.result { begin(r, sim: false) }
+        for _ in 0..<60 { await nap(0.5); if nav.on { break } }
+        await nap(3)
         SelfTest.say("完成")
         exit(0)
     }

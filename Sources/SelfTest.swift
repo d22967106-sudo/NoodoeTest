@@ -348,18 +348,62 @@ enum SelfTest {
 
     /// 中繼點的路線：照順序經過、距離對得起來、接縫沒有斷
     @MainActor static func viaRoutes() {
-        let a = CLLocationCoordinate2D(latitude: 25.0478, longitude: 121.5170), z = CLLocationCoordinate2D(latitude: 24.8016, longitude: 120.9717)
-        let v = [("板橋車站", 25.0143, 121.4637), ("桃園車站", 24.9893, 121.3133), ("中壢車站", 24.9537, 121.2257)].map { Place(name: $0.0, detail: "", lat: $0.1, lon: $0.2) }
+        func at(_ x: (Double, Double)) -> CLLocationCoordinate2D { .init(latitude: x.0, longitude: x.1) }
+        func spot(_ n: String, _ la: Double, _ lo: Double) -> Place { Place(name: n, detail: "", lat: la, lon: lo) }
+        let a = at((25.0478, 121.5170)), z = at((24.8016, 120.9717)), ban = spot("板橋車站", 25.0143, 121.4637), v = [ban, spot("桃園車站", 24.9893, 121.3133), spot("中壢車站", 24.9537, 121.2257)]
         guard let r = try? Router.shared.route(a, z, via: v) else { say("✗ 中繼點路線算不出來"); return }
         var sum = 0.0, p = a
         for q in v.map(\.at) + [z] { sum += (try? Router.shared.route(p, q))?.km ?? 1e6; p = q }
-        let names = r.turns.filter { $0.type == Turn.via }.map(\.road), order = zip(r.turns, r.turns.dropFirst()).allSatisfy { $0.b <= $1.b }
+        let names = r.turns.filter { $0.type == Turn.via }.map(\.road), t = Track(r)
+        var order = true
+        for i in r.turns.indices.dropFirst() where r.turns[i].b < r.turns[i - 1].b { order = false }
         let far = r.vias.map { Router.km(r.line[$0.b], $0.place.at) * 1000 }.max() ?? 1e6, steps = r.turns.reduce(0.0) { $0 + $1.km }
-        let t = Track(r), near = r.vias.map { Router.km(r.line[$0.b], r.line[min($0.b + 1, r.line.count - 1)]) }.max() ?? 1e6
-        let ok = names == v.map(\.name) && order && far < 120 && near < 0.6 && abs(steps - r.km) < 0.5 && r.km < sum + 4 && t.vias.count == 3 && abs(t.total / 1000 - r.km) < 1
+        let jump = r.vias.map { v -> Double in v.b + 1 < r.line.count ? Router.km(r.line[v.b], r.line[v.b + 1]) : 0 }.max() ?? 1e6
+        var ok = names == v.map(\.name) && order && t.vias.count == 3
+        if far > 120 || jump > 0.6 || abs(steps - r.km) > 0.5 || r.km > sum + 4 || abs(t.total / 1000 - r.km) > 1 { ok = false }
         say(String(format: "%@ 三個中繼點 %@：%.1f 公里（一段一段算 %.1f），各步相加 %.1f，離中繼點最遠 %.0f 公尺，%d 毫秒", ok ? "◯" : "✗", names.joined(separator: "、"), r.km, sum, steps, far, r.ms))
         say("中繼點前後：" + r.turns.enumerated().filter { i, x in x.type == Turn.via || (i > 0 && r.turns[i - 1].type == Turn.via) }.map { "\($1.text) \($1.road) \(kmText($1.km))" }.joined(separator: "｜"))
-        do { _ = try Router.shared.route(a, z, via: [Place(name: "綠島", detail: "", lat: 22.6620, lon: 121.4900)]); say("✗ 到不了的中繼點沒有說") } catch { say("◯ 到不了的中繼點：\(error.localizedDescription)") }
+        do { _ = try Router.shared.route(a, z, via: [spot("綠島", 22.6620, 121.4900)]); say("✗ 到不了的中繼點沒有說") } catch { say("◯ 到不了的中繼點：\(error.localizedDescription)") }
+        // 同一個地方連選兩次、去回都選、和目的地一樣
+        for (n, w) in [("連選兩次", [ban, ban]), ("去回都選", [ban, v[1], ban]), ("和目的地一樣", [spot("新竹車站", z.latitude, z.longitude)])] {
+            let q = try? Router.shared.route(a, z, via: w), c = q.map { Track($0).vias.count } ?? 0
+            say("\(c == w.count ? "◯" : "✗") 中繼點\(n)：\(q.map { kmText($0.km) } ?? "算不出來")，\(c) 個")
+        }
+        // 到中繼點再原路折返：來回同一條路，位置不能認錯
+        var rnd = Rnd()
+        for (n, a, m, z) in [("福隆→三貂角燈塔→頭城", (25.0160, 121.9447), (25.0076, 122.0018), (24.8590, 121.8227)), ("士林→擎天崗→淡水", (25.0935, 121.5262), (25.1667, 121.5740), (25.1678, 121.4456))] {
+            guard let r = try? Router.shared.route(at(a), at(z), via: [spot("折返點", m.0, m.1)]) else { say("✗ \(n) 算不出來"); continue }
+            let t = Track(r), s = t.vias[0].s
+            var same = 0.0
+            while same < 3000, Router.km(t.point(s - same - 20), t.point(s + same + 20)) < 0.015 { same += 20 }
+            var f = Follower(t), g = Drive(t), now = 0.0, worst = 0.0, off = 0
+            while g.s < t.total - 1, now < 9000 {
+                now += 1
+                var q = g.step(now, 1)
+                q.at.latitude += rnd.gauss(4) / 110570; q.at.longitude += rnd.gauss(4) / 101000
+                q.acc = 4 + 8 * rnd.next(); q.course = q.course.map { $0 + rnd.gauss(6) }
+                if f.feed(q) == .off { off += 1 }
+                if abs(g.s - s) < max(600, same) { worst = max(worst, abs(f.now(now) - g.s)) }
+            }
+            say(String(format: "%@ %@：%.1f 公里，折返後同一條路 %.0f 公尺，附近位置最多差 %.0f 公尺，誤判走錯 %d 次，%@", off == 0 && worst < 100 ? "◯" : "✗", n, r.km, same, worst, off, r.turns.first { $0.type == Turn.via }?.text ?? ""))
+        }
+    }
+
+    /// 停在中繼點旁邊：停紅燈不算到，熄火才算，並從那裡算下一段
+    @MainActor static func parked(_ v: Navigator) async {
+        let m = FakeMeter.shared
+        guard await until(20, "開始導航", { v.on && v.todo.count == 2 }), let t = v.road, let q = t.vias.first else { return }
+        var s = 0.0
+        func feed(_ sp: Double) { v.got(Fix(at: t.point(s), acc: 8, speed: sp, course: sp > 1 ? t.heading(s - 4, s + 1) : nil, time: Date().timeIntervalSinceReferenceDate)) }
+        func stay(_ n: Int) async { for _ in 0..<n { feed(0); await nap(1) } }
+        _ = await until(15, "儀表導航中") { v.meter.phase == .running }
+        while s < q.s - 160 { s += 50; feed(25); await nap(0.4) }
+        await stay(30)
+        let red = v.todo.count
+        m.key = false; await stay(10)
+        say("\(red == 2 && v.todo.count == 1 && v.road?.vias.count == 1 ? "◯" : "✗") 離中繼點約 110 到 160 公尺：停紅燈 30 秒還剩 \(red) 個，熄火後剩 \(v.todo.count) 個，新路線的中繼點 \(v.road?.vias.count ?? -1) 個")
+        m.key = true; await stay(8)
+        say("\(v.meter.phase == .running ? "◯" : "✗") 再發動：儀表 \(v.meter.phase.text)")
     }
 
     /// 模擬騎一趟有兩個中繼點的：第一個經過後自動接下一段，第二個跳過

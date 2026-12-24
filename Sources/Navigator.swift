@@ -51,7 +51,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
     private var picKey = "", painting = false
     private var ran = false, parkAt: Double?       // 儀表曾經在導航；什麼時候熄火或斷線
     @Published private(set) var todo: [Place] = []  // 還沒到的中繼點
-    private var passedAt = 0.0, passedName = ""
+    private var passedAt = 0.0, passedName = "", beside = false, redo = false   // beside＝到過旁邊；redo＝中繼點變了，要重算
     private var rest = 0.0, tickAt = 0.0           // 休息了多久，估到達時間時要扣掉
     #if targetEnvironment(simulator)
     var forceNight: Bool?
@@ -80,7 +80,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         paused = false; rate = 1; done = false; picture = nil; picKey = ""
         lastFix = nil; fixes = 0; rerouting = false; nextReroute = 0; tries = 0; halt = nil; stillAt = nil; nightAt = 0; ran = false; parkAt = nil
         began = Date(); passed = 0; rest = 0; tickAt = 0
-        todo = r.vias.map(\.place); passedAt = 0
+        todo = r.vias.map(\.place); passedAt = 0; beside = false; redo = false
         use(Track(r))
         drive = sim ? Drive(track!) : nil
         meter.log("▶️ \(sim ? "模擬行駛" : "開始導航")：\(kmText(r.km))、\(r.turnCount) 個轉彎、中繼點 \(r.vias.count) 個、路線圖 \(Int(Self.early)) 公尺前顯示、畫圖資料 \(DrawData.shared.ready ? "有" : "沒有")")
@@ -93,6 +93,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         lm.startUpdatingLocation()
         UIApplication.shared.isIdleTimerDisabled = true
         on = true
+        keep(true)
         meter.hurry = true
         let old = ending
         loop = Task {
@@ -108,28 +109,47 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
 
     private func use(_ t: Track) { track = t; f = Follower(t); no += 1 }
 
+    // MARK: 中繼點
     /// 不去下一個中繼點了，直接從現在的位置重算
     func skip() {
-        guard on, !done, let p = todo.first, let x = lastFix else { return }
-        todo.removeFirst()
+        guard on, !done, let x = lastFix, let p = todo.first else { return }
+        todo.removeFirst(); beside = false; redo = true; nextReroute = 0
         meter.log("⏭ 跳過中繼點「\(p.name)」，還有 \(todo.count) 個")
-        nextReroute = 0
+        keep(true)
         reroute(x)
     }
-
-    /// 到中繼點了沒：騎過那個位置、離它 60 公尺內，或在 150 公尺內停了半分鐘
+    /// 下一個中繼點。路線算好以後 todo 只會從前面減少，所以從後面數
+    private func nextVia(_ t: Track) -> (place: Place, s: Double)? { todo.isEmpty || todo.count > t.vias.count ? nil : t.vias[t.vias.count - todo.count] }
+    /// 離下一個中繼點幾公尺（直線）
+    private var viaGap: Double {
+        guard let p = todo.first, let x = lastFix, x.acc < 65 else { return 1e9 }
+        return Router.km(x.at, p.at) * 1000
+    }
+    private func reached(_ how: String) {
+        let p = todo.removeFirst()
+        beside = false; passedAt = clock(); passedName = p.name
+        meter.log("📌 到中繼點「\(p.name)」\(how)，還有 \(todo.count) 個")
+        keep(true)
+    }
+    /// 到中繼點了沒：沿路線騎過去；或在 200 公尺內熄火、停了 3 分鐘（紅燈沒這麼久），離開時從停的地方算下一段。還沒出發不算
     private func passVia(_ track: Track, _ pos: Double, _ now: Double) {
-        guard let p = todo.first else { return }
-        let s = track.vias.first { $0.place == p }?.s, m = lastFix.map { $0.acc < 50 ? Router.km($0.at, p.at) * 1000 : 1e9 } ?? 1e9
-        guard s.map({ pos > $0 - 15 }) ?? false || m < 60 || m < 150 && now - (stillAt ?? now) > 30 else { return }
-        todo.removeFirst(); passedAt = now; passedName = p.name
-        meter.log("📌 到中繼點「\(p.name)」，還有 \(todo.count) 個")
+        guard let n = nextVia(track) else { return }
+        let m = viaGap
+        if m < 60 { beside = true }
+        if pos > n.s - 15 { reached("") } else if m < 200, passed + pos > 100, parkAt != nil || now - (stillAt ?? now) > 180 { redo = true; reached("附近") }
+    }
+    /// 沒走完的行程先記著：App 被關掉後再打開，目的地和剩下的中繼點都還在
+    private func keep(_ go: Bool) {
+        guard !sim, let to else { return }
+        let d = try? JSONEncoder().encode([to] + todo)
+        UserDefaults.standard.set(go ? d : nil, forKey: "trip")
     }
 
     /// 使用者按結束
     func stop() {
         guard on else { return }
         meter.log("⏹ 結束導航")
+        keep(false)
         quiet()
         on = false
         ending = Task { await meter.finish([(104, 1)]) }
@@ -146,6 +166,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
 
     private func arrive() {
         meter.log("🏁 到達")
+        keep(false)
         done = true
         show = Show(symbol: "flag.checkered", dist: "到了", text: to?.name ?? "目的地")
         UIApplication.shared.isIdleTimerDisabled = false
@@ -173,16 +194,18 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
     func got(_ x: Fix) {
         guard on, !done, f != nil, clock() - x.time < 10 else { return }
         lastFix = x; fixes += 1
-        if f!.feed(x) == .off { reroute(x) }
+        let off = f!.feed(x) == .off
+        if off, beside, viaGap < 150 { reached("旁邊") }      // 到過旁邊才離開路線，就當作去過了
+        if off || redo { reroute(x) }
     }
 
     /// 走錯路：從現在的位置、順著車頭方向重算
     private func reroute(_ x: Fix) {
         let now = clock()
-        guard !rerouting, now >= nextReroute, parkAt == nil || now - parkAt! < 180, let to else { return }
+        guard !rerouting, now >= nextReroute, redo || parkAt == nil || now - parkAt! < 180, let to else { return }
         rerouting = true; tries += 1
         nextReroute = now + [8, 12, 20, 30][min(tries - 1, 3)]      // 一直接不上時，慢慢拉長間隔
-        meter.log(String(format: "↩️ 偏離路線 %.0f 公尺，重新規劃", f?.gap ?? 0))
+        meter.log(redo ? "↪️ 中繼點變了，重新規劃" : String(format: "↩️ 偏離路線 %.0f 公尺，重新規劃", f?.gap ?? 0))
         meter.reload(101)
         #if targetEnvironment(simulator)
         trace?("reroute")
@@ -199,6 +222,8 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
                 if var g = f { passed += g.now(clock()); g = Follower(n); _ = g.feed(v); f = g }
                 track = n; no += 1; picKey = ""; halt = nil
                 if drive != nil { drive = Drive(n) }
+                redo = n.vias.count != todo.count      // 算到一半又到了或跳過一個
+                if redo { nextReroute = 0 }
                 meter.log(String(format: "✅ 新路線 %@，%.2f 秒", kmText(n.total / 1000), -t.timeIntervalSinceNow))
                 meter.reload(105)
                 try? await Task.sleep(nanoseconds: 500_000_000)
@@ -206,7 +231,6 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
                 meter.log("❌ 重新規劃失敗：\(e.localizedDescription)，先照原路線")
             }
             rerouting = false
-            if case .success(let n) = r, n.vias.map { $0.place } != todo, let v = lastFix { nextReroute = 0; reroute(v) }   // 算到一半又跳過或到了中繼點
         }
     }
 
@@ -225,7 +249,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         if meter.phase == .keyOff || (meter.phase == .noMeter && ran) {
             if parkAt == nil { parkAt = now }
             if now - parkAt! > 180, lm.desiredAccuracy != kCLLocationAccuracyHundredMeters { lm.desiredAccuracy = kCLLocationAccuracyHundredMeters; meter.log("💤 停車超過 3 分鐘，定位調粗省電") }
-            if now - parkAt! > 10800 { stop(); return }
+            if now - parkAt! > 10800 { stop(); keep(true); return }      // 過夜：隔天打開還是同一趟
         } else if parkAt != nil {
             parkAt = nil
             if lm.desiredAccuracy != kCLLocationAccuracyBest { lm.desiredAccuracy = kCLLocationAccuracyBest; meter.log("定位調回最準") }
@@ -310,7 +334,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         else if lost { s.note = "定位訊號弱，先用車速推算" }
         else if meter.forgotten { s.note = "儀表暫時不收圖，停車時會再請你按「同意」" }
         else if now - passedAt < 20 { s.note = "到中繼點「\(passedName)」了，接著往下一站" }
-        if let p = todo.first, let q = track.vias.first(where: { $0.place == p }) { s.via = "中繼點 \(p.name) \(kmText(max(0, q.s - pos) / 1000))" }
+        if let n = nextVia(track) { s.via = "中繼點 \(n.place.name) \(kmText(max(0, n.s - pos) / 1000))" }
         show = s
     }
 

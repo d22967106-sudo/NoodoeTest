@@ -238,7 +238,9 @@ final class Router: @unchecked Sendable {
             if n < via.count { vias.append(Via(place: via[n], b: line.count - 1, gap: Self.km(to, last))) }
             km += t.summary.length; sec += t.summary.time; shapes.append(g.shape)
             main = main || t.summary.has_toll ?? false; ferry = ferry || t.summary.has_ferry ?? false
-            from = last; head = l.count > 1 ? Self.bearing(Self.along(l, l.count - 1, -1), last) : nil
+            from = last
+            let p = Self.along(l, l.count - 1, -1)
+            if Self.km(p, last) > 0.005 { head = Self.bearing(p, last) }
         }
         return RouteResult(km: km, minutes: max(1, Int((sec / 60).rounded())), seconds: sec, ms: Int(Date().timeIntervalSince(t0) * 1000),
                            turns: turns, line: line, shapes: shapes, vias: vias, main: main, ferry: ferry,

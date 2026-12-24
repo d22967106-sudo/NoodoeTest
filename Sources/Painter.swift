@@ -122,7 +122,7 @@ enum Painter {
                 arrow(c, q, k, w * 0.68)
                 if let tip = q.last, hypot(end.x - tip.x, end.y - tip.y) > 40 { pin(c, end, k, 1.1) }
             }
-            if a.hook { pill(c, "兩段左轉", CGPoint(x: half, y: 29), k) }
+            if a.hook || a.via { pill(c, a.via ? "中繼點" : "兩段左轉", CGPoint(x: half, y: 29), k) }
         } }
         var d = Data()
         for least in [5, 4, 3] {   // 巷子太密就不畫最小的路，縮到官方傳過的大小以內
