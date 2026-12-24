@@ -121,6 +121,7 @@ struct Follower {
     private(set) var gap = 0.0             // 離路線幾公尺
     private(set) var time: Double?         // 最後一次採用的定位時間
     private var course: Double?            // 最後的車頭方向，停下來也留著
+    private var good: Double?              // 最後一次對得上路線的時間
     private var bad = 0, back = 0, wrong = 0, miss = 0
     init(_ t: Track, at: Double = 0) { self.t = t; pos = at }
 
@@ -146,11 +147,18 @@ struct Follower {
         let first = time == nil, dt = time.map { max(0, f.time - $0) } ?? 0, v = f.speed >= 0 ? f.speed : speed, go = pos + speed * min(dt, 180)
         let a = first ? pos : min(pos, go) - 70, b = first ? pos + 400 : max(go, pos) + max(70, v * max(dt, 1) * 2 + 60), c = v > 2.5 ? f.course : nil
         if let c { course = c }
-        let m = nearest(f.at, c, a, b)
+        let acc = min(f.acc, 40), tol = 30 + acc * 0.6
+        var w = nearest(f.at, c, a, b)
+        // 出隧道剛好停紅燈，車速是 0，只找附近會找不到：從上次對得上的時間算，可能騎了多遠就往前找多遠
+        if let k = good, (w?.d ?? 1e9) > tol {
+            let far = pos + 30 * min(f.time - k, 1800) + 60
+            if far > b, let n = nearest(f.at, c, b, far), n.d <= tol { w = n }
+        }
         time = f.time; speed = v
-        guard let m else { return .ok }
+        guard let m = w else { return .ok }
+        if m.d <= tol { good = f.time }
         gap = m.d
-        let ahead = c != nil && m.s < t.total - 3 ? abs(Router.diff(c!, t.heading(m.s + 1, m.s + 14))) : 0, acc = min(f.acc, 40), tol = 30 + acc * 0.6
+        let ahead = c != nil && m.s < t.total - 3 ? abs(Router.diff(c!, t.heading(m.s + 1, m.s + 14))) : 0
         let kx = 111320 * cos(f.at.latitude * .pi / 180)
         var wide = false, gone = false, keep = Double.infinity
         for (i, n) in t.turns.enumerated() where n.s >= pos - 100 && n.s <= max(m.s, pos) + 100 {
@@ -178,12 +186,12 @@ struct Follower {
         return .ok
     }
 
-    /// 推算現在走到哪裡（多算 0.8 秒，補上傳輸和下一次更新前的時間）；隧道裡沒有定位時用最後的車速推，最多 3 分鐘。
+    /// 推算現在走到哪裡（多算 0.8 秒，補上傳輸和下一次更新前的時間）；隧道裡沒有定位時用最後的車速推，最多推 5 分鐘。
     /// 不越過下一個彎：要等定位確認真的轉過去
     func now(_ at: Double) -> Double {
         guard let time, speed >= 1, bad == 0 else { return pos }
-        let dt = at - time + 0.8
-        guard dt > 0, dt < 180 else { return pos }
+        let dt = min(at - time + 0.8, 300)
+        guard dt > 0 else { return pos }
         return min(pos + speed * dt, max(pos, t.turns[t.next(pos)].s + 3), t.total)
     }
 }
