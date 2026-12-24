@@ -219,7 +219,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         rerouting = true; rerouteAt = now
         nextReroute = now + (fails > 0 ? [5, 10, 20, 30][min(fails - 1, 3)] : 3)
         if !redo { strays += 1 }
-        meter.log(redo ? "↪️ 中繼點變了，重新規劃" : String(format: "↩️ 偏離路線 %.0f 公尺，重新規劃（連續第 %d 次）", f?.gap ?? 0, strays))
+        meter.log(redo ? "↪️ 中繼點變了，重新規劃" : String(format: "↩️ 偏離路線 %.0f 公尺，重新規劃（連續第 %d 次）", f?.gap ?? 0.0, strays))
         #if targetEnvironment(simulator)
         trace?("reroute")
         #endif
@@ -345,7 +345,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
 
         if now - noteAt > (parkAt == nil ? 15 : 300) {
             noteAt = now
-            meter.log(String(format: "📍 %.0f/%.0f 公尺，%.0f km/h，離路線 %.0f，誤差 %.0f，%@ %d 公尺，離目的地直線 %.0f，定位 %d 筆%@", pos, track.total, f.speed * 3.6, f.gap, lastFix?.acc ?? -1, t.text, fr.dist, min(goal, 999_999), fixes, lost ? "，沒訊號 \(Int(late)) 秒" : ""))
+            meter.log(String(format: "📍 %.0f/%.0f 公尺，%.0f km/h，離路線 %.0f，誤差 %.0f，%@ %d 公尺，離目的地直線 %.0f，定位 %d 筆%@", pos, track.total, f.speed * 3.6, f.gap, lastFix?.acc ?? -1.0, t.text, fr.dist, min(goal, 999_999), fixes, lost ? "，沒訊號 \(Int(late)) 秒" : ""))
         }
     }
 

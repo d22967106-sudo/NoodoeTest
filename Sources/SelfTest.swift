@@ -20,6 +20,17 @@ enum SelfTest {
             sigaction(s, &a, nil)
         }
         atexit { SelfTest.trace("結束（exit）") }
+        Thread.detachNewThread {      // 畫面卡住多久：背景同時數秒，才分得出是 App 卡住還是整台模擬器停住
+            while true {
+                Thread.sleep(forTimeInterval: 1)
+                let t = Date(), s = DispatchSemaphore(value: 0)
+                var n = 0
+                DispatchQueue.main.async { s.signal() }
+                while s.wait(timeout: .now() + 1) == .timedOut { n += 1 }
+                let d = -t.timeIntervalSinceNow
+                if d > 4 { say(String(format: "%@ %.0f 秒沒反應，背景同時數了 %d 下", n > 3 && Double(n) > d * 0.5 ? "⚠️ 畫面卡住" : "模擬器整台停住", d, n)) }
+            }
+        }
         NSSetUncaughtExceptionHandler { e in SelfTest.trace("✗ 例外 \(e.name.rawValue)：\(e.reason ?? "")"); print(e.callStackSymbols.joined(separator: "\n")); fflush(stdout) }
     }
     static func trace(_ s: String) {
