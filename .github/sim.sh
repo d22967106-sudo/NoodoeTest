@@ -24,6 +24,11 @@ run() {
     esac
   done
   echo "=== App 結束，代碼 ${PIPESTATUS[0]}"; date
+  if [ "$(tail -1 /tmp/t.txt)" != "T| 完成" ]; then   # 沒跑完就不見了：看系統怎麼說
+    echo "--- App 最後印的"; tail -25 /tmp/other.txt | cut -c1-260
+    echo "--- 系統紀錄"; xcrun simctl spawn "$D" log show --last 3m --style compact --predicate 'eventMessage CONTAINS[c] "noodoetest" AND (eventMessage CONTAINS[c] "exit" OR eventMessage CONTAINS[c] "terminat" OR eventMessage CONTAINS[c] "crash" OR eventMessage CONTAINS[c] "signal" OR eventMessage CONTAINS[c] "kill")' 2>/dev/null | cut -c1-600 | tail -25
+    xcrun simctl spawn "$D" log show --last 3m --style compact --predicate 'process == "NoodoeTest" AND (messageType == error OR messageType == fault)' 2>/dev/null | cut -c1-400 | tail -25
+  fi
 }
 echo "=== 自動測試"; run
 for f in map/out_*.jpg; do n=$(basename "$f" .jpg); base64 -i "$f" | tr -d '\n' | fold -w 3000 | sed "s/^/IMG $n /"; echo; done

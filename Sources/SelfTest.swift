@@ -300,7 +300,7 @@ enum SelfTest {
         let i = p.i, begin = p.t.turns[i - 1].s, end = p.t.turns[i].s
         say(String(format: "長直路測試：全長 %.1f 公里，第 %.0f 到 %.0f 公尺沒有彎", p.t.total / 1000, begin, end))
         let goal = Place(name: "長程終點", detail: "", lat: p.r.line.last!.latitude, lon: p.r.line.last!.longitude)
-        Meter.top = 40; k.number(from: 36)      // 編號很快就用完，看重用有沒有問題
+        Meter.top = 24; k.number(from: 20)      // 編號很快就用完，看重用有沒有問題
         v.start(p.r, goal, sim: true)
         guard await until(20, "開始", { k.phase == .running }) else { return }
         v.rate = 4
@@ -333,7 +333,7 @@ enum SelfTest {
         _ = await until(200, "到達") { v.done }
         _ = await until(20, "收尾") { m.clean && k.phase == .idle }
         check(m.forgot == 1 && m.idleMax < 36, String(format: "整趟最久 %.0f 秒沒傳圖，除了故意的那次，儀表沒有忘記導航", m.idleMax))
-        check(m.reuse > 0 && m.topNo <= 40, "編號 1 到 40 輪流用，重用 \(m.reuse) 次沒有撞號")
+        check(m.reuse > 0 && m.topNo <= 24, "編號 1 到 24 輪流用，重用 \(m.reuse) 次沒有撞號")
         m.report("長直路", forgot: 1)
         say("App 紀錄裡的統計和警告：" + k.book.lines.filter { $0.contains("📊") || $0.contains("⚠️") || $0.contains("❌") || $0.contains("🔁") }.suffix(24).joined(separator: "⏎"))
         v.close(); await nap(2)
@@ -404,6 +404,7 @@ enum SelfTest {
     @MainActor static func parked(_ v: Navigator) async {
         let m = FakeMeter.shared
         guard await until(20, "開始導航", { v.on && v.todo.count == 2 }), let t = v.road, let q = t.vias.first else { return }
+        for i in 0..<10 { say("停車測試 \(i)：\(v.meter.phase.text)，\(v.show.dist) \(v.show.text)，圖 \(v.picture != nil)"); await nap(0.3) }
         var s = 0.0
         func feed(_ sp: Double) { v.got(Fix(at: t.point(s), acc: 8, speed: sp, course: sp > 1 ? t.heading(s - 4, s + 1) : nil, time: Date().timeIntervalSinceReferenceDate)) }
         func stay(_ n: Int) async { for _ in 0..<n { feed(0); await nap(1) } }
@@ -475,7 +476,7 @@ enum SelfTest {
         Navigator.parkWait = 45
         check(v.done, "停在離目的地 120 公尺的地方熄火：\(v.done ? "算到了" : "沒有算到")")
         _ = await until(20, "收尾") { m.clean && v.meter.phase == .idle }
-        m.key = true
+        m.turnKey(true)
         m.report("不照轉")
         v.close(); await nap(1)
     }
