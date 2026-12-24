@@ -143,6 +143,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         guard !sim, let to else { return }
         let d = try? JSONEncoder().encode([to] + todo)
         UserDefaults.standard.set(go ? d : nil, forKey: "trip")
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "tripAt")
     }
 
     /// 使用者按結束
@@ -334,7 +335,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         else if lost { s.note = "定位訊號弱，先用車速推算" }
         else if meter.forgotten { s.note = "儀表暫時不收圖，停車時會再請你按「同意」" }
         else if now - passedAt < 20 { s.note = "到中繼點「\(passedName)」了，接著往下一站" }
-        if let n = nextVia(track) { s.via = "中繼點 \(n.place.name) \(kmText(max(0, n.s - pos) / 1000))" }
+        if let n = nextVia(track) { s.via = "中繼點 \(kmText(max(0, n.s - pos) / 1000))・\(n.place.name)" }
         show = s
     }
 

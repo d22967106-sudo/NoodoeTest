@@ -31,7 +31,8 @@ final class Planner: NSObject, ObservableObject, CLLocationManagerDelegate {
         saved = Self.read("saved")
         recent = Self.read("recent")
         super.init()
-        let t = Self.read("trip")              // 上次導航到一半 App 被關掉：接回目的地和剩下的中繼點
+        // 上次導航到一半 App 被關掉：20 小時內打開就接回目的地和剩下的中繼點
+        let t = Date().timeIntervalSince1970 - UserDefaults.standard.double(forKey: "tripAt") < 72000 ? Self.read("trip") : []
         to = t.first
         via = Array(t.dropFirst())
         UserDefaults.standard.removeObject(forKey: "trip")
@@ -492,7 +493,10 @@ struct RouteHome: View {
             VStack(spacing: 0) {
                 field("circle.circle", p.from?.name ?? "目前位置", false) { sheet = .from }
                 Rectangle().fill(Tea.line).frame(height: 1).padding(.leading, 46).padding(.trailing, 16)
-                field("mappin.and.ellipse", p.to?.name ?? "選目的地", p.to == nil) { sheet = .to }
+                HStack(spacing: 0) {
+                    field("mappin.and.ellipse", p.to?.name ?? "選目的地", p.to == nil) { sheet = .to }
+                    if p.to != nil { Button { p.clear() } label: { Image(systemName: "xmark").font(.system(size: 13, weight: .semibold)).foregroundStyle(Tea.sub).frame(width: 44, height: 47) }.accessibilityLabel("清掉重選") }
+                }
             }
             .background { RoundedRectangle(cornerRadius: 24).fill(Tea.paper).shadow(color: .black.opacity(0.10), radius: 5, y: 2) }
             VStack(spacing: 8) {
@@ -573,11 +577,13 @@ struct RouteHome: View {
         } else if p.busy {
             VStack(spacing: 12) { ProgressView().tint(Tea.accent); Text("算路線中…").font(.headline).foregroundStyle(Tea.ink) }.padding(.top, 40)
         } else if let e = p.error {
-            VStack(spacing: 16) {
-                TeaNote(text: e, color: Tea.brick)
-                Button("再試一次") { p.go() }.buttonStyle(TeaFill(wide: true))
-                if !p.via.isEmpty { stops }
-            }.padding(20)
+            ScrollView {
+                VStack(spacing: 16) {
+                    TeaNote(text: e, color: Tea.brick)
+                    Button("再試一次") { p.go() }.buttonStyle(TeaFill(wide: true))
+                    if !p.via.isEmpty { stops }
+                }.padding(20)
+            }.scrollIndicators(.hidden)
         } else if let r = p.result {
             panel(r)
         } else {
