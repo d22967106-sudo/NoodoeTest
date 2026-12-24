@@ -6,8 +6,9 @@ let appVersion = "1.0.4"
 
 @main
 struct NoodoeTestApp: App {
-    @StateObject private var nav: Navigator
+    private let nav: Navigator      // 不用 @StateObject：導航每 0.7 秒更新一次，最外層的分頁跟著重做，會越騎越吃記憶體
     @State private var tab = 0
+    @State private var on = false
     init() {
         Tea.apply()
         #if targetEnvironment(simulator)
@@ -16,7 +17,7 @@ struct NoodoeTestApp: App {
         #else
         let port: MeterPort = RealPort()
         #endif
-        _nav = StateObject(wrappedValue: Navigator(port))
+        nav = Navigator(port)
     }
     var body: some Scene {
         WindowGroup {
@@ -25,7 +26,8 @@ struct NoodoeTestApp: App {
                 MeterTab(m: nav.meter).tabItem { Label("儀表", systemImage: "speedometer").environment(\.symbolVariants, .none) }.tag(1)
             }
             .tint(Tea.accent)
-            .fullScreenCover(isPresented: Binding(get: { nav.on }, set: { _ in })) { NavView(nav: nav, meter: nav.meter) }
+            .onReceive(nav.$on) { x in if on != x { on = x } }
+            .fullScreenCover(isPresented: Binding(get: { on }, set: { _ in })) { NavView(nav: nav, meter: nav.meter) }
         }
     }
 }

@@ -452,8 +452,18 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
 
         if now - noteAt > (parkAt == nil ? 15 : 300) {
             noteAt = now
-            meter.log(String(format: "📍 %.0f/%.0f 公尺，%.0f km/h，離路線 %.0f，誤差 %.0f，%@ %d 公尺，離目的地直線 %.0f，定位 %d 筆%@", pos, track.total, f.speed * 3.6, f.gap, lastFix?.acc ?? -1.0, t.text, fr.dist, min(goal, 999_999), fixes, lost ? "，沒訊號 \(Int(late)) 秒" : ""))
+            meter.log(String(format: "📍 %.0f/%.0f 公尺，%.0f km/h，離路線 %.0f，誤差 %.0f，%@ %d 公尺，離目的地直線 %.0f，定位 %d 筆，記憶體 %d MB%@", pos, track.total, f.speed * 3.6, f.gap, lastFix?.acc ?? -1.0, t.text, fr.dist, min(goal, 999_999), fixes, Self.mem(), lost ? "，沒訊號 \(Int(late)) 秒" : ""))
         }
+    }
+
+    /// App 現在用了多少記憶體（MB）
+    nonisolated static func mem() -> Int {
+        var i = task_vm_info_data_t()
+        var n = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+        let k = withUnsafeMutablePointer(to: &i) { q in
+            q.withMemoryRebound(to: integer_t.self, capacity: Int(n)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &n) }
+        }
+        return k == KERN_SUCCESS ? Int(i.phys_footprint / 1_000_000) : -1
     }
 
     /// 下條用的剩餘距離：遠的時候粗一點，才不用一直換圖

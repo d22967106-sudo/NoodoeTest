@@ -74,14 +74,7 @@ enum SelfTest {
         return Date().timeIntervalSince1970 - Double(t.tv_sec) - Double(t.tv_usec) / 1e6
     }
 
-    static func mem() -> Int {
-        var i = task_vm_info_data_t()
-        var n = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
-        let k = withUnsafeMutablePointer(to: &i) { q in
-            q.withMemoryRebound(to: integer_t.self, capacity: Int(n)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &n) }
-        }
-        return k == KERN_SUCCESS ? Int(i.phys_footprint / 1_000_000) : -1
-    }
+    static func mem() -> Int { Navigator.mem() }
 
     @MainActor static func run(_ d: MapData) async {
         guard let dir = env["NT_DIR"] else { return }
@@ -700,9 +693,9 @@ enum SelfTest {
         check(mem1 - mem0 < 60, "記憶體：開始 \(mem0) MB，最後 \(mem1) MB")
         check(run, "停紅燈 \(reds) 次；最後儀表 \(k.phase.text)")
         check(m.errors == 0, "封包和圖片錯誤 \(m.errors) 次")
+        m.report("長程")      // 先看結果再結束：Intel 模擬器一次把地圖畫回來要卡 20 秒，會被當成忘記導航
         if !over { v.stop() }
-        _ = await until(30, "收尾") { m.clean && k.phase == .idle }
-        m.report("長程")
+        _ = await until(60, "收尾") { m.clean && k.phase == .idle }
         let bad = k.book.lines.filter { ($0.contains("⚠️") || $0.contains("❌")) && !$0.contains("通道對方結束") }
         say("App 紀錄 \(k.book.lines.count) 行；警告 \(bad.count) 行：" + bad.suffix(25).joined(separator: "⏎"))
         v.close(); v.forceNight = nil; await nap(1)
