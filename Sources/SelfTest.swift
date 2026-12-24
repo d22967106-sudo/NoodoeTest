@@ -336,7 +336,7 @@ enum SelfTest {
         var slow = 0.0
         for _ in 0..<200 { let t = Date(); await nap(0.1); slow = max(slow, -t.timeIntervalSinceNow - 0.1) }
         check(slow < 4 && m.navs > 15, String(format: "527 公里導航 20 秒：畫面最多卡 %.2f 秒，更新 %d 次，記憶體 %d MB，剩 %@、%@ 到", slow, m.navs, mem(), v.show.left, v.show.eta))
-        check(m.full > 0 && m.full < 4 && m.most <= 5, "儀表只放得下 5 張：試過 \(m.full) 次就改成只放最急的，停車頁都在")
+        check(m.full > 0 && m.full < 3 && m.most <= 5 && k.counts.bad <= m.full, "儀表只放得下 5 張：撞到 \(m.full) 次以後都先刪再傳，停車頁都在")
         v.stop()
         _ = await until(20, "長路線收尾") { m.clean && k.phase == .idle }
         m.room = 99

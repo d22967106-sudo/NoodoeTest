@@ -584,7 +584,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         guard running, !sending else { return }
         let now = Date()
         if forgotten, now.timeIntervalSince(lastFile) < Self.quiet { return }   // 儀表不收圖時，每 30 秒試一張就好
-        let need = want.prefix(cap)
+        let need = want.prefix(cap), full = store.count >= cap      // full＝儀表放滿了，先刪再傳
         func ready() -> Bool {
             if dat == nil {
                 guard now >= dataRetry else { return false }
@@ -593,7 +593,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
             }
             return true
         }
-        if let p = need.first(where: { store[$0.key] == nil && (bad[$0.key]?.until ?? now) <= now }) {
+        if !full, let p = need.first(where: { store[$0.key] == nil && (bad[$0.key]?.until ?? now) <= now }) {
             guard ready() else { return }
             sending = true
             Task {
@@ -603,13 +603,14 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
                 sending = false
                 pump()
             }
-        } else if let (k, v) = store.first(where: { k, v in now.timeIntervalSince(v.used) > 3 && !need.contains { $0.key == k } }) {
+        } else if let (k, v) = store.first(where: { k, v in now.timeIntervalSince(v.used) > (full ? 1.5 : 3) && !need.contains { $0.key == k } }) {
             sending = true
             store[k] = nil
             Task { await drop(v.file, v.ft); sending = false; pump() }
         } else if now.timeIntervalSince(lastFile) > Self.quiet, !forgotten, let p = need.last(where: { store[$0.key] != nil }), let v = store[p.key], ready() {
             // 排最後的是最遠的彎，沒有在顯示：換個編號再傳一次，儀表改用新的以後再刪舊的
             sending = true
+            if full { store[p.key] = nil; Task { await drop(v.file, v.ft); sending = false; pump() }; return }   // 沒空位就先刪，接著會重傳
             Task {
                 let img = await Task.detached(priority: .userInitiated) { p.make() }.value
                 if running, await upload(p.key, img) {
