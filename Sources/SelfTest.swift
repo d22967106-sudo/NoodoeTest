@@ -565,6 +565,29 @@ enum SelfTest {
         }
     }
 
+    /// 導航頁開得起來、結束後關得掉，關掉以後回到首頁
+    @MainActor static func cover(_ v: Navigator) async {
+        func shown() -> Bool { UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow?.rootViewController?.presentedViewController }.first != nil }
+        let a = CLLocationCoordinate2D(latitude: 25.036, longitude: 121.45), goal = Place(name: "林口", detail: "", lat: 25.0777, lon: 121.3917)
+        guard let r = try? Router.shared.route(a, goal.at, via: []) else { say("✗ 算不出路線"); return }
+        let m = FakeMeter.shared
+        m.meter = v.meter; m.answers = []; m.key = true; m.plugged = true; feeding = true
+        for n in 1...3 {
+            let before = shown()
+            v.start(r, goal, sim: false)
+            _ = await until(30, "儀表導航中") { v.meter.phase == .running }
+            await nap(3)
+            let open = shown()
+            v.stop()
+            _ = await until(30, "收尾") { v.meter.phase == .idle }
+            v.close(); await nap(4)
+            let left = shown()
+            say("\(!before && open && !left ? "◯" : "✗") 第 \(n) 次：開始前\(before ? "已經有" : "沒有")導航頁、導航中\(open ? "有" : "沒有")、結束後\(left ? "還在" : "關掉了")")
+        }
+        await shot("31closed")
+        feeding = false
+    }
+
     /// 同一件事做很多次，看記憶體會不會一直變多
     @MainActor static func grow(_ v: Navigator) async {
         let a = CLLocationCoordinate2D(latitude: 25.036, longitude: 121.45), goal = Place(name: "虎尾", detail: "", lat: 23.7080, lon: 120.4320)
