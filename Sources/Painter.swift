@@ -51,8 +51,8 @@ struct Skin {
         let c = v.map { UIColor(hex: $0) }
         water = c[0]; land = c[1]; green = c[2]; edge = c[3]; road = c[4]; fast = c[5]; route = c[6]; arrow = c[7]; rim = c[8]; pin = c[9]; page = c[10]; ink = c[11]; sub = c[12]; line = c[13]; out = c[14]
     }
-    static let day = Skin([0xC4D8DE, 0xEEDFCC, 0xDDDCB4, 0xCDB497, 0xFFFFFF, 0xDFC7AB, 0xD9A066, 0x8A4513, 0xFFFBF5, 0xAE5A4D, 0xFBF6EF, 0x3A2618, 0x7D6450, 0xE5D3BF, 0xFFFFFF])
-    static let night = Skin([0x1D2B30, 0x2B1D13, 0x2F2B18, 0x1A100A, 0x6B5039, 0x412E20, 0x9A5B28, 0xFFC886, 0x1A100A, 0xFFF3E2, 0x1C110A, 0xFFF3E2, 0xC9AB8C, 0x4A3524, 0x000000])
+    static let day = Skin([0xC4D8DE, 0xEEDFCC, 0xDDDCB4, 0xD9C3A8, 0xFFFFFF, 0xE3CDB3, 0xE0A468, 0x6E3209, 0xFFFBF5, 0xB4483A, 0xFBF6EF, 0x3A2618, 0x7D6450, 0xE5D3BF, 0xFFFFFF])
+    static let night = Skin([0x1D2B30, 0x2B1D13, 0x2F2B18, 0x1A100A, 0x5A4230, 0x412E20, 0x9A5B28, 0xFFD08F, 0x1A100A, 0xFF9C7A, 0x1C110A, 0xFFF3E2, 0xC9AB8C, 0x4A3524, 0x000000])
 }
 
 /// 把經緯度換成圖上的點；up＝圖的上方是哪個方向（度），mpp＝一點幾公尺，o＝at 在圖上的位置
@@ -78,11 +78,21 @@ struct Lens {
 }
 
 enum Painter {
-    // MARK: 轉彎圖（265×265 PNG，圓形、車頭朝上）
-    /// stage 1＝遠（半徑 130 公尺）、2＝近（62 公尺）；後面緊接著的彎會畫在同一張
+    // MARK: 第 1 頁中間（265×265 PNG，圓形、車頭朝上）。版面在 design/nav/nav.py 先畫過樣張
+    private static let mid = 265.0
+    private static func png(_ w: Double, _ h: Double, _ draw: (CGContext) -> Void) -> Data {
+        let f = UIGraphicsImageRendererFormat()
+        f.scale = 1; f.opaque = false; f.preferredRange = .standard
+        return UIGraphicsImageRenderer(size: CGSize(width: w, height: h), format: f).pngData { draw($0.cgContext) }
+    }
+    private static func disc(_ draw: (CGContext) -> Void) -> Data {
+        png(mid, mid) { c in c.addEllipse(in: CGRect(x: 0, y: 0, width: mid, height: mid)); c.clip(); draw(c) }
+    }
+
+    /// 轉彎圖。stage 1＝遠（半徑 118 公尺）、2＝近（56 公尺，箭頭 38 點粗）；後面緊接著的彎會畫在同一張
     static func turn(_ t: Track, _ i: Int, stage: Int, night: Bool) -> Data {
-        let n = 265.0, half = n / 2, k = night ? Skin.night : Skin.day, a = t.turns[i], s = a.s
-        let least = stage == 1 ? 130.0 : a.type == 26 ? 85 : 62, join = stage == 1 ? 220.0 : 75
+        let n = mid, half = n / 2, k = night ? Skin.night : Skin.day, a = t.turns[i], s = a.s, round = a.type == 26
+        let least = stage == 1 ? 118.0 : round ? 80 : 56, join = stage == 1 ? 220.0 : 75
         var last = s, j = i, count = 1
         while !a.end, !a.via, count < 3, j + 1 < t.turns.count, !t.turns[j + 1].end, !t.turns[j + 1].via, t.turns[j + 1].s - last <= join, t.turns[j + 1].s - s <= join * 1.7 { j += 1; last = t.turns[j].s; count += 1 }
         let from = i > 0 ? t.turns[i - 1].s + 3 : 0
@@ -91,38 +101,46 @@ enum Painter {
         if last > s {   // 連續彎：縮放到全部放得下
             let w = Lens(c0, up: up, mpp: 1, o: .zero, n: n), q = t.part(s - least * 0.35, last + least * 0.45).map { w.px($0) }
             let xs = q.map(\.x), ys = q.map(\.y), cx = (xs.min()! + xs.max()!) / 2, cy = (ys.min()! + ys.max()!) / 2
-            let r = max(least, q.map { hypot($0.x - cx, $0.y - cy) }.max()! * 1.06), m = r / half
+            let r = max(least, q.map { hypot($0.x - cx, $0.y - cy) }.max()! * 1.12), m = r / half
             v = Lens(c0, up: up, mpp: m, o: CGPoint(x: half - cx / m, y: half - cy / m), n: n)
         }
-        // 在同一條線上迴轉：回程往旁邊移，才看得出來
-        let same = (a.type == 12 || a.type == 13) && Router.km(t.point(s - 22), t.point(s + 22)) < 0.008, dx = same ? (a.type == 13 ? -30.0 : 30) : 0
-        func line(_ x: Double, _ y: Double) -> [CGPoint] {
-            if dx == 0 || y <= s { return clean(t.part(x, y).map { v.px($0) }) }
-            return clean((x < s ? t.part(x, s).map { v.px($0) } : []) + t.part(max(x, s), y).map { let p = v.px($0); return CGPoint(x: p.x + dx, y: p.y) })
+        let w: Double = round ? 26 : last > s ? (stage == 2 ? 30 : 24) : stage == 2 ? 38 : 27      // 箭頭多粗
+        // 迴轉：去程和回程太近時往兩邊移開，才看得出來
+        var dx = 0.0
+        if a.type == 12 || a.type == 13 {
+            let p = v.px(t.point(s - 25)), q = v.px(t.point(s + 25)), far = hypot(p.x - q.x, p.y - q.y)
+            dx = max(0, w * 1.9 - far) / 2 * (a.type == 13 ? -1 : 1)
         }
-        let z = min(1.25, max(0.62, pow(0.98 / v.mpp, 0.42))), w = 23 * min(1.1, max(0.8, z))
-        let f = UIGraphicsImageRendererFormat()
-        f.scale = 1; f.opaque = false; f.preferredRange = .standard
-        let roads: [Int: Double] = [1: 17 * z, 2: 16 * z, 3: 14 * z, 4: 11 * z, 5: 6 * z, 0: 15 * z]
-        func draw(_ roads: [Int: Double]) -> Data { UIGraphicsImageRenderer(size: CGSize(width: n, height: n), format: f).pngData { x in
-            let c = x.cgContext
-            c.addEllipse(in: CGRect(x: 0, y: 0, width: n, height: n)); c.clip()
-            ground(c, v, k, 0, 3, roads)
-            let r = line(s - 800, last + 800)
-            stroke(c, r, w + 5, night ? k.rim : k.edge); stroke(c, r, w, k.route)
-            let end = v.px(t.point(t.total))
-            if a.end { pin(c, end, k, 1.35) } else if a.via { pin(c, v.px(c0), k, 1.35) } else {
-                let far = a.type == 26 ? max(72, 110 / v.mpp) : 72.0
-                var q = line(s - 44 * v.mpp, last + far * v.mpp)
-                let less = far - (min(t.total, last + far * v.mpp) - last) / v.mpp   // 彎過去就到了：箭頭還是畫完整
-                if less > 1, q.count > 1 {
-                    let p = q[q.count - 1], o = q[q.count - 2], d = max(0.01, hypot(p.x - o.x, p.y - o.y))
-                    q[q.count - 1] = CGPoint(x: p.x + (p.x - o.x) / d * less, y: p.y + (p.y - o.y) / d * less)
-                }
-                arrow(c, q, k, w * 0.68)
-                if let tip = q.last, hypot(end.x - tip.x, end.y - tip.y) > 40 { pin(c, end, k, 1.1) }
+        func line(_ x: Double, _ y: Double) -> [CGPoint] {
+            if dx == 0 || y <= s { return clean(t.part(x, y).map { let p = v.px($0); return CGPoint(x: p.x - dx, y: p.y) }) }
+            return clean((x < s ? t.part(x, s).map { let p = v.px($0); return CGPoint(x: p.x - dx, y: p.y) } : []) + t.part(max(x, s), y).map { let p = v.px($0); return CGPoint(x: p.x + dx, y: p.y) })
+        }
+        let z = min(1.25, max(0.62, pow(0.98 / v.mpp, 0.42)))
+        let roads: [Int: Double] = stage == 2 ? [1: 20 * z, 2: 18 * z, 3: 15 * z, 4: 11 * z, 0: 15 * z] : [1: 17 * z, 2: 16 * z, 3: 14 * z, 4: 10 * z, 5: 5 * z, 0: 15 * z]
+        let way = smooth(line(s - 800, last + 800), w * 0.55), end = v.px(t.point(t.total)), here = v.px(c0)
+        var tip: [CGPoint] = []
+        if !a.end, !a.via {
+            let far = round ? max(72, 110 / v.mpp) : 74 + w * 0.9
+            tip = line(s - (stage == 2 ? 112 : 92) * v.mpp, last + far * v.mpp)
+            let less = far - (min(t.total, last + far * v.mpp) - last) / v.mpp      // 彎過去就到了：箭頭還是畫完整
+            if less > 1, tip.count > 1 {
+                let p = tip[tip.count - 1], o = tip[tip.count - 2], d = max(0.01, hypot(p.x - o.x, p.y - o.y))
+                tip[tip.count - 1] = CGPoint(x: p.x + (p.x - o.x) / d * less, y: p.y + (p.y - o.y) / d * less)
             }
-            if a.hook || a.via { pill(c, a.via ? "中繼點" : "兩段左轉", CGPoint(x: half, y: 29), k) }
+            tip = smooth(tip, w * 0.55)
+        }
+        let no = a.via ? (t.vias.firstIndex { abs($0.s - s) < 1 } ?? 0) + 1 : 0
+        func draw(_ roads: [Int: Double]) -> Data { disc { c in
+            ground(c, v, k, 0, 3, roads)
+            stroke(c, way, w + 11, k.edge); stroke(c, way, w + 6, k.route)
+            if a.end || a.via {
+                let p = a.end ? end : here, z = 3.5
+                pin(c, p, k, z, a.via ? k.arrow : k.pin, a.via ? 8.6 : 5)
+                if a.via { text("\(no)", p.x, p.y - 24 * z, 44, k.arrow, .heavy) }
+            } else {
+                arrow(c, tip, k, w)
+                if let q = tip.last, hypot(end.x - q.x, end.y - q.y) > 40 { pin(c, end, k, 1.5) }
+            }
         } }
         var d = Data()
         for least in [5, 4, 3] {   // 巷子太密就不畫最小的路，縮到官方傳過的大小以內
@@ -130,6 +148,86 @@ enum Painter {
             if d.count <= small { break }
         }
         return d
+    }
+
+    /// 離下一個彎還很遠：大大的直走，下面寫接著怎麼轉
+    static func straight(_ next: NavTurn, night: Bool) -> Data {
+        let k = night ? Skin.night : Skin.day, h = mid / 2
+        return disc { c in
+            k.land.setFill(); c.fill(CGRect(x: 0, y: 0, width: mid, height: mid))
+            stroke(c, [CGPoint(x: h, y: 300), CGPoint(x: h, y: -30)], 92, k.road, .butt)
+            arrow(c, [CGPoint(x: h, y: 196), CGPoint(x: h, y: 24)], k, 46)
+            k.ink.setFill(); c.fill(CGRect(x: 0, y: mid - 66, width: mid, height: 66))
+            if let q = shape(next.type) {
+                text("接著", h - 25, mid - 39, 28, k.page, .bold)
+                glyph(c, q, h + 34, mid - 38, 0.42, k.page)
+            } else { text("接著" + (next.end || next.via ? "到" : "") + (next.type == 26 ? "圓環" : next.word), h, mid - 39, 27, k.page, .bold, 170) }
+        }
+    }
+    /// 換路線超過 1 秒、到達時的圖
+    static func card(done: Bool, night: Bool) -> Data {
+        let k = night ? Skin.night : Skin.day, h = mid / 2
+        return disc { c in
+            k.land.setFill(); c.fill(CGRect(x: 0, y: 0, width: mid, height: mid))
+            c.setLineCap(.round); c.setLineJoin(.round)
+            if done {
+                c.setFillColor(k.arrow.cgColor); c.fillEllipse(in: CGRect(x: h - 66, y: 46, width: 132, height: 132))
+                stroke(c, [CGPoint(x: h - 31, y: 114), CGPoint(x: h - 8, y: 137), CGPoint(x: h + 33, y: 90)], 17, k.rim)
+                text("到了", h, 213, 46, k.ink, .bold)
+            } else {
+                let a = -50.0 * .pi / 180, p = CGPoint(x: h + 48 * cos(a), y: 108 + 48 * sin(a))
+                c.setStrokeColor(k.arrow.cgColor); c.setLineWidth(22); c.setLineCap(.butt)
+                c.addArc(center: CGPoint(x: h, y: 108), radius: 48, startAngle: a, endAngle: 225 * .pi / 180, clockwise: false); c.strokePath()
+                c.move(to: CGPoint(x: p.x + sin(a) * 36, y: p.y - cos(a) * 36))
+                c.addLine(to: CGPoint(x: p.x + cos(a) * 29, y: p.y + sin(a) * 29)); c.addLine(to: CGPoint(x: p.x - cos(a) * 29, y: p.y - sin(a) * 29))
+                c.closePath(); c.setFillColor(k.arrow.cgColor); c.fillPath()
+                text("換路線中", h, 213, 38, k.ink, .bold)
+            }
+        }
+    }
+
+    // MARK: 第 1 頁上下兩條（原廠放路名的位置）
+    /// 上條 265×92：動作，大字；then＝馬上接著的彎
+    static func top(_ word: String, then: Int?, night: Bool) -> Data {
+        let k = night ? Skin.night : Skin.day
+        return png(265, 92) { c in
+            bar(c, CGRect(x: 18, y: 24, width: 229, height: 62), 31, k.arrow)
+            if let then, let q = shape(then) {
+                text(word, 100, 54, 44, k.rim, .bold, 118)
+                bar(c, CGRect(x: 164, y: 33, width: 74, height: 44), 22, k.rim)
+                glyph(c, q, 201, 55, 0.27, k.arrow, 27)
+            } else { text(word, 132.5, 54, 48, k.rim, .bold, 205) }
+        }
+    }
+    /// 下條 251×77：幾點到、還剩多少
+    static func low(_ eta: String, _ left: String, night: Bool) -> Data {
+        let k = night ? Skin.night : Skin.day
+        return png(251, 77) { c in
+            bar(c, CGRect(x: 0, y: 4, width: 251, height: 70), 23, k.line); bar(c, CGRect(x: 2, y: 6, width: 247, height: 66), 21, k.page)
+            let a = eta + " 到", x = wide(a, 33), y = wide(left, 29), z = min(1, 206 / (x + y)), x0 = 125.5 - ((x + y) * z + 22) / 2
+            text(a, x0 + x * z / 2, 39, 33 * z, k.ink, .bold); text(left, x0 + x * z + 22 + y * z / 2, 39, 29 * z, k.ink, .bold)
+            k.sub.setFill(); c.fill(CGRect(x: x0 + x * z + 10, y: 26, width: 2, height: 27))
+        }
+    }
+    private static func bar(_ c: CGContext, _ r: CGRect, _ e: CGFloat, _ col: UIColor) {
+        c.addPath(UIBezierPath(roundedRect: r, cornerRadius: e).cgPath); c.setFillColor(col.cgColor); c.fillPath()
+    }
+    private static func wide(_ s: String, _ size: Double) -> Double { (s as NSString).size(withAttributes: [.font: UIFont.systemFont(ofSize: size, weight: .bold)]).width }
+
+    /// 小箭頭的形狀，(0,0) 附近、60 單位＝一半高
+    private static func shape(_ type: Int) -> [CGPoint]? {
+        func p(_ v: [(Double, Double)], _ flip: Bool) -> [CGPoint] { v.map { CGPoint(x: flip ? -$0.0 : $0.0, y: $0.1) } }
+        switch type {
+        case 10, 15: return p([(0, 62), (0, -20), (74, -20)], type == 15)
+        case 9, 16, 18, 20, 23, 19, 21, 24: return p([(0, 62), (0, 8), (52, -52)], [16, 19, 21, 24].contains(type))
+        case 11, 14: return p([(0, 60), (0, -18), (46, 34)], type == 14)
+        case 12, 13: return p([(-26, 60), (-26, -14), (-14, -34), (8, -34), (22, -14), (22, 44)], type == 13)
+        default: return nil
+        }
+    }
+    private static func glyph(_ c: CGContext, _ q: [CGPoint], _ x: Double, _ y: Double, _ z: Double, _ col: UIColor, _ w: Double = 24) {
+        let xs = q.map(\.x), ys = q.map(\.y), cx = (xs.min()! + xs.max()!) / 2, cy = (ys.min()! + ys.max()!) / 2
+        arrow(c, smooth(q.map { CGPoint(x: x + ($0.x - cx) * z, y: y + ($0.y - cy) * z) }, 14 * z), nil, w * z, col)
     }
 
     // MARK: 全螢幕頁（480×480 JPEG）
@@ -267,10 +365,26 @@ enum Painter {
         c.setStrokeColor(col.cgColor); c.setLineWidth(w); c.setLineJoin(.round); c.setLineCap(cap)
         c.addLines(between: q); c.strokePath()
     }
-    /// 折線最後一段換成箭頭
-    private static func arrow(_ c: CGContext, _ q: [CGPoint], _ k: Skin, _ w: Double) {
+    /// 把折角磨圓：每個角往兩邊各退 r，用曲線接起來
+    private static func smooth(_ q: [CGPoint], _ r: Double) -> [CGPoint] {
+        guard q.count > 2 else { return q }
+        var o = [q[0]]
+        for i in 1..<q.count - 1 {
+            let a = q[i - 1], b = q[i], d = q[i + 1], u = hypot(a.x - b.x, a.y - b.y), w = hypot(d.x - b.x, d.y - b.y), m = min(r, u / 2, w / 2)
+            if m < 1 { o.append(b); continue }
+            let p = CGPoint(x: b.x + (a.x - b.x) * m / u, y: b.y + (a.y - b.y) * m / u), e = CGPoint(x: b.x + (d.x - b.x) * m / w, y: b.y + (d.y - b.y) * m / w)
+            for t in [0.0, 0.25, 0.5, 0.75, 1] {
+                let x = (1 - t) * (1 - t), y = 2 * t * (1 - t), z = t * t
+                o.append(CGPoint(x: x * p.x + y * b.x + z * e.x, y: x * p.y + y * b.y + z * e.y))
+            }
+        }
+        return o + [q[q.count - 1]]
+    }
+    private static func arrow(_ c: CGContext, _ q: [CGPoint], _ k: Skin, _ w: Double) { arrow(c, q, k.rim, w, k.arrow) }
+    /// 折線最後一段換成箭頭；rim＝外框的顏色，nil＝不描
+    private static func arrow(_ c: CGContext, _ q: [CGPoint], _ rim: UIColor?, _ w: Double, _ col: UIColor) {
         guard q.count > 1, let tip = q.last else { return }
-        let len = w * 2.3, wide = w * 2.5, rim = 2.2
+        let len = w * 1.5, wide = w * 2.35, edge = max(3, w * 0.13)
         var r = q, s = 0.0
         while r.count > 1 {
             let a = r[r.count - 1], b = r[r.count - 2], d = hypot(a.x - b.x, a.y - b.y)
@@ -284,17 +398,17 @@ enum Painter {
             c.move(to: CGPoint(x: tip.x + ux * g * 1.5, y: tip.y + uy * g * 1.5))
             c.addLine(to: CGPoint(x: base.x - uy * h - ux * g, y: base.y + ux * h - uy * g))
             c.addLine(to: CGPoint(x: base.x + uy * h - ux * g, y: base.y - ux * h - uy * g))
-            c.closePath(); c.setFillColor(col.cgColor); c.fillPath()
+            c.closePath(); c.setFillColor(col.cgColor); c.setStrokeColor(col.cgColor); c.setLineJoin(.round); c.setLineWidth(w * 0.16); c.drawPath(using: .fillStroke)
         }
-        stroke(c, body, w + rim * 2, k.rim, .butt); head(rim, k.rim)
-        stroke(c, body, w, k.arrow, .butt); head(0, k.arrow)
+        if let rim { stroke(c, body, w + edge * 2, rim); head(edge, rim) }
+        stroke(c, body, w, col); head(0, col)
     }
-    private static func pin(_ c: CGContext, _ p: CGPoint, _ k: Skin, _ z: Double) {
+    private static func pin(_ c: CGContext, _ p: CGPoint, _ k: Skin, _ z: Double, _ col: UIColor? = nil, _ hole: Double = 5) {
         let o = CGPoint(x: p.x, y: p.y - 24 * z), b = CGMutablePath()
         b.addArc(center: o, radius: 13 * z, startAngle: .pi * 5 / 6, endAngle: .pi / 6, clockwise: false)
         b.addLine(to: p); b.closeSubpath()
-        c.addPath(b); c.setFillColor(k.pin.cgColor); c.setStrokeColor(k.rim.cgColor); c.setLineWidth(2.5 * z); c.setLineJoin(.round); c.drawPath(using: .fillStroke)
-        c.setFillColor(k.rim.cgColor); c.fillEllipse(in: CGRect(x: o.x - 5 * z, y: o.y - 5 * z, width: 10 * z, height: 10 * z))
+        c.addPath(b); c.setFillColor((col ?? k.pin).cgColor); c.setStrokeColor(k.rim.cgColor); c.setLineWidth(2.5 * z); c.setLineJoin(.round); c.drawPath(using: .fillStroke)
+        c.setFillColor(k.rim.cgColor); c.fillEllipse(in: CGRect(x: o.x - hole * z, y: o.y - hole * z, width: hole * 2 * z, height: hole * 2 * z))
     }
     private static func text(_ s: String, _ x: Double, _ y: Double, _ size: Double, _ col: UIColor, _ weight: UIFont.Weight, _ most: Double = 460) {
         var a: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: size, weight: weight), .foregroundColor: col], z = (s as NSString).size(withAttributes: a)
@@ -302,10 +416,5 @@ enum Painter {
         var t = s
         while z.width > most, t.count > 2 { t = String(t.dropLast(2)) + "…"; z = (t as NSString).size(withAttributes: a) }
         (t as NSString).draw(at: CGPoint(x: x - z.width / 2, y: y - z.height / 2), withAttributes: a)
-    }
-    private static func pill(_ c: CGContext, _ s: String, _ p: CGPoint, _ k: Skin) {
-        c.addPath(UIBezierPath(roundedRect: CGRect(x: p.x - 60, y: p.y - 16, width: 120, height: 32), cornerRadius: 16).cgPath)
-        c.setFillColor(k.ink.cgColor); c.fillPath()
-        text(s, p.x, p.y, 23, k.page, .semibold)
     }
 }

@@ -819,6 +819,7 @@ struct RouteHome: View {
             await SelfTest.miss(nav)
             SelfTest.say("\(p.to == nil && p.via.isEmpty ? "◯" : "✗") 走完以後回到「要去哪裡」")
         }
+        if part("ignore") { SelfTest.feeding = true; await SelfTest.ignore(nav) }
         if part("park") {
             SelfTest.feeding = true
             // 停在第一個中繼點旁邊熄火、再騎到一半結束：只剩第二個；再開始導航，導航中 App 被關掉

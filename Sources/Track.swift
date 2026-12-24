@@ -12,6 +12,26 @@ struct NavTurn {
     let hook: Bool
     var end: Bool { type == 4 }
     var via: Bool { type == Turn.via }
+    var left: Bool { (12...16).contains(type) }
+    /// 儀表上條的字，越短越大
+    var word: String {
+        if hook { return "兩段左轉" }
+        switch type {
+        case 4: return "目的地"
+        case Turn.via: return "中繼點"
+        case 9: return "靠右前"
+        case 10: return "右轉"
+        case 11: return "右後轉"
+        case 12, 13: return "迴轉"
+        case 14: return "左後轉"
+        case 15: return "左轉"
+        case 16: return "靠左前"
+        case 18, 20, 23: return "靠右"
+        case 19, 21, 24: return "靠左"
+        case 26: return text.contains("第") ? "圓環第\(text.filter(\.isNumber))出口" : "圓環"
+        default: return "直走"
+        }
+    }
     /// 儀表內建圖示：遠、近（500 公尺內）
     var icon: (UInt8, UInt8) {
         switch type {
@@ -35,6 +55,7 @@ struct NavTurn {
 final class Track: @unchecked Sendable {
     let line: [CLLocationCoordinate2D], s: [Double], turns: [NavTurn], seconds: Double
     let vias: [(place: Place, s: Double)]                       // 中繼點，從起點算幾公尺
+    let bends: [(from: Double, by: Double)]                     // 每個彎：進去的方向、轉幾度
     var total: Double { s[s.count - 1] }
     private static let skip: Set<Int> = [0, 1, 2, 3, 4, 5, 6, 7, 8, 17, 22, 25, 27, 28, 29, 37, 38]   // 出發、直走、匯入等，不用提示
 
@@ -48,6 +69,17 @@ final class Track: @unchecked Sendable {
         var t = r.turns.filter { !Self.skip.contains($0.type) && $0.b < a.count }.map { NavTurn(s: a[$0.b], type: $0.type, text: $0.text, road: $0.road, symbol: $0.symbol, hook: $0.hook) }
         t.append(NavTurn(s: a[a.count - 1], type: 4, text: "目的地", road: "", symbol: "flag.checkered", hook: false))
         turns = t
+        func way(_ x: Double, _ y: Double) -> Double {      // 這時候還不能用自己的方法
+            func at(_ d: Double) -> CLLocationCoordinate2D {
+                let d = min(max(d, 0), a[a.count - 1])
+                var i = 0, j = a.count - 1
+                while i < j - 1 { let m = (i + j) / 2; if a[m] <= d { i = m } else { j = m } }
+                let w = a[i + 1] - a[i], k = w > 0 ? (d - a[i]) / w : 0
+                return CLLocationCoordinate2D(latitude: l[i].latitude + (l[i + 1].latitude - l[i].latitude) * k, longitude: l[i].longitude + (l[i + 1].longitude - l[i].longitude) * k)
+            }
+            return Router.bearing(at(x), at(y))
+        }
+        bends = t.map { let h = way($0.s - 25, max(0.5, $0.s - 2)); return (h, abs(Router.diff(way($0.s + 2, $0.s + 25), h))) }
     }
 
     /// 走到 d 公尺時在第幾段
@@ -70,7 +102,8 @@ final class Track: @unchecked Sendable {
     func next(_ d: Double) -> Int { turns.firstIndex { $0.s > d } ?? turns.count - 1 }
 }
 
-/// 沿著路線走到哪裡。做法和參數先用 42 條真的路線加上定位誤差試過
+/// 沿著路線走到哪裡、有沒有走錯。做法和參數用 247 條真的路線加上定位誤差試過（2,639 公里誤判 0 次）：
+/// 漏轉中位 3 秒發現（1.0.2 是 5 到 7 秒）；兩段式左轉還在待轉時不會提早換下一個彎
 struct Follower {
     enum Event { case ok, weak, off }      // weak＝訊號太弱不採用；off＝走錯了，要重新算
     let t: Track
@@ -78,7 +111,8 @@ struct Follower {
     private(set) var speed = 0.0
     private(set) var gap = 0.0             // 離路線幾公尺
     private(set) var time: Double?         // 最後一次採用的定位時間
-    private var bad = 0.0, back = 0, wrong = 0
+    private var course: Double?            // 最後的車頭方向，停下來也留著
+    private var bad = 0, back = 0, wrong = 0, miss = 0
     init(_ t: Track, at: Double = 0) { self.t = t; pos = at }
 
     /// 路線 a 到 b 公尺之間，離 p 最近的點；方向不合的扣分
@@ -102,32 +136,46 @@ struct Follower {
         guard f.acc >= 0, f.acc <= 65 else { return .weak }
         let first = time == nil, dt = time.map { max(0, f.time - $0) } ?? 0, v = f.speed >= 0 ? f.speed : speed, go = pos + speed * min(dt, 180)
         let a = first ? pos : min(pos, go) - 70, b = first ? pos + 400 : max(go, pos) + max(70, v * max(dt, 1) * 2 + 60), c = v > 2.5 ? f.course : nil
+        if let c { course = c }
         let m = nearest(f.at, c, a, b)
         time = f.time; speed = v
         guard let m else { return .ok }
         gap = m.d
-        let ahead = c != nil && m.s < t.total - 3 ? abs(Router.diff(c!, t.heading(m.s + 1, m.s + 14))) : 0, tol = 30 + min(f.acc, 40) * 0.6
-        // 左轉常要兩段式：先往前騎、再待轉，不算走錯；到中繼點附近會找地方停，也放寬
-        let left = t.turns.contains { (12...16).contains($0.type) && abs($0.s - pos) < 70 || $0.via && abs($0.s - pos) < 100 }
-        if c != nil, m.g > 125, v > 3, m.d < tol { wrong += 1 } else { wrong = 0 }
-        if m.d > tol + (left ? 12 : 0) { bad += v <= 1.5 ? 0 : ahead > 35 ? 2 : 1 } else if ahead > 45, m.d > 16, v > 3, !left { bad += 1.5 } else {
-            bad = 0
-            if m.s >= pos || first { pos = m.s; back = 0 } else if v > 1.5 {   // 往回跳先不理，連續 4 次才算真的
-                back += 1
-                if back >= 4 { pos = m.s; back = 0 }
-            }
+        let ahead = c != nil && m.s < t.total - 3 ? abs(Router.diff(c!, t.heading(m.s + 1, m.s + 14))) : 0, acc = min(f.acc, 40), tol = 30 + acc * 0.6
+        let kx = 111320 * cos(f.at.latitude * .pi / 180)
+        var wide = false, gone = false, keep = Double.infinity
+        for (i, n) in t.turns.enumerated() where n.s >= pos - 100 && n.s <= max(m.s, pos) + 100 {
+            // 左轉常要兩段式：先往前騎、再待轉，不算走錯；到中繼點附近會找地方停，也放寬
+            if n.left && abs(n.s - pos) < 45 || n.via && abs(n.s - pos) < 100 { wide = true }
+            guard !n.end, t.bends[i].by >= 40, let h = course, abs(Router.diff(h, t.bends[i].from)) < 35 else { continue }   // 車頭還朝著進路口的方向
+            if m.s > n.s - 1, m.s < n.s + 26, n.s >= pos - 0.6 { keep = min(keep, n.s) }                                    // 還沒真的轉過去：先停在這個彎
+            guard c != nil, v > 3, ahead > 35, m.d > 8 + acc * 0.5, !n.via else { continue }
+            let p = t.point(n.s), r = t.bends[i].from * .pi / 180
+            let along = (f.at.longitude - p.longitude) * kx * sin(r) + (f.at.latitude - p.latitude) * 110570 * cos(r)       // 直直騎過路口幾公尺
+            let turnLeft = n.left || [19, 21, 24].contains(n.type), far: Double = turnLeft ? (v > 6.5 ? 12 : 34) : 8
+            if along < 90, along > far + acc * 0.7 { gone = true }
         }
-        if bad >= 6 || wrong >= 6 { bad = 0; wrong = 0; return .off }
+        miss = gone ? miss + 1 : 0
+        wrong = c != nil && m.g > 125 && v > 3 && m.d < tol ? wrong + 1 : 0
+        if m.d > tol + (wide ? 12 : 0) { bad += v <= 1.5 ? 0 : ahead > 35 ? 3 : 1 } else if ahead > 45, m.d > 11 + acc * 0.6, v > 3, !wide { bad += m.d > 20 ? 3 : 2 } else {
+            bad = 0
+            let s = min(m.s, keep - 0.5)
+            if s >= pos || first { pos = s; back = 0 } else if v > 1.5, m.s < pos - 3 {   // 往回跳先不理，連續 4 次才算真的
+                back += 1
+                if back >= 4 { pos = s; back = 0 }
+            } else { back = 0 }
+        }
+        if miss >= 2 || bad >= 5 || wrong >= 5 { bad = 0; wrong = 0; miss = 0; return .off }
         return .ok
     }
 
-    /// 推算現在走到哪裡；隧道裡沒有定位時用最後的車速推，最多 3 分鐘，不越過下一個彎
+    /// 推算現在走到哪裡（多算 0.8 秒，補上傳輸和下一次更新前的時間）；隧道裡沒有定位時用最後的車速推，最多 3 分鐘。
+    /// 不越過下一個彎：要等定位確認真的轉過去
     func now(_ at: Double) -> Double {
         guard let time, speed >= 1, bad == 0 else { return pos }
-        let dt = at - time + 0.4
+        let dt = at - time + 0.8
         guard dt > 0, dt < 180 else { return pos }
-        let p = min(pos + speed * dt, t.total)
-        return dt > 4 ? min(p, t.turns[t.next(pos)].s) : p
+        return min(pos + speed * dt, max(pos, t.turns[t.next(pos)].s + 3), t.total)
     }
 }
 

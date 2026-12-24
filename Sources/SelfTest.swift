@@ -126,6 +126,17 @@ enum SelfTest {
             }
         }
         save("turns", sheet(Array(all.prefix(40)), 200, 8))
+        // 直走、換路線、到了、上下兩條：每種畫一次，看大小
+        var cards: [(Data, Bool)] = [], bars: [(Data, Bool)] = [], bad = 0
+        for (i, y) in [15, 10, 9, 14, 13, 26, 24, 4, Turn.via].enumerated() {
+            let night = i % 3 == 2, t = NavTurn(s: 0, type: y, text: y == 26 ? "進圓環，第 2 個出口出去" : "", road: "", symbol: "", hook: i == 0)
+            cards.append((Painter.straight(t, night: night), night)); bars.append((Painter.top(t.word, then: i % 2 == 1 ? 15 : nil, night: night), night))
+            bars.append((Painter.low(["8:39", "19:51"][i % 2], ["525 公里", "2.7 公里", "300 公尺"][i % 3], night: night), night))
+        }
+        for night in [false, true] { cards += [(Painter.card(done: false, night: night), night), (Painter.card(done: true, night: night), night)] }
+        for d in cards + bars where d.0.count > Painter.small { bad += 1 }
+        say("\(bad == 0 ? "◯" : "✗") 直走等卡片最大 \((cards.map { $0.0.count }.max() ?? 0) / 1024) KB，上下條最大 \((bars.map { $0.0.count }.max() ?? 0) / 1024) KB")
+        save("cards", sheet(cards + bars, 200, 8))
         var big: [(Data, Bool)] = []
         for (t, pos, night) in [(l[0], 1200.0, false), (track(25.0478, 121.5170, 25.1680, 121.4400) ?? l[0], 0, true), (track(25.0478, 121.5170, 21.9450, 120.7970) ?? l[0], 0, false), (track(24.9500, 121.2050, 25.1300, 121.7400) ?? l[0], 0, true)] {
             let a = Date(), v = Painter.wholeLens(t, pos), w = Painter.whole(t, pos, v, night: night), b = Date(), n = Painter.nearLens(t, t.total * 0.55), x = Painter.near(t, t.total * 0.55, n, night: night), c = Date()
@@ -195,7 +206,7 @@ enum SelfTest {
         }
         err.sort(); late.sort()
         say(String(format: "跟路線：%d 條 %.0f 公里，位置誤差中位 %.0f、95%% %.0f 公尺，誤判走錯 %d 次；漏轉 %d 次，中位 %.1f 秒、最慢 %.1f 秒發現，沒發現 %d 次", n, dist, err[err.count / 2], err[err.count * 95 / 100], off, late.count, late[late.count / 2], late.last ?? 0, miss))
-        if off > 1 || err[err.count * 95 / 100] > 25 || late[late.count / 2] > 9 { say("✗ 跟路線的結果不合格") }
+        if off > 1 || err[err.count * 95 / 100] > 25 || late[late.count / 2] > 4 { say("✗ 跟路線的結果不合格") }
     }
 
     @MainActor private static func until(_ s: Double, _ what: String, _ f: () -> Bool) async -> Bool {
@@ -261,7 +272,7 @@ enum SelfTest {
         _ = await until(200, "到達") { v.done }
         await nap(2); await both("27arrive")
         _ = await until(15, "收尾") { m.clean && v.meter.phase == .idle }
-        if Array(m.icons.suffix(2)) != [106, 104] { say("✗ 結尾圖示 \(m.icons.suffix(3))") }
+        if Array(m.icons.suffix(2)) != [2, 104] { say("✗ 結尾圖示 \(m.icons.suffix(3))") }
         m.report("模擬行駛")
         say("記憶體 \(mem()) MB；App 紀錄開頭：" + v.meter.book.lines.prefix(46).joined(separator: "⏎"))
         say("App 紀錄裡的警告：" + v.meter.book.lines.filter { $0.contains("⚠️") || $0.contains("❌") }.suffix(20).joined(separator: "⏎"))
@@ -289,7 +300,7 @@ enum SelfTest {
         let i = p.i, begin = p.t.turns[i - 1].s, end = p.t.turns[i].s
         say(String(format: "長直路測試：全長 %.1f 公里，第 %.0f 到 %.0f 公尺沒有彎", p.t.total / 1000, begin, end))
         let goal = Place(name: "長程終點", detail: "", lat: p.r.line.last!.latitude, lon: p.r.line.last!.longitude)
-        Meter.top = 12; k.number(from: 8)       // 編號很快就用完，看重用有沒有問題
+        Meter.top = 40; k.number(from: 36)      // 編號很快就用完，看重用有沒有問題
         v.start(p.r, goal, sim: true)
         guard await until(20, "開始", { k.phase == .running }) else { return }
         v.rate = 4
@@ -316,19 +327,19 @@ enum SelfTest {
         _ = await until(30, "離開第二個停車點") { v.place.pos > p.t.total * 0.66 }
         let c = k.counts; m.ghosts = 2; v.rate = 0.5
         await nap(85)
-        check(k.counts.again >= c.again + 2 && m.ghosts == 0, "85 秒沒有新的圖要傳，補傳 \(k.counts.again - c.again) 次；編號重複時自動換號")
+        check(k.counts.ok > c.ok + 1 && m.ghosts == 0, "慢慢騎 85 秒：傳 \(k.counts.ok - c.ok) 張，其中補傳 \(k.counts.again - c.again) 張；編號重複時自動換號")
         Meter.quiet = 3; await nap(40); Meter.quiet = 30      // 補傳得很勤，讓編號繞好幾圈
         v.rate = 4
         _ = await until(200, "到達") { v.done }
         _ = await until(20, "收尾") { m.clean && k.phase == .idle }
         check(m.forgot == 1 && m.idleMax < 36, String(format: "整趟最久 %.0f 秒沒傳圖，除了故意的那次，儀表沒有忘記導航", m.idleMax))
-        check(m.reuse > 0 && m.topNo <= 12, "編號 1 到 12 輪流用，重用 \(m.reuse) 次沒有撞號")
+        check(m.reuse > 0 && m.topNo <= 40, "編號 1 到 40 輪流用，重用 \(m.reuse) 次沒有撞號")
         m.report("長直路", forgot: 1)
         say("App 紀錄裡的統計和警告：" + k.book.lines.filter { $0.contains("📊") || $0.contains("⚠️") || $0.contains("❌") || $0.contains("🔁") }.suffix(24).joined(separator: "⏎"))
         v.close(); await nap(2)
         Meter.top = 250; k.number(from: 0)
-        // 5. 527 公里的路線：開始、停車頁、跑一下，畫面會不會卡。順便假裝儀表只放得下 5 張
-        m.room = 5
+        // 5. 527 公里的路線：開始、停車頁、跑一下，畫面會不會卡。順便假裝儀表只放得下 8 張
+        m.room = 8
         v.start(far, Place(name: "墾丁", detail: "", lat: 21.9450, lon: 120.7970), sim: true)
         v.paused = true
         _ = await until(20, "長路線開始") { k.phase == .running && m.wholePic != nil && m.infoPic != nil && m.nearPic != nil }
@@ -336,7 +347,7 @@ enum SelfTest {
         var slow = 0.0
         for _ in 0..<200 { let t = Date(); await nap(0.1); slow = max(slow, -t.timeIntervalSinceNow - 0.1) }
         check(slow < 4 && m.navs > 15, String(format: "527 公里導航 20 秒：畫面最多卡 %.2f 秒，更新 %d 次，記憶體 %d MB，剩 %@、%@ 到", slow, m.navs, mem(), v.show.left, v.show.eta))
-        check(m.full > 0 && m.full < 3 && m.most <= 5 && k.counts.bad <= m.full, "儀表只放得下 5 張：撞到 \(m.full) 次以後都先刪再傳，停車頁都在")
+        check(m.full > 0 && m.full < 3 && m.most <= 8 && k.counts.bad <= m.full, "儀表只放得下 8 張：撞到 \(m.full) 次以後都先刪再傳，停車頁都在")
         v.stop()
         _ = await until(20, "長路線收尾") { m.clean && k.phase == .idle }
         m.room = 99
@@ -400,9 +411,9 @@ enum SelfTest {
         while s < q.s - 160 { s += 50; feed(25); await nap(0.4) }
         await stay(30)
         let red = v.todo.count
-        m.key = false; await stay(10)
+        Navigator.parkWait = 6; m.turnKey(false); await stay(12); Navigator.parkWait = 45
         say("\(red == 2 && v.todo.count == 1 && v.road?.vias.count == 1 ? "◯" : "✗") 離中繼點約 110 到 160 公尺：停紅燈 30 秒還剩 \(red) 個，熄火後剩 \(v.todo.count) 個，新路線的中繼點 \(v.road?.vias.count ?? -1) 個")
-        m.key = true; await stay(8)
+        m.turnKey(true); await stay(8)
         say("\(v.meter.phase == .running ? "◯" : "✗") 再發動：儀表 \(v.meter.phase.text)")
     }
 
@@ -433,6 +444,40 @@ enum SelfTest {
         m.report("中繼點")
         say("App 紀錄：" + k.book.lines.filter { $0.contains("📌") || $0.contains("⏭") || $0.contains("新路線") || $0.contains("⚠️") }.suffix(8).joined(separator: "⏎"))
         v.close(); await nap(2)
+    }
+
+    /// 照使用者 12/24 的實車情形：目的地在對面，一路直走都不照轉。看多久發現、會不會叫人來不及轉；最後停在附近熄火要算到
+    @MainActor static func ignore(_ v: Navigator) async {
+        let m = FakeMeter.shared, a = CLLocationCoordinate2D(latitude: 25.0415, longitude: 121.5510), goal = Place(name: "對面的店", detail: "", lat: 25.0585, lon: 121.5440)
+        func check(_ ok: Bool, _ s: String) { say("\(ok ? "◯" : "✗") \(s)") }
+        guard let way = track(a.latitude, a.longitude, 25.0449, 121.5230), let r = try? Router.shared.route(a, goal.at) else { say("✗ 不照轉的測試路線算不出來"); return }
+        var z = Rnd(), s = 0.0
+        func feed(_ p: CLLocationCoordinate2D, _ sp: Double) {
+            v.got(Fix(at: .init(latitude: p.latitude + z.gauss(3) / 110570, longitude: p.longitude + z.gauss(3) / 101000), acc: 6, speed: sp, course: sp > 1 ? way.heading(s - 4, s + 4) : nil, time: Date().timeIntervalSinceReferenceDate))
+        }
+        m.answers = []; m.key = true; m.meter = v.meter
+        v.start(r, goal, sim: false)
+        for _ in 0..<6 { feed(way.point(0), 0); await nap(1) }
+        _ = await until(10, "儀表導航中") { v.meter.phase == .running }
+        m.drive(true)
+        let from = v.meter.book.lines.count
+        while s < min(way.total - 30, 1200), !v.done { s += 11; feed(way.point(s), 11); await nap(1) }
+        let l = v.meter.book.lines.dropFirst(from)
+        func num(_ key: String, _ after: String) -> [Int] { l.filter { $0.contains(key) }.compactMap { x in x.range(of: after).flatMap { Int(x[$0.upperBound...].prefix { $0.isNumber }) } } }
+        let off = num("↩️", "偏離路線 "), first = num("✅ 新路線", "第一個彎 ")
+        check(!off.isEmpty && off.count < 9 && (off.max() ?? 999) <= 60, "直走 \(Int(s)) 公尺都不照轉：重算 \(off.count) 次，發現時離路線 \(off) 公尺")
+        check(first.filter { $0 < 40 }.count <= 1, "新路線的第一個彎在 \(first) 公尺後")
+        let p = Router.move(goal.at, 200, 120)
+        m.drive(false)
+        for _ in 0..<4 { feed(p, 0); await nap(1) }
+        Navigator.parkWait = 6; m.turnKey(false)
+        for _ in 0..<12 where !v.done { feed(p, 0); await nap(1) }
+        Navigator.parkWait = 45
+        check(v.done, "停在離目的地 120 公尺的地方熄火：\(v.done ? "算到了" : "沒有算到")")
+        _ = await until(20, "收尾") { m.clean && v.meter.phase == .idle }
+        m.key = true
+        m.report("不照轉")
+        v.close(); await nap(1)
     }
 
     /// 真的導航（餵假定位）：第一個彎沒轉，看重新規劃，再走到底

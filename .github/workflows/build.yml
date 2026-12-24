@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       quick: {description: 只測升級和主要畫面（約 12 分鐘）, required: false}
-      only: {description: 只跑其中幾段測試、不編手機版，例如 miss,park（home,via,pic,follow,drive,long,ride,miss,park）, required: false}
+      only: {description: 只跑其中幾段測試、不編手機版，例如 miss,park（home,via,pic,follow,drive,long,ride,miss,ignore,park）, required: false}
       os: {description: 模擬測試改用別的機器，例如 macos-15（和 iPhone 同一種處理器）；這時不編手機版, required: false}
   push:
     paths-ignore: ['map/**', '.github/workflows/map.yml', '.github/workflows/draw.yml']

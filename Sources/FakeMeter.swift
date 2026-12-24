@@ -18,11 +18,15 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
     var forget = 40.0                       // 這麼多秒沒傳圖就忘記這趟導航，之後的圖都回 5（有人讀儀表程式推算 40 到 60 秒，取最短的）
     var ghosts = 0                          // 接下來有幾次說「這個編號已經有圖」
     var room = 99                           // 最多放幾張，滿了回 1（記憶體不足）
+    private(set) var bare = 0, bareIcons: [Int] = []        // 開始以後，中間沒有圖（會跑出原廠畫面）的更新有幾次
+    private var drawn = false
     private(set) var full = 0, forgot = 0, idleMax = 0.0, heapMax = 0, topNo = 0, reuse = 0
     private var gone = false, lastFile = Date(), usedNo = Set<Int>()
     // 畫面
     @Published var night = false
     @Published var turnPic: UIImage?
+    @Published var topPic: UIImage?
+    @Published var lowPic: UIImage?
     @Published var infoPic: UIImage?
     @Published var wholePic: UIImage?
     @Published var nearPic: UIImage?
@@ -72,7 +76,7 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
     }
     func flip(_ p: Int) { page = p; pageNote() }
     /// 忘記這趟導航：畫面還在，箭頭和距離照收，圖都不收
-    func forgetNow() { gone = true; forgot += 1; files = [:]; pending = [:]; shown = []; turnPic = nil; infoPic = nil; wholePic = nil; nearPic = nil }
+    func forgetNow() { gone = true; forgot += 1; files = [:]; pending = [:]; shown = []; turnPic = nil; topPic = nil; lowPic = nil; infoPic = nil; wholePic = nil; nearPic = nil }
     private func fileCame() {
         let q = -lastFile.timeIntervalSinceNow
         lastFile = Date(); idleMax = max(idleMax, q)
@@ -151,7 +155,7 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
                     MainActor.assumeIsolated {
                         guard self.side["sunray.control"] != nil else { return }
                         var d = st(self.key ? r : 10); d.le(UInt16(id)); d.append(1)
-                        if r == 0, self.key { self.live = true; self.gone = false; self.lastFile = Date(); self.usedNo = []; self.pending = [:]; self.files = [:]; self.shown = []; self.screen = 4; self.page = 1; self.pageNote(); self.lastNav = Date() }
+                        if r == 0, self.key { self.live = true; self.gone = false; self.drawn = false; self.lastFile = Date(); self.usedNo = []; self.pending = [:]; self.files = [:]; self.shown = []; self.screen = 4; self.page = 1; self.pageNote(); self.lastNav = Date() }
                         self.put(ch, 10, 10, d)
                     }
                 }
@@ -162,7 +166,7 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
                 var d = st(live && !gone && id == task ? 0 : 5); d.le(UInt16(id)); d.append(3)
                 if !files.isEmpty { SelfTest.say("假儀表：結束時還有 \(files.count) 張圖沒刪") }
                 live = false; files = [:]; shown = []; pending = [:]; screen = 0; page = 0
-                turnPic = nil; infoPic = nil; wholePic = nil; nearPic = nil
+                turnPic = nil; topPic = nil; lowPic = nil; infoPic = nil; wholePic = nil; nearPic = nil
                 reply(d); pageNote()
             } else { fail("協商屬性 \(a)") }
         case 8:
@@ -174,12 +178,12 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
             dist = Int(Int32(bitPattern: UInt32(p.u16(0)) | UInt32(p.u16(2)) << 16)); icon = Int(p[6]); night = p[32] == 1
             if icons.last != icon { icons.append(icon) }
             if (dist < 0) != (p.u16(4) == 0xffff) { fail("距離和路口數不一致") }
-            func img(_ i: Int, _ what: String, _ w: Int) -> UIImage? {
+            func img(_ i: Int, _ what: String, _ w: Int, _ h: Int = 0) -> UIImage? {
                 let k = p.u16(i)
                 if k == 0 { return nil }
                 guard let f = files[k] else { if !gone { fail("\(what) 用了沒傳好的圖 \(k)") }; return nil }
                 shown.insert(k)
-                if Int(f.img.size.width) != w || Int(f.img.size.height) != w { fail("\(what) 大小 \(f.img.size)") }
+                if Int(f.img.size.width) != w || Int(f.img.size.height) != (h > 0 ? h : w) { fail("\(what) 大小 \(f.img.size)") }
                 return f.img
             }
             shown = []
@@ -188,7 +192,9 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
                 if id == 0 ? (x != 0xffff || y != 0xffff) : (x >= 480 || y >= 480) { fail("座標不對 \(id) \(x),\(y)") }
                 return CGPoint(x: x, y: y)
             }
-            turnPic = img(7, "轉彎圖", 265); infoPic = img(13, "資訊頁", 480); wholePic = img(15, "全程圖", 480); nearPic = img(21, "附近圖", 480)
+            turnPic = img(7, "中間的圖", 265); lowPic = img(9, "下條", 251, 77); topPic = img(11, "上條", 265, 92)
+            if turnPic != nil { drawn = true } else if drawn, !gone, icon != 104 { bare += 1; if bareIcons.last != icon { bareIcons.append(icon) } }
+            infoPic = img(13, "資訊頁", 480); wholePic = img(15, "全程圖", 480); nearPic = img(21, "附近圖", 480)
             wholeAt = at(17, p.u16(15)); nearAt = at(23, p.u16(21))
             if p[31] != 1 || p[41] != 0xff || p.u16(27) != 0xffff || p.u16(29) != 0xffff { fail("固定欄位不對 \(p.hex)") }
         case 11:
@@ -219,7 +225,7 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
                 let heap = files.values.reduce(0) { $0 + $1.data.count }
                 heapMax = max(heapMax, heap)
                 if files.count > 21 || heap > 393_000 { fail("同時放 \(files.count) 張 \(heap / 1024) KB，比官方在車上放過的還多") }
-                sizes[png ? "轉彎圖" : "全螢幕頁", default: []].append(n)
+                sizes[png ? (Int(i.size.width) == 265 && Int(i.size.height) == 265 ? "中間的圖" : "上下條") : "全螢幕頁", default: []].append(n)
                 ans(0, n)
             } else if op == 3 {
                 guard let f = files[no], f.ft == ft else { fail("刪不存在的圖 \(no)"); ans(2, 0); return }
@@ -265,34 +271,39 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
     func report(_ s: String, forgot expect: Int = 0) {
         if forgot != expect { fail("忘記導航 \(forgot) 次，應該 \(expect) 次") }
         let avg: (String) -> String = { k in let v = self.sizes[k] ?? [0]; return "\(v.reduce(0, +) / max(1, v.count) / 1024) KB（最大 \((v.max() ?? 0) / 1024)）" }
-        SelfTest.say("\(s)：詢問 \(asks)、更新 \(navs)（最長間隔 \(String(format: "%.1f", gapMax)) 秒）、圖 \(images) 張、同時最多 \(most) 張、轉彎圖平均 \(avg("轉彎圖"))、全螢幕頁平均 \(avg("全螢幕頁"))、取消 \(cancels) 張、錯誤 \(errors)、圖示 \(icons)")
+        SelfTest.say("\(s)：詢問 \(asks)、更新 \(navs)（最長間隔 \(String(format: "%.1f", gapMax)) 秒）、圖 \(images) 張、同時最多 \(most) 張、中間的圖平均 \(avg("中間的圖"))、上下條 \(avg("上下條"))、全螢幕頁平均 \(avg("全螢幕頁"))、取消 \(cancels) 張、錯誤 \(errors)、圖示 \(icons)")
         SelfTest.say(String(format: "　最久 %.0f 秒沒傳圖、忘記 %d 次、同時最大 %d KB、編號最大 %d、重用 %d 次", idleMax, forgot, heapMax / 1024, topNo, reuse))
+        SelfTest.say("\(bare == 0 ? "◯" : "✗") \(s)：跑出原廠畫面 \(bare) 次\(bare == 0 ? "" : "，圖示 \(bareIcons)")")
+        bare = 0; bareIcons = []
         full = 0; forgot = 0; idleMax = 0; heapMax = 0; topNo = 0; reuse = 0
         asks = 0; navs = 0; images = 0; bytes = 0; most = 0; icons = []; gapMax = 0; dones = 0; sizes = [:]; cancels = 0
     }
 }
 
-/// 儀表大概的樣子（箭頭由真的儀表自己畫，這裡用文字代替）
+/// 儀表大概的樣子。中間 265×265 置中，上條、下條緊貼（AK550 車主在同版儀表上量的）；左右的箭頭和距離是儀表自己畫，這裡用文字代替、位置是示意
 struct FakeMeterView: View {
     @ObservedObject var m = FakeMeter.shared
     var body: some View {
         if m.face {
-            VStack(spacing: 14) { HStack(spacing: 14) { face(1); face(2) }; HStack(spacing: 14) { face(3); face(4) } }
+            VStack(spacing: 14) { face(1, 330); HStack(spacing: 8) { face(2, 130); face(3, 130); face(4, 130) } }
                 .frame(maxWidth: .infinity, maxHeight: .infinity).background(Color.gray)
         }
     }
-    private func face(_ p: Int) -> some View {
-        let z = 200.0 / 480
+    private func face(_ p: Int, _ size: CGFloat) -> some View {
+        let z = size / 480, ink = m.night ? Color.white : .black
         return ZStack {
             Circle().fill(m.night ? Color.black : .white)
             if p == 1 {
-                if let t = m.turnPic { Image(uiImage: t).resizable().frame(width: 265 * z, height: 265 * z).position(x: 290 * z, y: 270 * z) }
-                VStack(spacing: 0) { Text("圖示 \(m.icon)").font(.caption2); Text("\(m.dist) m").font(.headline) }.foregroundStyle(m.night ? Color.white : .black).position(x: 85 * z, y: 170 * z)
-            } else if let i = p == 2 ? m.nearPic : p == 3 ? m.wholePic : m.infoPic {
+                if let t = m.turnPic { Image(uiImage: t).resizable().frame(width: 265 * z, height: 265 * z).position(x: 240 * z, y: 240 * z) }
+                if let t = m.topPic { Image(uiImage: t).resizable().frame(width: 265 * z, height: 92 * z).position(x: 240 * z, y: 61.5 * z) }
+                if let t = m.lowPic { Image(uiImage: t).resizable().frame(width: 251 * z, height: 77 * z).position(x: 240 * z, y: 411 * z) }
+                Text("圖示\n\(m.icon)").font(.caption2).multilineTextAlignment(.center).foregroundStyle(ink).position(x: 52 * z, y: 240 * z)
+                Text("\(m.dist)\nm").font(.footnote.bold()).multilineTextAlignment(.center).foregroundStyle(ink).position(x: 428 * z, y: 240 * z)
+            } else if let i = p == 4 ? m.nearPic : p == 3 ? m.wholePic : m.infoPic {
                 Image(uiImage: i).resizable().clipShape(Circle())
-                if p < 4 { Circle().fill(.blue).overlay(Circle().stroke(.white, lineWidth: 2)).frame(width: 14, height: 14).position(x: (p == 2 ? m.nearAt : m.wholeAt).x * z, y: (p == 2 ? m.nearAt : m.wholeAt).y * z) }
-            } else { Text("沒有圖").font(.caption).foregroundStyle(m.night ? Color.white : .black) }
-        }.frame(width: 200, height: 200)
+                if p > 2 { Circle().fill(.blue).overlay(Circle().stroke(.white, lineWidth: 2)).frame(width: 11, height: 11).position(x: (p == 4 ? m.nearAt : m.wholeAt).x * z, y: (p == 4 ? m.nearAt : m.wholeAt).y * z) }
+            } else { Text("沒有圖").font(.caption2).foregroundStyle(ink) }
+        }.frame(width: size, height: size)
     }
 }
 #endif

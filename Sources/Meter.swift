@@ -71,6 +71,8 @@ struct Frame {
     var dist = 0
     var icon: UInt8 = 34
     var pics: [String] = []                                  // 轉彎圖：用第一張已經傳好的
+    var top: String?, low: String?                           // 第 1 頁上下兩條
+    var id = ""                                              // 同一個畫面（同一個彎）用同一個名字
     var info: String?, all: String?, near: String?           // 停車時的三個全螢幕頁
     var allAt = CGPoint.zero, nearAt = CGPoint.zero          // 目前位置在圖上的點
 }
@@ -135,7 +137,8 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
     #endif
     private var lastFile = Date()                            // 最後一次傳圖的動作
     private var refused = 0                                  // 連續幾張圖一開始就傳不進去
-    private var cap = Int.max                                // 儀表最多放得下幾張；放不下時只留 want 前面的
+    private static let most = 19                             // 官方在這台車上同時放過 21 張
+    private var cap = most                                   // 最多放幾張；儀表說放不下就改少，只留 want 前面的
     /// 儀表不收圖了，可能忘了這趟導航。等停車再重新開始，因為要再按一次「同意」
     var forgotten: Bool { refused > 1 && phase == .running }
     var still = false                                        // 車子停著，由導航每秒更新
@@ -144,6 +147,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
     private var tally = Tally()                              // 整趟的統計，結束時寫進紀錄
     private var bad: [String: (n: Int, until: Date)] = [:]
     private var sending = false, told = false
+    private var last: Frame?, hold: (f: Frame, at: Date)?    // 儀表現在的畫面；圖還沒到、等著換上去的畫面
     private var lastNav = Date.distantPast, lastRide = Date.distantPast, dataRetry = Date.distantPast
     private(set) var navCount = 0
     private var seen: [String: Int] = [:]
@@ -416,8 +420,13 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
     /// 結束：依序顯示圖示幾秒（到達 106、結束 104），再刪圖、結束任務
     func finish(_ icons: [(UInt8, Double)]) async {
         if phase == .running, taskOpen {
-            hurry = false
-            for (i, s) in icons { nav(0, i, Frame()); await wait(s) { hurry } }
+            hurry = false; hold = nil
+            for (i, s) in icons {
+                var f = Frame()
+                if i < 100, let p = last { f = p }           // 到了：用自己的圖，不跳原廠畫面
+                if i < 100 { f.pics = [Self.done(night)]; f.top = nil; f.low = nil }
+                nav(0, i, f); await wait(s) { hurry }
+            }
         }
         wanted = false
         if phase == .asking { waiters.removeValue(forKey: 10)?.done(nil) }   // 還沒按同意就取消
@@ -503,7 +512,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         let st = r?.u16(0) ?? -1
         log("詢問 \(id) → \(st < 0 ? "沒有回覆" : Self.name(st))，\(String(format: "%.1f", -t.timeIntervalSinceNow)) 秒")
         if st == 0 {
-            store = [:]; bad = [:]; taken = []; refused = 0; cap = .max; lastFile = Date(); taskOpen = true; navCount = 0; left = id
+            store = [:]; bad = [:]; taken = []; refused = 0; cap = Self.most; lastFile = Date(); taskOpen = true; navCount = 0; left = id; last = nil; hold = nil
             nav(-1, 105, Frame())          // 載入中
             lastNav = Date(timeIntervalSinceNow: 0.5); lastRide = Date()
         } else { closeData() }
@@ -547,16 +556,35 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
     // MARK: 導航更新
     var running: Bool { phase == .running && taskOpen && !closing }
 
+    /// 換到新的彎或新路線、圖還沒進儀表：先停在上一個畫面，圖一到就換，最多等 1.5 秒。不然儀表會自己畫原廠的圖
     func show(_ f: Frame) {
         guard running, Date() >= lastNav else { return }
+        var g: Frame? = f
+        if f.id != last?.id, !f.pics.isEmpty, !f.pics.contains(where: { store[$0] != nil }) {
+            let t = hold.flatMap { $0.f.id == f.id ? $0.at : nil } ?? Date()
+            hold = (f, t)
+            if -t.timeIntervalSinceNow < 1.5 { g = last } else { log("⚠️ \(f.id) 的圖等超過 1.5 秒，先用原廠箭頭"); hold = nil; last = f }
+        } else { hold = nil; last = f }
+        defer { pump() }
+        guard let g else { return }
         if navCount > 3, -lastNav.timeIntervalSinceNow > 2.5 { log(String(format: "⚠️ 更新空了 %.1f 秒", -lastNav.timeIntervalSinceNow)) }
-        nav(f.dist, f.icon, f)
+        nav(g.dist, g.icon, g)
         lastNav = Date()
         if -lastRide.timeIntervalSinceNow > 10 { lastRide = Date(); send(12, 1) }   // 照官方，每 10 秒讀一次騎乘狀態
-        pump()
     }
-    /// 重新規劃：101 → 105（照官方）
-    func reload(_ icon: UInt8) { if running { nav(icon == 101 ? -1 : 0, icon, Frame()); lastNav = Date() } }
+    /// 想用的圖還沒到就用同一類裡最近用過的，才不會閃一下空白
+    func newest(_ k: [String], like p: String) -> String? {
+        k.first { store[$0] != nil } ?? store.filter { $0.key.hasPrefix(p) }.max { $0.value.used < $1.value.used }?.key
+    }
+    static func done(_ night: Bool) -> String { night ? "到了夜" : "到了日" }
+    static func swap(_ night: Bool) -> String { night ? "換路線夜" : "換路線日" }
+    /// 算路線超過 1 秒：換成「換路線中」
+    func busyRoute() {
+        guard running, store[Self.swap(night)] != nil, var f = last, f.pics != [Self.swap(night)] else { return }
+        f.pics = [Self.swap(night)]; f.top = nil; f.id = "換路線"
+        hold = nil; last = f
+        nav(f.dist, f.icon, f); lastNav = Date()
+    }
 
     private func file(_ k: String?) -> UInt16 {
         guard let k, let v = store[k] else { return 0 }
@@ -570,7 +598,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         }
         var d = Data()
         d.le(Int32(dist)); d.le(Int16(dist < 0 ? -1 : 0)); d.append(icon)
-        d.le(file(pic)); d.le(UInt16(0)); d.le(UInt16(0))            // 轉彎圖、目前路名、下一路名
+        d.le(file(pic)); d.le(file(f.low)); d.le(file(f.top))        // 中間的圖、下條（目前路名）、上條（下一路名）
         d.le(file(f.info)); d.le(a); xy(&d, a, f.allAt)              // 到達資訊、全程圖
         d.le(n); xy(&d, n, f.nearAt); d.le(ff); d.le(ff)         // 附近地圖；轉彎圖位置由儀表決定
         d.append(contentsOf: [1, night ? 1 : 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff])   // 靠左、夜間、速限、單位、測速、測速距離、角度、轉彎後圖示
@@ -627,7 +655,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
     /// 下一個沒在用的編號
     private func number() -> UInt16 {
         if taken.count > Int(Self.top) * 4 / 5 { taken = Set(store.values.map(\.file)) }
-        repeat { fileNo = fileNo >= Self.top ? 1 : fileNo + 1 } while taken.contains(fileNo)
+        for _ in 0..<Int(Self.top) { fileNo = fileNo >= Self.top ? 1 : fileNo + 1; if !taken.contains(fileNo) { break } }
         return fileNo
     }
 
@@ -685,6 +713,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         guard await step(11, ctrl(2), "完成") else { return await cancel("沒傳好") }
         guard my == task, taskOpen else { return false }
         store[k] = (no, id, Date()); tally.ok += 1
+        if let h = hold, h.f.pics.contains(k) { show(h.f) }      // 就等這張
         log(String(format: "🖼 %@ %.1f KB %.2f 秒，儀表裡 %d 張", k, Double(img.count) / 1024, -t.timeIntervalSinceNow, store.count))
         if img.first == 0xff, !told { told = true; log("整頁圖的結構 \(Self.marks(img))（官方是 E0 E1 ED C0 C4 C4 C4 C4 DB DB DD DA）") }
         return true

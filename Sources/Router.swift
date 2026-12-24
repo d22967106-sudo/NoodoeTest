@@ -67,11 +67,11 @@ final class Router: @unchecked Sendable {
         let trip: Trip
     }
 
-    private func ask(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D, _ h: Double?, _ avoid: [CLLocationCoordinate2D] = []) throws -> Resp.Trip {
+    private func ask(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D, _ h: Double?, _ avoid: [CLLocationCoordinate2D] = [], reach: Int = 40) throws -> Resp.Trip {
         var from: [String: Any] = ["lat": a.latitude, "lon": a.longitude, "radius": h == nil ? 40 : 20]
         if let h { from["heading"] = (Int(h.rounded()) + 720) % 360; from["heading_tolerance"] = 60 }   // 騎車中重算：順著車頭方向
         var rq: [String: Any] = [
-            "locations": [from, ["lat": b.latitude, "lon": b.longitude, "radius": 40]],
+            "locations": [from, ["lat": b.latitude, "lon": b.longitude, "radius": reach]],
             "costing": "motorcycle", "costing_options": Self.options, "directions_type": "maneuvers", "units": "kilometers", "roundabout_exits": false]
         if !avoid.isEmpty { rq["exclude_locations"] = avoid.map { ["lat": $0.latitude, "lon": $0.longitude] } }
         let raw: String
@@ -245,6 +245,52 @@ final class Router: @unchecked Sendable {
         return RouteResult(km: km, minutes: max(1, Int((sec / 60).rounded())), seconds: sec, ms: Int(Date().timeIntervalSince(t0) * 1000),
                            turns: turns, line: line, shapes: shapes, vias: vias, main: main, ferry: ferry,
                            gapA: line.first.map { Self.km(a, $0) } ?? 0, gapB: line.last.map { Self.km(b, $0) } ?? 0)
+    }
+
+    /// 往 h 方向走 m 公尺
+    static func move(_ p: CLLocationCoordinate2D, _ h: Double, _ m: Double) -> CLLocationCoordinate2D {
+        let r = h * .pi / 180
+        return .init(latitude: p.latitude + m * cos(r) / 110570, longitude: p.longitude + m * sin(r) / (111320 * cos(p.latitude * .pi / 180)))
+    }
+
+    /// 騎車中重算。沒照走的次數越多，越順著車主走：
+    /// 來不及轉的彎不叫他轉，直走過去再說；第二次起離目的地 1.5 公里內就不管哪一側，周圍 110 公尺內挑最快到的
+    func again(_ x: CLLocationCoordinate2D, _ to: CLLocationCoordinate2D, heading h: Double?, speed v: Double, strays: Int, via: [Place]) throws -> RouteResult {
+        let t0 = Date(), b = strays > 1 && via.isEmpty && Self.km(x, to) < 1.5 ? side(x, to, h) : to
+        var r = try route(x, b, heading: h, via: via)
+        guard h != nil, v > 4 else { return r }
+        let need = max(v * 4 + 10, strays > 2 ? 250 : strays > 1 ? 120 : 0) / 1000, most = r.seconds + 150
+        var pre: [CLLocationCoordinate2D] = [], gone = 0.0, spent = 0.0
+        for _ in 0..<4 {
+            guard let t = r.turns.first(where: \.isTurn), t.b > 0, t.b < r.line.count, (r.vias.first?.b ?? Int.max) > t.b else { break }
+            var d = 0.0
+            for i in 1...t.b { d += Self.km(r.line[i - 1], r.line[i]) }
+            guard gone + d < need else { break }
+            let hin = Self.bearing(Self.along(r.line, t.b, -1), r.line[t.b]), q = Self.move(r.line[t.b], hin, 25)      // 直走過這個路口
+            guard let n = try? route(q, b, heading: hin, via: via), n.line.count > 1, Self.km(q, n.line[0]) < 0.015,
+                  abs(Self.diff(Self.bearing(n.line[0], Self.along(n.line, 0, 1)), hin)) < 50 else { break }
+            let used = r.seconds * d / max(0.001, r.km) + 3
+            guard spent + used + n.seconds < most else { break }
+            pre += r.line[0...t.b]; gone += d + 0.025; spent += used; r = n
+        }
+        guard !pre.isEmpty else { return r }
+        let k = pre.count
+        return RouteResult(km: r.km + gone, minutes: max(1, Int(((r.seconds + spent) / 60).rounded())), seconds: r.seconds + spent, ms: Int(Date().timeIntervalSince(t0) * 1000),
+                           turns: r.turns.enumerated().map { i, t in Turn(id: t.id, type: t.type, b: i == 0 ? 0 : t.b + k, text: t.text, road: t.road, symbol: t.symbol, km: i == 0 ? t.km + gone : t.km, at: i == 0 ? pre[0] : t.at, main: t.main, hook: t.hook) },
+                           line: pre + r.line, shapes: r.shapes, vias: r.vias.map { Via(place: $0.place, b: $0.b + k, gap: $0.gap) }, main: r.main, ferry: r.ferry, gapA: Self.km(x, pre[0]), gapB: r.gapB)
+    }
+
+    /// 目的地周圍 60、110 公尺各取 8 個點試算，挑「騎車秒數＋走路」最少的；差不到 15 秒就不換
+    private func side(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D, _ h: Double?) -> CLLocationCoordinate2D {
+        func cost(_ q: CLLocationCoordinate2D, _ reach: Int) -> (Double, CLLocationCoordinate2D)? {
+            guard let t = try? ask(a, q, h, reach: reach), let g = t.legs.first, let e = Self.decode(g.shape).last else { return nil }
+            let gap = Self.km(b, e) * 1000
+            return reach == 40 || gap < 130 ? (t.summary.time + gap * 0.8, e) : nil
+        }
+        guard let now = cost(b, 40) else { return b }
+        var top = (now.0 - 15, b)
+        for m in [60.0, 110] { for i in 0..<8 { if let c = cost(Self.move(b, Double(i) * 45, m), 5), c.0 < top.0 { top = c } } }
+        return top.1
     }
 
     /// 路線經過的道路編號，回報問題時用
