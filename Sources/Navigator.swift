@@ -89,15 +89,16 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
     private func clock() -> Double { Date().timeIntervalSinceReferenceDate }
 
     // MARK: 開始、結束
-    func start(_ r: RouteResult, _ to: Place, sim: Bool) {
+    /// skipped：從行程中間開始時，前面跳過了幾站，編號接著算
+    func start(_ r: RouteResult, _ to: Place, sim: Bool, skipped: Int = 0) {
         guard !on else { return }
         self.to = to; self.sim = sim
         paused = false; rate = 1; done = false; picture = nil; picKey = ""
         lastFix = nil; fixes = 0; rerouting = false; nextReroute = 0; fails = 0; strays = 0; lowAt = 0; halt = nil; stillAt = nil; nightAt = 0; ran = false; parkAt = nil; off = false
         began = Date(); passed = 0; rest = 0; tickAt = 0
-        todo = r.vias.map(\.place); stopsAll = todo.filter(\.stop).count; passedAt = 0; beside = false; redo = false
+        todo = r.vias.map(\.place); stopsAll = skipped + todo.filter(\.stop).count; passedAt = 0; beside = false; redo = false
         spare = nil; spareFor = ""; lit = false; skyAt = 0; turning = false; base = nil; awake = 0; goneAt = nil
-        use(Track(r))
+        use(Track(r, before: skipped))
         drive = sim ? Drive(track!) : nil
         meter.log("▶️ \(sim ? "模擬行駛" : "開始導航")：\(kmText(r.km))、\(r.turnCount) 個轉彎、中繼點 \(r.vias.count) 個、路線圖 \(Int(Self.early)) 公尺前顯示、畫圖資料 \(DrawData.shared.ready ? "有" : "沒有")")
         // 模擬時也開定位，鎖螢幕 App 才會繼續跑（0.8.2 實測）
@@ -129,7 +130,6 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
     func skip() {
         guard on, !done, let x = lastFix, let i = todo.firstIndex(where: \.stop) else { return }
         let p = todo.remove(at: i)
-        stopsAll -= 1
         beside = false; redo = true; nextReroute = 0; spare = nil; spareFor = ""
         meter.log("⏭ 跳過中繼點「\(p.name)」，還有 \(todo.count) 個")
         keep(true)
@@ -287,7 +287,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         guard !rerouting, now >= nextReroute, redo || parkAt == nil, let to else { return }
         let h = x.speed > 2.5 ? x.course : nil
         while let p = todo.first, !p.stop, let h, abs(Router.diff(h, Router.bearing(x.at, p.at))) > 100, Router.km(x.at, p.at) < 2 {
-            todo.removeFirst(); keep(true)
+            todo.removeFirst(); beside = false; keep(true)
             meter.log("➰ 「\(p.name)」已經在後面了，不繞回去")
         }
         rerouting = true; rerouteAt = now

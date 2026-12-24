@@ -128,6 +128,13 @@ final class Planner: NSObject, ObservableObject, CLLocationManagerDelegate {
         let n = trips[i].stops.count - rest.count
         if trips[i].at != n { trips[i].at = n }
     }
+    /// 從行程中間開始時，前面跳過了幾站
+    var skipped: Int {
+        guard let t = trip, t.stops.count > stops.count, t.stops.suffix(stops.count).map(\.id) == stops.map(\.id) else { return 0 }
+        return t.stops.prefix(t.stops.count - stops.count).filter(\.stop).count
+    }
+    /// 第幾站（只經過的不算）
+    static func number(_ l: [Place], _ i: Int) -> Int { l.prefix(i + 1).filter(\.stop).count }
     func finish() { if let i = trips.firstIndex(where: { $0.id == tripID }), trips[i].at != 0 { trips[i].at = 0 } }
     /// 騎到一半結束：留下還沒到的中繼點，從現在的位置重算
     func again(_ left: [Place]) {
@@ -535,7 +542,7 @@ struct TripView: View {
                 }
             }.padding(.top, 18)
             if t.at > 0, t.stops.indices.contains(t.at) {
-                Button { go(t.at) } label: { Label("接著走：第 \(t.at + 1) 站 \(t.stops[t.at].name)", systemImage: "location.north.fill").lineLimit(1) }.buttonStyle(TeaFill(wide: true))
+                Button { go(t.at) } label: { Label("接著走：\(t.stops[t.at].stop ? "第 \(Planner.number(t.stops, t.at)) 站 " : "")\(t.stops[t.at].name)", systemImage: "location.north.fill").lineLimit(1) }.buttonStyle(TeaFill(wide: true))
                 Button("從頭開始") { go(0) }.buttonStyle(TeaLine())
             } else {
                 Button { go(0) } label: { Label("從頭開始", systemImage: "location.north.fill") }.buttonStyle(TeaFill(wide: true))
@@ -544,7 +551,7 @@ struct TripView: View {
                 LazyVStack(alignment: .leading, spacing: 4) {
                     Text("或點一站，從那裡開始走").font(.footnote.weight(.semibold)).foregroundStyle(Tea.sub)
                     ForEach(Array(t.stops.enumerated()), id: \.offset) { i, x in
-                        Button { go(i) } label: { StopRow(n: i + 1, x: x, last: i == t.stops.count - 1) }
+                        Button { go(i) } label: { StopRow(n: Planner.number(t.stops, i), x: x, last: i == t.stops.count - 1) }
                     }
                 }.padding(.bottom, 24)
             }.scrollIndicators(.hidden)
@@ -570,7 +577,7 @@ struct StopRow: View {
     var body: some View {
         HStack(spacing: 10) {
             Group {
-                if last { Image(systemName: "flag.checkered").font(.system(size: 11, weight: .bold)) } else { Text("\(n)").font(.footnote.weight(.bold)) }
+                if !x.stop { Circle().fill(Tea.accent).frame(width: 8, height: 8) } else if last { Image(systemName: "flag.checkered").font(.system(size: 11, weight: .bold)) } else { Text("\(n)").font(.footnote.weight(.bold)) }
             }.foregroundStyle(x.stop ? .white : Tea.accent).frame(width: 26, height: 26).background(x.stop ? (last ? Tea.ink : Tea.accent) : Tea.soft, in: Circle())
             VStack(alignment: .leading, spacing: 1) {
                 Text(x.name).font(.subheadline.weight(.semibold)).foregroundStyle(Tea.ink).lineLimit(1)
@@ -601,7 +608,7 @@ struct StopsView: View {
             List {
                 ForEach($v) { $i in
                     HStack {
-                        StopRow(n: (v.firstIndex { $0.id == i.id } ?? 0) + 1, x: i.x, last: i.id == v.last?.id)
+                        StopRow(n: Planner.number(v.map(\.x), v.firstIndex { $0.id == i.id } ?? 0), x: i.x, last: i.id == v.last?.id)
                         if i.id != v.last?.id { Button(i.x.stop ? "停靠" : "只經過") { i.x.pass = i.x.stop ? true : nil }.font(.footnote.weight(.semibold)).foregroundStyle(Tea.accent).buttonStyle(.borderless) }
                     }.listRowBackground(Tea.paper)
                 }
@@ -657,7 +664,7 @@ struct RouteHome: View {
         .sheet(isPresented: $about) { AboutView(d: d).presentationDetents([.medium, .large]) }
         .onChange(of: p.result?.id) { _, _ in
             fit()
-            if auto, let r = p.result, let to = p.to { auto = false; nav.start(r, to, sim: false) }
+            if auto, let r = p.result, let to = p.to { auto = false; nav.start(r, to, sim: false, skipped: p.skipped) }
         }
         .onReceive(nav.$done) { if $0, !nav.sim { p.finish(); p.clear() } }   // 真的走完了，下一趟重新選
         .onChange(of: p.error) { _, e in if e != nil { auto = false } }
@@ -733,7 +740,7 @@ struct RouteHome: View {
                 }
                 ForEach(Array(r.vias.filter { $0.place.stop }.enumerated()), id: \.offset) { i, x in
                     Annotation("", coordinate: r.line[x.b]) {
-                        Text("\(i + 1)").font(.footnote.weight(.bold)).foregroundStyle(.white).frame(width: 26, height: 26).background(Tea.accent, in: Circle()).overlay(Circle().stroke(.white, lineWidth: 2))
+                        Text("\(p.skipped + i + 1)").font(.footnote.weight(.bold)).foregroundStyle(.white).frame(width: 26, height: 26).background(Tea.accent, in: Circle()).overlay(Circle().stroke(.white, lineWidth: 2))
                     }
                 }
                 if let a = r.line.first { Annotation("", coordinate: a) { Circle().fill(.white).frame(width: 16, height: 16).overlay(Circle().stroke(Tea.accent, lineWidth: 4)) } }
@@ -807,7 +814,7 @@ struct RouteHome: View {
                         Text("我的行程").font(.footnote.weight(.semibold)).foregroundStyle(Tea.sub)
                         ForEach(p.trips) { t in
                             Button { opened = t } label: {
-                                PlaceRow(x: Place(name: t.name, detail: "\(t.count) 站，到\(t.stops.last?.name ?? "")" + (t.at > 0 ? "・下次從第 \(t.at + 1) 站接著走" : ""), lat: 0, lon: 0), icon: "point.topleft.down.to.point.bottomright.curvepath")
+                                PlaceRow(x: Place(name: t.name, detail: "\(t.count) 站，到\(t.stops.last?.name ?? "")" + (t.at > 0 && t.stops.indices.contains(t.at) ? "・下次從「\(t.stops[t.at].name)」接著走" : ""), lat: 0, lon: 0), icon: "point.topleft.down.to.point.bottomright.curvepath")
                             }
                         }
                     }
@@ -885,7 +892,7 @@ struct RouteHome: View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(Array(p.via.prefix(p.via.count > 5 ? 4 : 5).enumerated()), id: \.offset) { i, x in
                 HStack(spacing: 10) {
-                    StopRow(n: i + 1, x: x)
+                    StopRow(n: p.skipped + Planner.number(p.via, i), x: x)
                     Button { p.dropVia(i) } label: { Image(systemName: "xmark").frame(width: 34, height: 34) }.accessibilityLabel("刪除中繼點")
                 }.foregroundStyle(Tea.sub)
             }
@@ -905,8 +912,8 @@ struct RouteHome: View {
     /// 真的導航一定從目前位置出發；模擬就照畫面上這條路線
     private func begin(_ r: RouteResult, sim: Bool) {
         guard let to = p.to else { return }
-        if sim { nav.start(r, to, sim: true); return }
-        if p.from == nil, let h = p.here, let a = r.line.first, Router.km(h, a) < 0.08 { nav.start(r, to, sim: false); return }
+        if sim { nav.start(r, to, sim: true, skipped: p.skipped); return }
+        if p.from == nil, let h = p.here, let a = r.line.first, Router.km(h, a) < 0.08 { nav.start(r, to, sim: false, skipped: p.skipped); return }
         auto = true
         p.from = nil
         p.go()
@@ -976,6 +983,8 @@ struct RouteHome: View {
         if d.ready {   // 上一次是在導航中被關掉的
             for _ in 0..<60 { await nap(0.5); if p.result != nil { break } }
             let left = p.result?.vias.map(\.place.name) ?? []
+            let one = SelfTest.env["NT_ONLY"] ?? ""
+            if !one.isEmpty, !one.contains("park") { SelfTest.say("（這次沒跑停車那段，不用查接回行程）"); SelfTest.say("完成"); exit(0) }
             SelfTest.say("\(p.to?.name == "松山機場" && left == ["台北101"] ? "◯" : "✗") 導航中 App 被關掉，再打開：目的地 \(p.to?.name ?? "無")，剩下的中繼點 \(left.joined(separator: "、"))")
             await nap(3); await SelfTest.shot("12again"); SelfTest.say("完成"); exit(0)
         }

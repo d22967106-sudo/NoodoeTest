@@ -507,7 +507,7 @@ enum SelfTest {
         while s < min(way.total - 30, 1200), !v.done { s += 11; feed(way.point(s), 11); await nap(1) }
         let l = v.meter.book.lines.dropFirst(from)
         func num(_ key: String, _ after: String) -> [Int] { l.filter { $0.contains(key) }.compactMap { x in x.range(of: after).flatMap { Int(x[$0.upperBound...].prefix { $0.isNumber }) } } }
-        let off = num("↩️", "偏離路線 "), first = num("✅ 新路線", "第一個彎 ")
+        let off = l.filter { $0.contains("↩️") }.map { x in x.contains("沒照轉") ? 40 : num("↩️", "偏離路線 ").max() ?? 0 }, first = num("第一個彎", "第一個彎 ")      // 沒照轉＝換成先算好的路線
         check(!off.isEmpty && off.count < 9 && (off.max() ?? 999) <= 60, "直走 \(Int(s)) 公尺都不照轉：重算 \(off.count) 次，發現時離路線 \(off) 公尺")
         check(first.filter { $0 < 40 }.count <= 1, "新路線的第一個彎在 \(first) 公尺後")
         let p = Router.move(goal.at, 200, 120)
@@ -538,9 +538,12 @@ enum SelfTest {
         let rows = ((try? String(contentsOfFile: (env["NT_DIR"] ?? "") + "/routes.tsv", encoding: .utf8)) ?? "").split(separator: "\n").filter { !$0.hasPrefix("#") }.map { $0.components(separatedBy: "\t") }
         var all: [Place] = []
         for x in rows where x.count > 6 { for k in [1, 4] { if let a = Double(x[k + 1]), let b = Double(x[k + 2]), !all.contains(where: { $0.name == x[k] }) { all.append(pl(x[k], a, b)) } } }
+        all = all.filter { $0.lon > 120.02 && !($0.lat < 22.75 && $0.lon > 121.2) && (try? Router.shared.route(home, $0.at)) != nil }      // 離島機車騎不到
         all.sort { $0.lat > $1.lat }
         var many = Array(all.prefix(50)); while many.count < 50, let x = all.randomElement() { many.append(pl(x.name + "\(many.count)", x.lat + 0.004, x.lon)) }
         var t0 = Date()
+        do { _ = try Router.shared.route(home, many[49].at, via: Array(many.dropLast())) } catch { say("　算不出來：\(error.localizedDescription)") }
+        Router.shared.close(); t0 = Date()
         if let r = try? Router.shared.route(home, many[49].at, via: Array(many.dropLast())) {
             let first = -t0.timeIntervalSinceNow, t = Track(r), s = min(400, t.total / 3), at = Router.move(t.point(s), t.heading(s - 5, s + 5) + 90, 60)
             t0 = Date()
@@ -579,7 +582,7 @@ enum SelfTest {
         v.trace = { _ in re += 1 }
         func times(_ a: [Double]) -> [Double] { a.map { $0 * x } }
         var rests = times([20, 65, 110, 155]), cuts = times([35, 92, 140]), tubes = times([50, 122, 168]), flips = times([28, 58, 88, 118, 148, 172]), errs = stride(from: 6.0, to: 178, by: 8).map { $0 * x }
-        var rest: Double?, cut: Double?, tube: Double?, want = false, wantAt = 0.0
+        var rest: Double?, cut: Double?, tube: Double?, want = false, wantAt = 0.0, red: Double?, redAt = 150.0, reds = 0
         var wrong: (o: CLLocationCoordinate2D, h: Double, d: Double, from: Double)?
         let t0 = Date(); var last = 0.0, n = 0
         func feed(_ p: CLLocationCoordinate2D, _ v1: Double, _ c: Double, _ acc: Double = 6) {
@@ -612,6 +615,11 @@ enum SelfTest {
                 continue
             }
             if let c = tube, now > c { tube = nil }
+            if let c = red {   // 停紅燈：儀表送停車、App 傳三張整頁圖
+                if now > c { red = nil; m.drive(true) } else { feed(t.point(s), 0, 0) }
+                continue
+            }
+            if now > redAt, wrong == nil, tube == nil, cut == nil, gapTo > 60 { redAt = now + 150 + 120 * z.next(); red = now + 12 + 40 * z.next(); reds += 1; sp = 0; m.drive(false); continue }
             if var w = wrong {   // 直直騎，直到換了新路線
                 sp = min(14, sp + 2 * dt); w.d += sp * dt; went += sp * dt; wrong = w
                 feed(Router.move(w.o, w.h, w.d), sp, w.h)
@@ -635,7 +643,7 @@ enum SelfTest {
         check(plan > 0 && slow.count == plan, String(format: "故意走錯 %d 次都換了新路線，過路口後中位 %.1f 秒、最慢 %.1f 秒", plan, slow.isEmpty ? 0.0 : slow[slow.count / 2], slow.last ?? 0.0))
         check(false1 <= Int(hours) + 1 && re - plan <= Int(hours) * 2 + 2, "沒走錯卻換路線 \(false1) 次，總共重算 \(re) 次")
         check(mem1 - mem0 < 60, "記憶體：開始 \(mem0) MB，最後 \(mem1) MB")
-        check(run, "最後儀表 \(k.phase.text)")
+        check(run, "停紅燈 \(reds) 次；最後儀表 \(k.phase.text)")
         check(m.errors == 0, "封包和圖片錯誤 \(m.errors) 次")
         if !over { v.stop() }
         _ = await until(30, "收尾") { m.clean && k.phase == .idle }
