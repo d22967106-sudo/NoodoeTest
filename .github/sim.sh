@@ -19,6 +19,11 @@ run() {
   SIMCTL_CHILD_NT_DIR="$PWD/map" perl -e "alarm $LIM; exec @ARGV" xcrun simctl launch --console-pty "$D" $ID "${L[@]}" 2>&1 </dev/null | while IFS= read -r l; do
     l=${l%$'\r'}
     case "$l" in
+      "T| HEAP "*) n=${l#T| HEAP }; P=$(pgrep -nx NoodoeTest)
+        echo "--- 記憶體 $n $(date +%T)"; sudo vmmap -summary "$P" </dev/null 2>/dev/null | sed -n '/REGION TYPE/,$p' | cut -c1-150 | grep -vE '^ *$' | head -60
+        sudo heap -s "$P" </dev/null 2>/dev/null | grep -vE '^ *$' | cut -c1-150 | head -60
+        [ "$n" = m2 ] && sudo leaks "$P" </dev/null 2>/dev/null | cut -c1-200 | head -60
+        touch "map/nt_$n.ok";;
       "T| SHOT "*) n=${l#T| SHOT }; shot "$n"; touch "map/nt_$n.ok";;
       "T|"*) echo "$l" | tee -a /tmp/t.txt | cut -c1-1500;;
       [0-9]*" 0x0"*) echo "$l" | cut -c1-200;;      # 卡住或閃退時的位置

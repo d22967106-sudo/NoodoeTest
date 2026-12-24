@@ -59,6 +59,13 @@ enum SelfTest {
         let f = (env["NT_DIR"] ?? "") + "/nt_\(n).ok"
         for _ in 0..<120 { if FileManager.default.fileExists(atPath: f) { return }; try? await Task.sleep(nanoseconds: 500_000_000) }
     }
+    /// 請外面印出 App 裡哪些東西各佔多少記憶體，印完再繼續
+    static func heap(_ n: String) async {
+        say("HEAP \(n)")
+        let f = (env["NT_DIR"] ?? "") + "/nt_\(n).ok"
+        for _ in 0..<240 { if FileManager.default.fileExists(atPath: f) { break }; try? await Task.sleep(nanoseconds: 500_000_000) }
+        say("印完 \(n)，記憶體 \(mem()) MB")
+    }
     static func sinceStart() -> Double {
         var k = kinfo_proc(), n = MemoryLayout<kinfo_proc>.stride
         var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
@@ -565,6 +572,50 @@ enum SelfTest {
         }
     }
 
+    /// 同一件事做很多次，看記憶體會不會一直變多
+    @MainActor static func grow(_ v: Navigator) async {
+        let a = CLLocationCoordinate2D(latitude: 25.036, longitude: 121.45), goal = Place(name: "虎尾", detail: "", lat: 23.7080, lon: 120.4320)
+        let via = [("後龍", 24.6125, 120.7865), ("大甲", 24.3455, 120.6235)].map { Place(name: $0.0, detail: "", lat: $0.1, lon: $0.2) }
+        guard let r = try? Router.shared.route(a, goal.at, via: via) else { say("✗ 算不出路線"); return }
+        let t = Track(r)
+        func loop(_ name: String, _ n: Int, _ f: @MainActor (Int) async -> Void) async {
+            for i in 0..<30 { await f(i) }
+            await nap(2)
+            let m0 = mem(), t0 = Date()
+            for i in 30..<(30 + n) { await f(i) }
+            let sec = -t0.timeIntervalSinceNow
+            await nap(3)
+            let m1 = mem()
+            say(String(format: "變多：%@ %d 次，%.0f 秒：%d → %d MB，每 1000 次 %.1f MB", name, n, sec, m0, m1, Double(m1 - m0) * 1000 / Double(n)))
+        }
+        func near(_ d: Double) async -> Data { await Task.detached(priority: .userInitiated) { Painter.near(t, d, Painter.nearLens(t, d), night: false) }.value }
+        await heap("g0")
+        await loop("附近圖，同一段路", 2000) { i in _ = await near(Double(i % 40) * 15) }
+        await heap("g1")
+        await loop("附近圖，一路往前", 2000) { i in _ = await near(Double(i) * 15) }
+        await loop("轉彎圖和上下條", 600) { i in
+            _ = await Task.detached { (Painter.turn(t, i % t.turns.count, stage: 1 + i % 2, night: false), Painter.top("右轉", then: nil, night: false), Painter.low("18:20", "12 公里", night: false)) }.value
+        }
+        await loop("重算路線", 200) { i in
+            let d = Double(i) * 900, p = t.point(d), h = t.heading(d, d + 20)
+            _ = await Task.detached { (try? Router.shared.again(p, goal.at, heading: h, speed: 12, strays: 1, via: [])).map { Track($0) } }.value
+        }
+        await heap("g2")
+        let m = FakeMeter.shared
+        m.meter = v.meter; m.answers = []; m.key = true; m.plugged = true; feeding = true
+        v.start(r, goal, sim: false)
+        _ = await until(20, "儀表導航中") { v.meter.phase == .running }
+        await nap(5)
+        var pics: [Data] = []
+        for i in 0..<40 { pics.append(await near(Double(i) * 300)) }
+        await loop("手機畫面換圖", 2000) { i in v.put(pics[i % 40]); await nap(0.03) }
+        await heap("g3")
+        await loop("什麼都不做（每次 0.1 秒）", 1200) { _ in await nap(0.1) }
+        v.stop()
+        _ = await until(30, "收尾") { v.meter.phase == .idle }
+        v.close(); await nap(1)
+    }
+
     /// 照實際時間連續騎好幾小時：走錯、熄火休息、藍牙斷線、隧道、日夜切換輪流來
     @MainActor static func marathon(_ v: Navigator, _ hours: Double) async {
         let m = FakeMeter.shared, k = v.meter, x = hours / 3
@@ -580,6 +631,8 @@ enum SelfTest {
         say(String(format: "長程開始：%.0f 公里、%d 個彎、%d 個中繼點，預計騎 %.1f 小時", t.total / 1000, t.turns.count, via.count, hours))
         var z = Rnd(), s = 0.0, sp = 0.0, went = 0.0, re = 0, plan = 0, false1 = 0, slow: [Double] = [], mem0 = 0, noteAt = 15.0 * x
         v.trace = { _ in re += 1 }
+        let dump = (env["NT_ONLY"] ?? "").contains("heap")      // 找記憶體變多的原因：開頭、中間、最後各印一次；中間以後手機畫面不換圖
+        var half = false
         func times(_ a: [Double]) -> [Double] { a.map { $0 * x } }
         var rests = times([20, 65, 110, 155]), cuts = times([35, 92, 140]), tubes = times([50, 122, 168]), flips = times([28, 58, 88, 118, 148, 172]), errs = stride(from: 6.0, to: 178, by: 8).map { $0 * x }
         var rest: Double?, cut: Double?, tube: Double?, want = false, wantAt = 0.0, red: Double?, redAt = 150.0, reds = 0
@@ -626,17 +679,19 @@ enum SelfTest {
                 if let q = v.road, q !== t { slow.append(now - w.from); t = q; s = v.place.pos; wrong = nil; plan += 1 } else if w.d > 600 { say("✗ 走錯 600 公尺還沒換路線"); t = v.road ?? t; s = v.place.pos; wrong = nil }
                 continue
             }
-            if let q = v.road, q !== t { false1 += 1; say(String(format: "　%.0f 分：沒走錯卻換了路線（位置 %.0f，離路線 %.0f）", e, s, v.place.gap)); t = q; s = v.place.pos }
+            if let q = v.road, q !== t { false1 += 1; say(String(format: "　%.0f 分：沒走錯卻換了路線（位置 %.0f，離路線 %.0f）", e, s, v.place.gap)); for l in k.book.lines.suffix(6) { say("　　" + l) }; t = q; s = v.place.pos }
             let top = min(19, sqrt(30 + 3.2 * max(0, gapTo - 4)))
             sp = top > sp ? min(top, sp + 1.8 * dt) : max(top, sp - 4 * dt)
             let u = t.turns[i].s
             if want, gapTo < sp * dt + 1, t.bends[i].by >= 50, v.ready, !t.turns[i].end, !t.turns[i].via { want = false; wrong = (t.point(u), t.bends[i].from, s + sp * dt - u, now) }
             s = min(t.total, s + sp * dt); went += sp * dt
             if tube == nil, wrong == nil { feed(t.point(s), sp, t.heading(s - 4, s + 4)) }
-            if e >= 18 * x, mem0 == 0 { mem0 = mem() }
+            if e >= 18 * x, mem0 == 0 { if dump { await heap("m0") }; mem0 = mem() }
+            if dump, !half, e >= hours * 30 { half = true; await heap("m1"); v.still = true; say("　手機畫面停止換圖") }
             if e >= noteAt { noteAt += 15 * x; say(String(format: "　%.0f 分：騎了 %.0f 公里，剩 %.0f，傳圖 %d 張，記憶體 %d MB，重算 %d 次（故意 %d），還有 %d 個點，儀表 %@", e, went / 1000, (t.total - s) / 1000, m.images, mem(), re, plan, v.todo.count, k.phase.text)) }
         }
         v.trace = nil
+        if dump { await heap("m2"); v.still = false }
         let mem1 = mem(), run = k.phase == .running || v.done, over = v.done
         slow.sort()
         check(went > hours * 3600 * 7 || over, String(format: "長程：連續 %.2f 小時、%.0f 公里，%@", -t0.timeIntervalSinceNow / 3600, went / 1000, over ? "騎到目的地" : "時間到"))

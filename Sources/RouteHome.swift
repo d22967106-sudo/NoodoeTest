@@ -1054,6 +1054,7 @@ struct RouteHome: View {
             await SelfTest.miss(nav)
             SelfTest.say("\(p.to == nil && p.via.isEmpty ? "◯" : "✗") 走完以後回到「要去哪裡」")
         }
+        if only.contains("grow") { await SelfTest.grow(nav) }
         if let long { FakeMeter.shared.meter = nav.meter; await SelfTest.marathon(nav, Double(long.split(separator: "=").last ?? "") ?? 3) }
         if part("ignore") { SelfTest.feeding = true; await SelfTest.ignore(nav) }
         if part("park") {

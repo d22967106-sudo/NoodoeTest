@@ -486,9 +486,16 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         show = s
     }
 
+    #if targetEnvironment(simulator)
+    var still = false      // 測試：手機畫面不換圖
+    func put(_ d: Data) { if let x = UIImage(data: d) { picture = x; here = true } }
+    #endif
     /// 手機上那張圖：和儀表同一張；還沒到要顯示轉彎圖的距離時，畫附近地圖
     private func paint(_ track: Track, _ pos: Double, _ p: Meter.Pic?, _ key: String) {
         guard !painting, UIApplication.shared.applicationState != .background else { return }
+        #if targetEnvironment(simulator)
+        if still { return }
+        #endif
         let k = p?.key ?? "\(key)-近\(Int(pos / 15))", nt = night
         guard k != picKey else { return }
         picKey = k; painting = true
