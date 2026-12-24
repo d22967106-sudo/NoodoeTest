@@ -11,5 +11,4 @@ jobs:
         with: {python-version: '3.12'}
       - run: pip install -q overturemaps duckdb && overturemaps download --bbox=118.0,21.7,122.2,26.5 -f geoparquet --type=place -o tw.parquet && ls -l tw.parquet
       - run: python lab/overture.py tw.parquet && ls -l tw_place.tsv.gz
-      - uses: actions/upload-artifact@v4
-        with: {name: tw-place, path: tw_place.tsv.gz, retention-days: 7}
+      - run: curl -fsSL -o s.gz https://github.com/$GITHUB_REPOSITORY/releases/download/map/search.sqlite.gz && gzip -dc s.gz > search.sqlite && python lab/compare.py
