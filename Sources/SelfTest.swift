@@ -740,7 +740,12 @@ enum SelfTest {
                         if i == 67 { m.plug(false) }
                         y.wait = 9; y.tag = "地下停車場吃飯"
                         if var f = y.step(), i % 4 == 0 { f.speed = -1; f.course = nil; f.acc = 30; v.got(f) }
-                        if i == 262 { did[v.fine ? "✗ 吃飯沒進省電" : "吃飯有進省電", default: 0] += 1 }
+                        if i == 262 {      // 停在目的地 250 公尺內會直接當作到了，定位整個關掉，不用進省電
+                            let ok = v.done ? !v.held : !v.fine
+                            did[v.done ? (ok ? "吃飯時已在目的地旁，當作到了" : "✗ 到了還開著定位") : ok ? "吃飯有進省電" : "✗ 吃飯沒進省電", default: 0] += 1
+                            say("　第 \(trips) 趟吃飯：\(v.done ? "當作到了" : v.fine ? "沒進省電" : "進省電")，定位\(v.held ? "開著" : "關掉")，\(k.phase.text)")
+                            for x in k.book.lines.suffix(ok ? 3 : 16) { say("　　" + x.prefix(110)) }
+                        }
                         await nap(1)
                     }
                     y.wait = 0; m.key = true; keyAt = nil; m.plug(true); slowAt = Date(); did["地下停車場吃飯", default: 0] += 1
@@ -847,6 +852,20 @@ enum SelfTest {
         m.report("連線")
         v.stop(); _ = await until(30, "收尾") { k.phase == .idle && m.clean }
         say("\(v.held ? "✗" : "◯") 結束以後不再佔用背景定位")
+        // 儀表一直沒按同意，就熄火走人：定位也要調粗，不能一直用最準的耗電
+        v.close(); await nap(2); m.plug(false)
+        m.answers = [10, 10, 10, 10, 10, 10]; m.delay = 1; m.boot = []; m.key = true
+        v.start(r, goal, sim: false); m.plug(true)
+        _ = await until(60, "沒人按同意") { if case .failed = k.phase { return true }; return false }
+        m.turnKey(false); await nap(5); m.plug(false)
+        let z0 = Date()
+        while v.fine, -z0.timeIntervalSinceNow < 240 { v.got(Fix(at: t.point(0), acc: 20, speed: -1, course: nil, time: Date().timeIntervalSinceReferenceDate)); await nap(4) }
+        say("\(v.fine ? "✗" : "◯") 沒按同意就熄火離開：\(v.fine ? "一直沒" : String(format: "斷線 %.0f 秒後", -z0.timeIntervalSinceNow))進省電")
+        // 回來發動、這次有按同意：定位要調回最準
+        m.answers = []; m.key = true; m.plug(true)
+        _ = await until(60, "回來再接上") { k.phase == .running }; await nap(2)
+        say("\(v.fine ? "◯" : "✗") 回來發動：定位\(v.fine ? "調回最準" : "還是粗的")，\(k.phase.text)")
+        v.stop(); _ = await until(30, "收尾") { k.phase == .idle && m.clean }
         let d = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("rot"), n = d.appendingPathComponent("n"), o3 = d.appendingPathComponent("o")
         try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         func put(_ a: String?, _ b: String?) -> String {

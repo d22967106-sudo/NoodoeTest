@@ -377,8 +377,8 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         }
         // 熄火或斷線超過 3 分鐘：定位調粗省電；超過 3 小時就結束
         // 斷線但還在騎：手機照常導航、照常重算；停下來（熄火，或站著超過 1 分鐘）才算停車
-        let link = meter.phase, gone = link == .noMeter && ran, fast = (f?.speed ?? 0) > 2 && now - (f?.time ?? 0) < 10
-        if link == .running { ran = true; off = false } else if link == .keyOff { off = true }
+        let link = meter.phase, gone = link == .noMeter && (ran || off), fast = (f?.speed ?? 0) > 2 && now - (f?.time ?? 0) < 10
+        if link == .running { ran = true; off = false } else if link == .keyOff { off = true } else if meter.key == true { off = false }      // 沒按同意就熄火離開，也算停車
         if !gone { goneAt = nil } else if goneAt == nil { goneAt = now }
         let ride = fast || (now < awake && now - (goneAt ?? now) < 2700), stood = stillAt.map { now - $0 > 60 } ?? false
         if link == .keyOff || (gone && !ride && (off || stood || parkAt != nil)) {

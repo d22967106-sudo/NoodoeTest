@@ -41,7 +41,7 @@ run() {
 }
 echo "=== 自動測試"; run
 for f in map/out_*.jpg; do n=$(basename "$f" .jpg); base64 -i "$f" | tr -d '\n' | fold -w 3000 | sed "s/^/IMG $n /"; echo; done
-echo "=== 重新打開（圖檔已在手機裡）"; run
+echo "=== 重新打開（圖檔已在手機裡）"; LIM=600; run
 sleep 3; shot 15home
 echo "=== 其他輸出"; grep -vE 'INFO|ExternalAccessory|IAP|IOSurface' /tmp/other.txt | tail -60
 sleep 20
