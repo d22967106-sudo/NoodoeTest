@@ -490,10 +490,11 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
             if ctl == nil {
                 guard port.info != nil else {
                     phase = .noMeter
-                    if alone == nil { alone = Date() }
+                    let since = alone ?? Date()
+                    alone = since
                     await wait(eager ? 3 : 1) { !wanted || port.info != nil }
                     // 找不到超過 1 分鐘（或剛回到前景）：每 20 秒重新要一次清單
-                    if wanted, port.info == nil, eager || -alone!.timeIntervalSinceNow > 60, -looked.timeIntervalSinceNow > 20 {
+                    if wanted, port.info == nil, eager || -since.timeIntervalSinceNow > 60, -looked.timeIntervalSinceNow > 20 {
                         looked = Date(); eager = false
                         port.refresh(); await nap(0.5)
                         if port.info != nil { log("🔎 重新要配件清單以後才看到儀表") }
