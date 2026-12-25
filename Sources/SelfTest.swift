@@ -219,7 +219,7 @@ enum SelfTest {
         say("天黑：" + ["2026-12-23T16:50:00+08:00", "2026-12-23T17:40:00+08:00", "2026-12-24T06:00:00+08:00", "2026-12-24T07:00:00+08:00", "2026-06-21T18:40:00+08:00", "2026-06-21T19:10:00+08:00"].map { Sun.night(c, f.date(from: $0)!) ? "晚" : "日" }.joined() + "（應該是 日晚晚日日晚）")
     }
 
-    private struct Rnd { var s: UInt64 = 88172645463325252; mutating func next() -> Double { s ^= s << 13; s ^= s >> 7; s ^= s << 17; return Double(s % 1_000_000) / 1e6 }
+    struct Rnd { var s: UInt64 = 88172645463325252; mutating func next() -> Double { s ^= s << 13; s ^= s >> 7; s ^= s << 17; return Double(s % 1_000_000) / 1e6 }
         mutating func gauss(_ g: Double) -> Double { g * sqrt(-2 * log(max(1e-9, next()))) * cos(2 * .pi * next()) } }
     /// 用真的路線加上定位誤差，看會不會誤判走錯、漏轉多久發現
     @MainActor static func follow() {
@@ -568,6 +568,185 @@ enum SelfTest {
             p.mark([pl("三芝", 25.2577, 121.5003), pl("石門", 25.2905, 121.5680)])
             check(p.trips.first?.at == 3, "過了淡水老街以後，下次從第 \((p.trips.first?.at ?? -1) + 1) 站接著走")
         }
+    }
+
+    /// 現實條件的騎士：每呼叫一次過一秒，回傳手機會收到的定位（沒訊號回 nil）。數值參考 12/24 實車紀錄
+    @MainActor private final class Rider {
+        var z: Rnd, w: Track, q = 0.0, v = 0.0, own = false, why = "", n = 0, total = 0.0
+        var wait = 0, tag = "", box: CLLocationCoordinate2D?, side = 0.0, react: Int?, shops = 0
+        private var bx = 0.0, by = 0.0, sx = 0.0, sy = 0.0, off = 4.0, offAt = 600.0, env = 0, envAt = 0.0, redAt = 0.0, detAt = 0.0, plan: [Int: Int] = [:], drop = 0
+        private var cruise = 13.0
+        static let envs: [(name: String, err: Double, lo: Double, hi: Double)] = [("空曠", 3, 3, 7), ("市區", 8, 6, 15), ("高架下", 15, 12, 35)]
+        var place: String { Self.envs[env].name }
+        var err: Double { hypot(bx, by) }
+        init(_ w: Track, _ z: Rnd) {
+            self.w = w; self.z = z
+            let a = u(0, 2 * .pi), m = u(10, 45)       // 剛出發定位偏 10 到 45 公尺，慢慢變準
+            sx = m * sin(a); sy = m * cos(a); cruise = u(10, 15.5); redAt = u(150, 500); detAt = u(700, 2500)
+        }
+        func u(_ a: Double, _ b: Double) -> Double { a + (b - a) * z.next() }
+        func head(_ s: Double) -> Double { w.heading(max(0, s - 4), min(w.total, s + 4)) }
+        func at(_ s: Double) -> CLLocationCoordinate2D { box ?? Router.move(w.point(s), head(s) + 90, off + side) }
+        static func near(_ t: Track, _ p: CLLocationCoordinate2D, _ a: Double = 0, _ b: Double = 1e9) -> (s: Double, d: Double) {
+            let kx = 111320 * cos(p.latitude * .pi / 180), ky = 110570.0
+            var best = (s: 0.0, d: 1e9), i = t.index(max(0, a))
+            while i < t.line.count - 1, t.s[i] <= b {
+                let x = (t.line[i].longitude - p.longitude) * kx, y = (t.line[i].latitude - p.latitude) * ky
+                let dx = (t.line[i + 1].longitude - t.line[i].longitude) * kx, dy = (t.line[i + 1].latitude - t.line[i].latitude) * ky, c = dx * dx + dy * dy
+                if c > 0 {
+                    let k = min(1, max(0, -(x * dx + y * dy) / c)), d = hypot(x + k * dx, y + k * dy)
+                    if d < best.d { best = (t.s[i] + k * (t.s[i + 1] - t.s[i]), d) }
+                }
+                i += 1
+            }
+            return best
+        }
+        /// 不照 App 的路線，自己走
+        func go(_ to: CLLocationCoordinate2D, _ reason: String) -> Bool {
+            let p = w.point(q)
+            guard let r = try? Router.shared.route(p, to, heading: head(q), via: []), r.line.count > 2, Router.km(p, r.line[0]) < 0.025 else { return false }
+            let t = Track(r)
+            guard t.total > 60, t.total < 1500 else { return false }
+            w = t; q = 0; own = true; why = reason; react = nil; plan = [:]
+            return true
+        }
+        func follow(_ t: Track, _ s: Double) { w = t; q = s; own = false; plan = [:]; react = nil }
+        func step() -> Fix? {
+            n += 1
+            if total > envAt { let x = z.next(); env = x < 0.45 ? 0 : x < 0.83 ? 1 : 2; envAt = total + u(200, 900) }
+            if total > offAt { off = [2.0, 4, 7, 10][Int(z.next() * 3.99)]; offAt = total + u(400, 1000) }
+            let i = w.next(q + 0.5), t = w.turns[i], gap = t.s - q
+            if wait > 0 {
+                wait -= 1; v = 0
+                if wait == 0, tag == "臨停" { side = 0 }
+                if wait == 0, tag == "待轉" { box = nil; q = min(w.total, t.s + u(8, 16)); v = 2.5 }
+            } else {
+                tag = ""
+                if !own, plan[i] == nil, gap < 50, !t.end {
+                    let by = w.bends[i].by, x = z.next()
+                    plan[i] = by >= 45 && !t.via && x < 0.07 ? 1 : t.left && by >= 60 && x < 0.55 ? 2 : 0
+                }
+                let p = own ? 0 : (plan[i] ?? 0), base: Double = p == 0 ? 30 : p == 1 ? 90 : 45
+                let top = min(cruise, sqrt(base + 3.2 * max(0, gap - 4)))
+                v = top > v ? min(top, v + u(1.2, 2.4)) : max(top, v - 3.5)
+                if !own, gap > 25, total > redAt {
+                    wait = Int(u(8, 60)); tag = "紅燈"; redAt = total + u(200, 700); v = 0
+                } else if !own, gap > 120, w.total - q > 500, total > detAt {
+                    detAt = total + u(900, 3000)
+                    if z.next() < 0.4 { wait = Int(u(40, 100)); tag = "臨停"; side = u(12, 38); v = 0; shops += 1 } else {
+                        _ = go(Router.move(w.point(q), head(q) + (z.next() < 0.5 ? -1 : 1) * u(40, 130), u(200, 450)), "抄小路")
+                    }
+                } else if p == 1, v >= gap {
+                    let h = w.bends[i].from, c = w.point(t.s), a = Router.move(c, h, 15)
+                    if let r = try? Router.shared.route(a, Router.move(a, h, 600), heading: h, via: []), r.line.count > 2, Router.km(a, r.line[0]) < 0.012,
+                       abs(Router.diff(Router.bearing(r.line[0], Router.along(r.line, 0, 1)), h)) < 40, r.km < 1.4 {
+                        w = Track(r); q = 0; own = true; why = "沒照轉"; react = nil; plan = [:]
+                    } else { plan[i] = 0 }
+                } else if p == 2, v >= gap - 1 {
+                    let h = w.bends[i].from
+                    box = Router.move(Router.move(w.point(t.s), h, u(13, 24)), h + 90, u(3, 9)); wait = Int(u(12, 45)); tag = "待轉"; v = 3; plan[i] = 0
+                }
+                if wait == 0 { q = min(w.total, q + v); total += v }
+            }
+            let e = Self.envs[env], r = exp(-1 / (v > 0.5 ? 40.0 : 150)), g = e.err * sqrt(1 - r * r)
+            bx = bx * r + z.gauss(g); by = by * r + z.gauss(g)
+            let f = exp(-Double(n) / 50), p = at(max(0, q - 0.7 * v)), x = bx + sx * f + z.gauss(1.2), y = by + sy * f + z.gauss(1.2)
+            if drop > 0 { drop -= 1; return nil }
+            if z.next() < 1 / 240.0 { drop = Int(u(3, 12)) }
+            let sp = max(0, v + z.gauss(0.3))
+            let c = sp > 1 && box == nil ? (head(max(0, q - v)) + z.gauss(3 + 22 / max(1, v)) + 720).truncatingRemainder(dividingBy: 360) : nil
+            return Fix(at: .init(latitude: p.latitude + y / 110570, longitude: p.longitude + x / (111320 * cos(p.latitude * .pi / 180))), acc: max(u(e.lo, e.hi), 14 * f), speed: sp, course: c, time: Date().timeIntervalSinceReferenceDate)
+        }
+    }
+
+    /// 照現實條件亂數騎很多趟。每一趟：儀表剛開機一直斷、沒按到同意、定位飄、兩段式左轉、紅燈、沒照轉、抄小路、臨停熄火、藍牙斷掉、停在目的地附近就熄火
+    @MainActor static func real(_ v: Navigator, _ hours: Double, _ seed: Int) async {
+        let m = FakeMeter.shared, k = v.meter, t0 = Date()
+        var z = Rnd(s: 88172645463325252 ^ (UInt64(seed + 1) &* 0x9E37_79B9_7F4A_7C15))
+        for _ in 0..<30 { _ = z.next() }
+        func u(_ a: Double, _ b: Double) -> Double { a + (b - a) * z.next() }
+        let C: [(String, Double, Double)] = [("新莊", 25.036, 121.45), ("新莊", 25.036, 121.45), ("新莊", 25.036, 121.45), ("板橋", 25.012, 121.462), ("三重", 25.062, 121.488), ("台北", 25.045, 121.525), ("內湖", 25.078, 121.575), ("桃園", 24.99, 121.31), ("台中", 24.15, 120.67), ("虎尾", 23.708, 120.432), ("台南", 22.995, 120.205), ("高雄", 22.63, 120.31)]
+        var trips = 0, good = 0, km = 0.0, wrong = 0, late: [Double] = [], gapS: [Double] = [], back: [Double] = [], cuts = 0, bare = 0, base = 0, errs = 0
+        m.meter = k; feeding = true
+        while -t0.timeIntervalSinceNow < hours * 3600 {
+            let c = C[Int(z.next() * Double(C.count) * 0.999)], a = Router.move(.init(latitude: c.1, longitude: c.2), u(0, 360), u(100, 2500)), b = Router.move(a, u(0, 360), u(1200, 4000))
+            guard let r = try? Router.shared.route(a, b, via: []), r.km > 1, r.km < 9 else { continue }
+            trips += 1
+            let goal = Place(name: "\(c.0) \(trips)", detail: "", lat: b.latitude, lon: b.longitude), y = Rider(Track(r), z)
+            for _ in 0..<7 { _ = z.next() }
+            // 儀表
+            m.answers = z.next() < 0.2 ? [10, 0] : []; m.delay = u(1.5, 8); m.key = true
+            m.boot = z.next() < 0.5 ? [2.2, 1.9, 1.5, 1.3, 1.1, 0.8, 0.5].map { $0 * u(0.7, 1.3) } : []
+            m.plugged = false
+            v.start(r, goal, sim: false)
+            guard var cur = v.road else { say("✗ 第 \(trips) 趟開不起來"); break }
+            y.follow(cur, 0)
+            let plugAt = Int(u(2, 15)), end = u(5, 110)
+            var n = 0, dev: Int?, cutAt = Int(u(100, 420)), downAt: Int?, upAt: Int?, slowAt: Date?, key = true, keyAt: Int?, over = false, lastPos = 0.0, lines = k.book.lines.count
+            while !v.done, n < 2400 {
+                n += 1
+                if n == plugAt { m.plug(true); slowAt = Date() }
+                if let f = y.step() { v.got(f) }
+                await nap(1)
+                guard let app = v.road else { break }
+                let me = y.at(y.q)
+                if app !== cur {
+                    let l = k.book.lines.dropFirst(lines), soft = l.contains { $0.contains("🔀") || $0.contains("↪️") }
+                    if y.own { late.append(Double(y.n - (dev ?? y.n))); y.react = y.n + Int(y.u(2, 5)) } else {
+                        let g = Rider.near(cur, me, max(0, y.q - 80), y.q + 80)
+                        if !soft, g.d < 25, abs(lastPos - y.q) < 60 {
+                            wrong += 1
+                            say(String(format: "　誤判：第 %d 趟 %@，騎到 %.0f，%@ %@，定位偏 %.0f，離下個彎 %.0f", trips, c.0, y.q, y.place, y.tag, y.err, cur.turns[cur.next(y.q)].s - y.q))
+                            for x in l.suffix(3) { say("　　" + x.prefix(110)) }
+                        }
+                        let h = Rider.near(app, me, 0, 500)
+                        y.follow(app, h.s)
+                        if h.d > 80 { y.box = nil }
+                    }
+                    cur = app; dev = nil
+                }
+                lines = k.book.lines.count; lastPos = v.place.pos
+                if y.own {
+                    let g = Rider.near(app, me, max(0, lastPos - 60), lastPos + 250), last = y.q >= y.w.total - 3
+                    if g.d > 16 { dev = dev ?? y.n } else { dev = nil }
+                    if g.d < 30, last || (y.react.map { y.n >= $0 } ?? false) { y.follow(app, g.s) } else if last, !y.go(Router.move(y.w.point(y.q), y.head(y.q), 500), "繼續直走") { break }
+                } else if y.v > 3 { gapS.append(abs(lastPos - y.q)) }
+                // 藍牙斷線：多半幾秒，偶爾很久；四分之一沒有通知
+                if n == cutAt, m.plugged, key {
+                    cuts += 1; downAt = n; cutAt = n + Int(u(150, 500))
+                    let x = z.next()
+                    if x < 0.12 { m.freeze(); upAt = nil; slowAt = Date() } else if x < 0.25 { m.swapLink(); upAt = nil; slowAt = Date() } else { m.plug(false); upAt = n + Int([2.0, 4, 8, 20, 70][Int(z.next() * 4.99)]) }
+                }
+                if n == upAt { m.plug(true); upAt = nil; slowAt = Date() }
+                if let s = slowAt, k.phase == .running, m.plugged, n > (downAt ?? 0) + 2 { back.append(-s.timeIntervalSinceNow); slowAt = nil }
+                // 臨停一半會熄火
+                if y.tag == "臨停", key, y.wait == 30, y.shops % 2 == 1, m.plugged { m.turnKey(false); key = false; keyAt = n + 24 }
+                if n == keyAt { m.turnKey(true); key = true; slowAt = Date() }
+                if key, m.plugged { m.drive(y.v > 0.5) }
+                // 快到了：停在附近、熄火
+                if !y.own, app.total - y.q < end, y.box == nil {
+                    m.drive(false); y.side = y.u(5, 45); y.v = 0
+                    for i in 0..<100 where !v.done { if i == 6 { m.turnKey(false) }; y.wait = 9; y.tag = "到了"; if let f = y.step() { v.got(f) }; await nap(1) }
+                    over = true; break
+                }
+            }
+            km += y.total / 1000
+            if v.done { good += 1 }
+            say("\(v.done ? "◯" : "✗") 第 \(trips) 趟 \(c.0) \(String(format: "%.1f", y.total / 1000)) 公里、\(n / 60) 分：\(v.done ? "有到" : "沒到（\(over ? "停在 \(Int(end)) 公尺前" : "騎到 \(Int(y.q))/\(Int(cur.total))，\(k.phase.text)")）")，誤判累計 \(wrong)、記憶體 \(mem()) MB")
+            bare = m.bare; base = m.mixed
+            if !v.done { v.stop() }
+            _ = await until(40, "收尾") { k.phase == .idle }
+            errs = m.errors
+            v.close(); await nap(2)
+            m.plugged = true; m.boot = []; m.answers = []; m.plug(false); await nap(1)
+        }
+        late.sort(); gapS.sort(); back.sort()
+        func pc(_ l: [Double], _ p: Double) -> Double { l.isEmpty ? 0 : l[min(l.count - 1, Int(Double(l.count) * p))] }
+        say(String(format: "%@ 現實條件（種子 %d）：%d 趟 %.0f 公里，到達 %d；誤判走錯 %d 次（每 100 公里 %.1f）", good == trips && Double(wrong) < km / 40 + 1 ? "◯" : "✗", seed, trips, km, good, wrong, Double(wrong) / max(1, km) * 100))
+        say(String(format: "　真的走錯 %d 次，發現 中位 %.0f、九成 %.0f、最慢 %.0f 秒；位置差 中位 %.0f、95%% %.0f 公尺", late.count, pc(late, 0.5), pc(late, 0.9), late.last ?? 0, pc(gapS, 0.5), pc(gapS, 0.95)))
+        say(String(format: "　斷線 %d 次；接上到儀表導航中 %d 次：中位 %.0f、九成 %.0f、最慢 %.0f 秒", cuts, back.count, pc(back, 0.5), pc(back, 0.9), back.last ?? 0))
+        say("\(bare == 0 ? "◯" : "✗") 原廠畫面 \(bare) 次；\(base == 0 ? "◯" : "✗") 日夜混圖 \(base) 次；\(errs == 0 ? "◯" : "✗") 封包錯誤 \(errs) 次")
+        m.plugged = true; m.delay = 1; feeding = false
     }
 
     /// 連線不正常：剛轉 ON 一直斷、開了通道沒資料、悄悄斷線、重連沒通知、沒按同意
