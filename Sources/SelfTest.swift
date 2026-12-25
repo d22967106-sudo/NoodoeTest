@@ -674,7 +674,7 @@ enum SelfTest {
         let C: [(String, Double, Double)] = [("新莊", 25.036, 121.45), ("新莊", 25.036, 121.45), ("新莊", 25.036, 121.45), ("板橋", 25.012, 121.462), ("三重", 25.062, 121.488), ("台北", 25.045, 121.525), ("內湖", 25.078, 121.575), ("桃園", 24.99, 121.31), ("台中", 24.15, 120.67), ("虎尾", 23.708, 120.432), ("台南", 22.995, 120.205), ("高雄", 22.63, 120.31)]
         var trips = 0, good = 0, km = 0.0, wrong = 0, late: [Double] = [], gapS: [Double] = [], back: [Double] = [], cuts = 0, bare = 0, base = 0, errs = 0
         m.meter = k; feeding = true; dark(true)
-        var did: [String: Int] = [:]
+        var did: [String: Int] = [:], stood: [Double] = [], state = ""
         while -t0.timeIntervalSinceNow < hours * 3600 {
             let c = C[Int(z.next() * Double(C.count) * 0.999)], a = Router.move(.init(latitude: c.1, longitude: c.2), u(0, 360), u(100, 2500)), b = Router.move(a, u(0, 360), u(1200, 4000))
             guard let r = try? Router.shared.route(a, b, via: []), r.km > 1, r.km < 9 else { continue }
@@ -736,13 +736,14 @@ enum SelfTest {
                 // 快到了：停在附近、熄火
                 if !y.own, app.total - y.q < end, y.box == nil {
                     m.drive(false); y.side = y.u(5, 45); y.v = 0
-                    for i in 0..<100 where !v.done { if i == 6 { m.turnKey(false) }; y.wait = 9; y.tag = "到了"; if let f = y.step() { v.got(f) }; await nap(1) }
-                    over = true; break
+                    let from = k.phase.text
+                    for i in 0..<240 where !v.done { if i == 6 { m.turnKey(false) }; stood.append(Double(i)); if i > 0 { stood.remove(at: stood.count - 2) }; y.wait = 9; y.tag = "到了"; if let f = y.step() { v.got(f) }; await nap(1) }
+                    over = true; state = "停下時\(from)，現在\(k.phase.text)"; break
                 }
             }
             km += y.total / 1000
             if v.done { good += 1 }
-            say("\(v.done ? "◯" : "✗") 第 \(trips) 趟 \(c.0) \(String(format: "%.1f", y.total / 1000)) 公里、\(n / 60) 分：\(v.done ? "有到" : "沒到（\(over ? "停在 \(Int(end)) 公尺前，目的地離路 \(Int(Router.km(goal.at, cur.point(cur.total)) * 1000)) 公尺" : "騎到 \(Int(y.q))/\(Int(cur.total))，\(k.phase.text)")）")，誤判累計 \(wrong)、記憶體 \(mem()) MB")
+            say("\(v.done ? "◯" : "✗") 第 \(trips) 趟 \(c.0) \(String(format: "%.1f", y.total / 1000)) 公里、\(n / 60) 分：\(v.done ? "有到" : "沒到（\(over ? "停在 \(Int(end)) 公尺前，目的地離路 \(Int(Router.km(goal.at, cur.point(cur.total)) * 1000)) 公尺，\(state)" : "騎到 \(Int(y.q))/\(Int(cur.total))，\(k.phase.text)")）")，誤判累計 \(wrong)、記憶體 \(mem()) MB")
             bare = m.bare; base = m.mixed
             if !v.done { v.stop() }
             _ = await until(40, "收尾") { k.phase == .idle }
@@ -750,12 +751,13 @@ enum SelfTest {
             v.close(); await nap(2)
             m.plugged = true; m.boot = []; m.answers = []; m.plug(false); await nap(1)
         }
-        late.sort(); gapS.sort(); back.sort()
+        late.sort(); gapS.sort(); back.sort(); stood.sort()
         func pc(_ l: [Double], _ p: Double) -> Double { l.isEmpty ? 0 : l[min(l.count - 1, Int(Double(l.count) * p))] }
         say(String(format: "%@ 現實條件（種子 %d）：%d 趟 %.0f 公里，到達 %d；誤判走錯 %d 次（每 100 公里 %.1f）", good == trips && Double(wrong) < km / 40 + 1 ? "◯" : "✗", seed, trips, km, good, wrong, Double(wrong) / max(1, km) * 100))
         say(String(format: "　真的走錯 %d 次，發現 中位 %.0f、九成 %.0f、最慢 %.0f 秒；位置差 中位 %.0f、95%% %.0f 公尺", late.count, pc(late, 0.5), pc(late, 0.9), late.last ?? 0, pc(gapS, 0.5), pc(gapS, 0.95)))
         say(String(format: "　斷線 %d 次；接上到儀表導航中 %d 次：中位 %.0f、九成 %.0f、最慢 %.0f 秒", cuts, back.count, pc(back, 0.5), pc(back, 0.9), back.last ?? 0))
         say("\(bare == 0 ? "◯" : "✗") 原廠畫面 \(bare) 次；\(base == 0 ? "◯" : "✗") 日夜混圖 \(base) 次；\(errs == 0 ? "◯" : "✗") 封包錯誤 \(errs) 次")
+        say("　停好到判定「到了」：中位 \(Int(stood.isEmpty ? 0 : stood[stood.count / 2]))、最慢 \(Int(stood.last ?? 0)) 秒")
         say("　做過的事：\(did.sorted { $0.value > $1.value }.map { "\($0.key) \($0.value)" }.joined(separator: "、"))")
         m.plugged = true; m.delay = 1; feeding = false; dark(false)
     }
