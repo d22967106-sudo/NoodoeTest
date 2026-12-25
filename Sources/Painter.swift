@@ -204,7 +204,8 @@ enum Painter {
         let k = night ? Skin.night : Skin.day
         return png(251, 77) { c in
             bar(c, CGRect(x: 0, y: 4, width: 251, height: 70), 23, k.line); bar(c, CGRect(x: 2, y: 6, width: 247, height: 66), 21, k.page)
-            let a = eta + " 到", x = wide(a, 33), y = wide(left, 29), z = min(1, 206 / (x + y)), x0 = 125.5 - ((x + y) * z + 22) / 2
+            // 縮小的倍數取整齊的數字：每一種字體大小系統都會留一份快取（約 0.15 MB），大小一直變會越騎越吃記憶體
+            let a = eta + " 到", x = wide(a, 33), y = wide(left, 29), z = min(1, floor(206 / (x + y) * 40) / 40), x0 = 125.5 - ((x + y) * z + 22) / 2
             text(a, x0 + x * z / 2, 39, 33 * z, k.ink, .bold); text(left, x0 + x * z + 22 + y * z / 2, 39, 29 * z, k.ink, .bold)
             k.sub.setFill(); c.fill(CGRect(x: x0 + x * z + 10, y: 26, width: 2, height: 27))
         }
@@ -415,7 +416,7 @@ enum Painter {
     }
     private static func text(_ s: String, _ x: Double, _ y: Double, _ size: Double, _ col: UIColor, _ weight: UIFont.Weight, _ most: Double = 460) {
         var a: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: size, weight: weight), .foregroundColor: col], z = (s as NSString).size(withAttributes: a)
-        if z.width > most { a[.font] = UIFont.systemFont(ofSize: max(size * 0.62, size * most / z.width * 0.98), weight: weight); z = (s as NSString).size(withAttributes: a) }   // 太長先縮小，再不行就截掉
+        if z.width > most { a[.font] = UIFont.systemFont(ofSize: floor(max(size * 0.62, size * most / z.width * 0.98)), weight: weight); z = (s as NSString).size(withAttributes: a) }   // 太長先縮小，再不行就截掉
         var t = s
         while z.width > most, t.count > 2 { t = String(t.dropLast(2)) + "…"; z = (t as NSString).size(withAttributes: a) }
         (t as NSString).draw(at: CGPoint(x: x - z.width / 2, y: y - z.height / 2), withAttributes: a)
