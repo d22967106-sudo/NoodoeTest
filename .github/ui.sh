@@ -11,8 +11,9 @@ rm -rf /tmp/ui; mkdir -p /tmp/ui; touch /tmp/ui/log.txt; chmod -R 777 /tmp/ui
 ( while [ ! -f /tmp/ui/go ]; do sleep 1; done; sleep 3; echo "開始餵定位，路線 $(wc -l < /tmp/ui/line.txt) 點"; xcrun simctl location "$D" start --speed=13 --interval=1 - < /tmp/ui/line.txt; echo "定位指令代碼 $?" ) &
 B=$!
 export TEST_RUNNER_NT_OUT=/tmp/ui
+( tail -n +1 -F /tmp/ui/log.txt 2>/dev/null | while IFS= read -r l; do echo "$(date +%T) $l"; done ) & Q=$!
 xcodebuild "${X[@]}" -destination "id=$D" -parallel-testing-enabled NO -resultBundlePath /tmp/r.xcresult ${TEST:+-only-testing:UITests/Taps/$TEST} test-without-building > /tmp/x.log 2>&1; C=$?
-kill $B 2>/dev/null
+kill $B $Q 2>/dev/null; pkill -f "tail -n +1 -F" 2>/dev/null
 echo "=== 紀錄"; cat /tmp/ui/log.txt
 echo "=== xcodebuild 代碼 $C"; grep -vE '^T\| ' /tmp/x.log | grep -E "error|Test Case|Executed|failed|crash" | cut -c1-300 | tail -30
 [ -f /tmp/ui/app.txt ] && { echo "=== App 紀錄"; tail -60 /tmp/ui/app.txt | cut -c1-200; }

@@ -6,6 +6,12 @@ final class Taps: XCTestCase {
     let out = ProcessInfo.processInfo.environment["NT_OUT"] ?? "/tmp/ui"
     var bad = 0, shots = 0
 
+    override class func setUp() {      // 導航畫面一直在更新，測試工具每一步都會等它「靜下來」最多 60 秒 → 不等，改用自己寫的等待
+        guard let c = objc_getClass("XCUIApplicationProcess") as? AnyClass else { return }
+        let one: @convention(block) (AnyObject, Bool) -> Void = { _, _ in }, two: @convention(block) (AnyObject, Bool, Bool) -> Void = { _, _, _ in }
+        if let m = class_getInstanceMethod(c, NSSelectorFromString("waitForQuiescenceIncludingAnimationsIdle:")) { method_setImplementation(m, imp_implementationWithBlock(one)) }
+        if let m = class_getInstanceMethod(c, NSSelectorFromString("waitForQuiescenceIncludingAnimationsIdle:isPreEvent:")) { method_setImplementation(m, imp_implementationWithBlock(two)) }
+    }
     override func setUp() { continueAfterFailure = true }
     func say(_ s: String) {
         let l = "T| \(s)\n"
@@ -34,6 +40,7 @@ final class Taps: XCTestCase {
     @discardableResult func tap(_ s: String, _ e: XCUIElement? = nil, wait: Double = 20) -> Bool {
         let b = e ?? button(s)
         guard b.waitForExistence(timeout: wait) else { check(false, "找不到「\(s)」"); return false }
+        usleep(700_000)
         if b.isHittable { b.tap() } else { b.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap(); say("　「\(s)」被擋住，改點座標") }
         say("◯ 點「\(s)」")
         return true
@@ -42,11 +49,11 @@ final class Taps: XCTestCase {
     func search(_ q: String, _ want: String) {
         let f = app.textFields.firstMatch
         guard f.waitForExistence(timeout: 15) else { check(false, "搜尋頁沒有輸入框"); return }
-        f.tap(); f.typeText(q)
+        sleep(1); f.tap(); sleep(1); f.typeText(q)
         let r = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ AND label CONTAINS %@", want, "公")).firstMatch   // 有距離的才是地點，不是建議字
         guard r.waitForExistence(timeout: 25) else { check(false, "搜「\(q)」沒有「\(want)」"); return }
-        shot("搜尋"); say("◯ 搜「\(q)」：\(r.label.prefix(60))")
-        r.tap()
+        sleep(2); shot("搜尋"); say("◯ 搜「\(q)」：\(r.label.prefix(60))")
+        r.tap(); sleep(1)
     }
     func start(_ extra: [String: String] = [:]) {
         app.launchArguments = ["-AppleLanguages", "(zh-Hant-TW)", "-AppleLocale", "zh_TW"]
