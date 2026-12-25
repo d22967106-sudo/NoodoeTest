@@ -996,7 +996,8 @@ struct RouteHome: View {
         let t0 = Date()
         await nap(1)
         SelfTest.say(String(format: "主執行緒延遲 %.1f 秒", -t0.timeIntervalSinceNow - 1))
-        if d.ready {   // 上一次是在導航中被關掉的
+        let over = SelfTest.env["NT_OVER"] != nil      // 從舊版直接蓋上來：用留下的圖檔往下測
+        if d.ready, !over {   // 上一次是在導航中被關掉的
             for _ in 0..<60 { await nap(0.5); if p.result != nil { break } }
             let left = p.result?.vias.map(\.place.name) ?? []
             let one = SelfTest.env["NT_ONLY"] ?? ""
@@ -1023,7 +1024,7 @@ struct RouteHome: View {
         let only = (SelfTest.env["NT_ONLY"] ?? "").split(separator: ",").map(String.init)
         func part(_ s: String) -> Bool { only.isEmpty || only.contains(s) }
         let long = only.first { $0.hasPrefix("marathon") }
-        if only.isEmpty { await SelfTest.shot("01first"); await SelfTest.run(d) } else { await d.download() }
+        if only.isEmpty || over { await SelfTest.shot("01first"); await SelfTest.run(d) } else { await d.download() }
         func go(_ n: String, _ la: Double, _ lo: Double, _ s: String?) async {
             p.setTo(Place(name: n, detail: "", lat: la, lon: lo))
             for _ in 0..<60 { await nap(0.5); if p.result != nil || p.error != nil { break } }
