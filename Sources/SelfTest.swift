@@ -800,10 +800,29 @@ enum SelfTest {
         _ = await ride(12) { false }
         m.turnKey(false); await nap(6); m.plug(false); await nap(20); m.boot = [1.5, 1.0, 0.6]; m.key = true; m.plug(true)
         say2("熄火、斷線、再發動（通道又斷 3 次）", await ride(90) { k.phase == .running }, 50)
+        // 午休：熄火、斷線，發動後系統沒通知、清單也沒更新
+        _ = await ride(12) { false }
+        m.turnKey(false); await nap(4); m.plug(false); await nap(70); m.key = true; m.hidden = true; m.plugged = true
+        let r0 = m.refreshes
+        say2("午休後發動，系統沒說儀表連上了", await ride(90) { k.phase == .running }, 45, "，重新要了 \(m.refreshes - r0) 次清單")
+        // 系統突然不給定位
+        _ = await ride(12) { false }
+        await nap(36)
+        say("\(k.book.lines.contains { $0.contains("重新請系統給") } ? "◯" : "✗") 騎車中 30 秒沒有定位，會重新請系統給；背景定位\(v.held ? "" : "沒")開著")
         _ = await ride(40) { false }
         say("\(k.phase == .running ? "◯" : "✗") 之後 40 秒都沒有亂斷：\(k.phase.text)；一共開通道 \(m.opens) 次、詢問 \(m.asks) 次")
         m.report("連線")
         v.stop(); _ = await until(30, "收尾") { k.phase == .idle && m.clean }
+        say("\(v.held ? "✗" : "◯") 結束以後不再佔用背景定位")
+        let d = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("rot"), n = d.appendingPathComponent("n"), o3 = d.appendingPathComponent("o")
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        func put(_ a: String?, _ b: String?) -> String {
+            for (u, x) in [(n, a), (o3, b)] { try? FileManager.default.removeItem(at: u); if let x { try? x.write(to: u, atomically: true, encoding: .utf8) } }
+            LogBook.turn(n, o3)
+            return ((try? String(contentsOf: o3, encoding: .utf8)) ?? "無") + (FileManager.default.fileExists(atPath: n.path) ? "+" : "")
+        }
+        let ro = "▶️ 開始導航 A", rn = "▶️ 開始導航 B", got = [put(nil, nil), put("看看", nil), put("看看", ro), put(rn, ro), put(rn, "看看")]
+        say("\(got == ["無", "看看", ro, rn, rn] ? "◯" : "✗") 上一次的紀錄不會被只是打開看看蓋掉：\(got)")
         say("App 紀錄：" + k.book.lines.filter { $0.contains("關閉通道") || $0.contains("⚠️") }.suffix(24).map { String($0.dropFirst(0).prefix(70)) }.joined(separator: "⏎"))
         v.close(); await nap(2); m.delay = 1; feeding = false; dark(false)
     }

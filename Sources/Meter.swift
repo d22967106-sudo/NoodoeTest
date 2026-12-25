@@ -18,6 +18,7 @@ struct Pipe { let input: InputStream, output: OutputStream, owner: AnyObject? }
     var info: String? { get }              // 連著的儀表；沒連上是 nil
     var link: Int? { get }                 // 這次連線的編號，斷線再連上會換一個
     func open(_ proto: String) -> Pipe?
+    func refresh()                         // 重新向系統要配件清單
 }
 
 @MainActor final class RealPort: MeterPort {
@@ -28,24 +29,37 @@ struct Pipe { let input: InputStream, output: OutputStream, owner: AnyObject? }
         guard let a = find(proto), let s = EASession(accessory: a, forProtocol: proto), let i = s.inputStream, let o = s.outputStream else { return nil }
         return Pipe(input: i, output: o, owner: s)
     }
+    /// 有人遇過 App 在背景時配件重新連上，系統沒通知、清單也沒更新：重新登記一次，系統會再給一次清單
+    func refresh() {
+        let m = EAAccessoryManager.shared()
+        m.unregisterForLocalNotifications(); m.registerForLocalNotifications()
+    }
 }
 
 /// 紀錄：畫面看得到，也存成檔案，App 被系統關掉也不會不見
 @MainActor final class LogBook: ObservableObject {
-    @Published private(set) var lines: [String] = []
+    private(set) var lines: [String] = []
     private let fmt = DateFormatter()
     private var file: FileHandle?
     private static let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
     private static let now = dir.appendingPathComponent("log.txt"), old = dir.appendingPathComponent("log_old.txt")
     init() {
         fmt.dateFormat = "HH:mm:ss.SSS"
-        try? FileManager.default.removeItem(at: Self.old)
-        try? FileManager.default.moveItem(at: Self.now, to: Self.old)
+        Self.turn(Self.now, Self.old)
         FileManager.default.createFile(atPath: Self.now.path, contents: nil)
         file = try? FileHandle(forWritingTo: Self.now)
     }
+    /// 打開 App 時，上次的紀錄換到「上一次」。上次只是打開看看、沒有真的導航，就不蓋掉騎車那次的
+    nonisolated static func turn(_ now: URL, _ old: URL) {
+        let fm = FileManager.default
+        func rode(_ u: URL) -> Bool { ((try? String(contentsOf: u, encoding: .utf8)) ?? "").contains("▶️ 開始導航") }
+        if rode(old), !rode(now) { try? fm.removeItem(at: now); return }
+        try? fm.removeItem(at: old)
+        try? fm.moveItem(at: now, to: old)
+    }
     func add(_ s: String) {
         let l = fmt.string(from: Date()) + " " + s
+        if UIApplication.shared.applicationState != .background { objectWillChange.send() }      // 背景時不重畫：畫面一直更新會拖慢定位，iOS 就把 App 停掉
         lines.append(l)
         if lines.count > 5000 { lines.removeFirst(1000) }
         try? file?.write(contentsOf: Data((l + "\n").utf8))
@@ -122,6 +136,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
     private var seq = 0, rx = 0, offs = 0, blocked = 0
     private var linkID: Int?, deaf = 0                       // 開通道時的連線編號；連續幾次開了通道卻收不到資料
     private var ghost = false                                // 是我們自己關掉的，儀表可能還留著舊任務：接回後先請它結束
+    private var alone: Date?, looked = Date.distantPast, eager = false      // 什麼時候開始找不到儀表、上次重新要配件清單的時間、不用等
     private var asked = 0, answered = 0                      // 讀騎乘狀態：連續幾次沒有任何回應、這次連線回過幾次
     var night = false                                        // 儀表用夜間顏色
     private var beat: Timer?
@@ -181,7 +196,10 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
             m.log("📱 App 進入背景")
             if !m.wanted, m.ctl != nil { m.close("沒有在導航，讓出儀表") }   // 不佔著，官方 App 才能用
         }
-        on(UIApplication.willEnterForegroundNotification) { m, _ in m.log("📱 App 回到前景") }
+        on(UIApplication.willEnterForegroundNotification) { m, _ in
+            m.log("📱 App 回到前景")
+            m.alone = nil; m.looked = .distantPast; m.eager = true      // 還沒接上的話，馬上重新要一次清單
+        }
         on(UIApplication.willTerminateNotification) { m, _ in m.log("📱 App 被關閉") }
     }
 
@@ -470,7 +488,19 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         var tries = 0
         while wanted {
             if ctl == nil {
-                guard port.info != nil else { phase = .noMeter; await wait(1) { !wanted || port.info != nil }; continue }
+                guard port.info != nil else {
+                    phase = .noMeter
+                    if alone == nil { alone = Date() }
+                    await wait(eager ? 3 : 1) { !wanted || port.info != nil }
+                    // 找不到超過 1 分鐘（或剛回到前景）：每 20 秒重新要一次清單
+                    if wanted, port.info == nil, eager || -alone!.timeIntervalSinceNow > 60, -looked.timeIntervalSinceNow > 20 {
+                        looked = Date(); eager = false
+                        port.refresh(); await nap(0.5)
+                        if port.info != nil { log("🔎 重新要配件清單以後才看到儀表") }
+                    }
+                    continue
+                }
+                alone = nil; eager = false
                 phase = blocked > 1 ? .failed("儀表被占用，請把官方 Noodoe App 關掉（往上滑掉）") : .linking
                 await nap(1.5)   // 剛連上時會斷線又重連，等穩定
                 let n = rx

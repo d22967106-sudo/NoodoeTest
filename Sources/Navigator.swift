@@ -37,6 +37,8 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
     static var early: Double { let v = UserDefaults.standard.double(forKey: "early"); return v > 0 ? v : 500 }
 
     private let lm = CLLocationManager()
+    private var stay: CLBackgroundActivitySession?      // 告訴系統導航還在進行：沒有這個，有些手機鎖螢幕幾分鐘後就不給定位
+    private var poked = 0.0                             // 上次重新請系統給定位的時間
     private let album = Album()
     private var track: Track?, f: Follower?, to: Place?, drive: Drive?
     private var loop: Task<Void, Never>?, ending: Task<Void, Never>?
@@ -73,6 +75,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
     var road: Track? { track }
     var ready: Bool { spare != nil && spare?.of == track?.no }
     var fine: Bool { lm.desiredAccuracy == kCLLocationAccuracyBest }
+    var held: Bool { stay != nil }
     var place: (pos: Double, gap: Double) { (f?.pos ?? 0, f?.gap ?? 0) }
     var guess: Double { f?.now(clock()) ?? 0 }
     #endif
@@ -96,7 +99,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         self.to = to; self.sim = sim
         paused = false; rate = 1; done = false; picture = nil; picKey = ""
         lastFix = nil; fixes = 0; rerouting = false; nextReroute = 0; fails = 0; strays = 0; lowAt = 0; halt = nil; stillAt = nil; nightAt = 0; ran = false; parkAt = nil; off = false
-        began = Date(); passed = 0; rest = 0; tickAt = 0
+        began = Date(); passed = 0; rest = 0; tickAt = 0; poked = clock()
         todo = r.vias.map(\.place); stopsAll = skipped + todo.filter(\.stop).count; passedAt = 0; beside = false; redo = false
         spare = nil; spareFor = ""; lit = false; skyAt = 0; turning = false; base = nil; awake = 0; goneAt = nil
         use(Track(r, before: skipped))
@@ -108,6 +111,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         // 模擬時也開定位，鎖螢幕 App 才會繼續跑（0.8.2 實測）
         lm.desiredAccuracy = kCLLocationAccuracyBest
         if lm.authorizationStatus == .authorizedWhenInUse || lm.authorizationStatus == .authorizedAlways {
+            stay?.invalidate(); stay = CLBackgroundActivitySession()      // 要在畫面開著的時候、開始定位以前建立
             lm.allowsBackgroundLocationUpdates = true
             lm.showsBackgroundLocationIndicator = true
         } else { meter.log("⚠️ 沒有定位權限") }
@@ -190,9 +194,13 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
 
     private func quiet() {
         loop?.cancel()
+        rests()
+        UIApplication.shared.isIdleTimerDisabled = false
+    }
+    private func rests() {
         lm.stopUpdatingLocation()
         lm.allowsBackgroundLocationUpdates = false
-        UIApplication.shared.isIdleTimerDisabled = false
+        stay?.invalidate(); stay = nil
     }
 
     private func arrive() {
@@ -203,7 +211,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         UIApplication.shared.isIdleTimerDisabled = false
         ending = Task {
             await meter.finish([(2, 8), (104, 1)])
-            if done || !on { lm.stopUpdatingLocation(); lm.allowsBackgroundLocationUpdates = false }
+            if done || !on { rests() }
         }
     }
 
@@ -350,6 +358,12 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
             let dark = now - t0 > 3 && meter.phase == .running
             if meter.blind != dark { meter.blind = dark }
             if dark, let w = meter.wheel, w.at > t0, w.at > rolled { rolled = w.at; f?.roll(w.v, w.at) }
+        }
+        // 在騎卻 30 秒沒有定位：可能是系統停掉了，重新請它給，之後每分鐘一次。隧道裡也會這樣，沒有影響
+        if drive == nil, parkAt == nil, meter.moving != false, now - (lastFix?.time ?? 0) > 30, now - poked > (lastFix.map { poked > $0.time } ?? true ? 60 : 30) {
+            poked = now
+            lm.stopUpdatingLocation(); lm.startUpdatingLocation()
+            meter.log("⚠️ 超過 30 秒沒有定位，重新請系統給")
         }
         // 熄火或斷線超過 3 分鐘：定位調粗省電；超過 3 小時就結束
         // 斷線但還在騎：手機照常導航、照常重算；停下來（熄火，或站著超過 1 分鐘）才算停車

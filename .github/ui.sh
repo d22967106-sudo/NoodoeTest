@@ -18,6 +18,7 @@ kill $B $Q 2>/dev/null; pkill -f "tail -n +1 -F" 2>/dev/null
 echo "=== 紀錄"; cat /tmp/ui/log.txt
 echo "=== xcodebuild 代碼 $C"; grep -vE '^T\| ' /tmp/x.log | grep -E "error|Test Case|Executed|failed|crash" | cut -c1-300 | tail -30
 [ -f /tmp/ui/stdout.txt ] && { echo "=== App 印的"; grep -aE 'T\| |^[0-9]+ ' /tmp/ui/stdout.txt | cut -c1-170 | head -150; }
+[ -f /tmp/ui/app.txt ] && { echo "=== 背景與中斷"; grep -aE '📱|更新空了|重新請系統|⚠️|❌' /tmp/ui/app.txt | cut -c1-160 | tail -40; }
 [ -f /tmp/ui/app.txt ] && { echo "=== App 紀錄"; tail -60 /tmp/ui/app.txt | cut -c1-200; }
 for f in /tmp/ui/*.jpg; do n=$(basename "$f" .jpg); sips -Z 900 -s formatOptions 45 "$f" --out /tmp/s.jpg >/dev/null 2>&1; base64 -i /tmp/s.jpg | tr -d '\n' | fold -w 3000 | sed "s/^/IMG $n /"; echo; done
 for f in $(find ~/Library/Logs/DiagnosticReports -name 'NoodoeTest*' -type f 2>/dev/null | head -2); do echo "=== 閃退 $f"; python3 .github/crash.py "$f"; done

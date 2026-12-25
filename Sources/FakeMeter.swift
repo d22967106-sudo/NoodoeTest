@@ -63,7 +63,10 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
     func freeze() { mute = true }
     /// 悄悄斷線又連上，系統沒通知 App，只有連線編號換了
     func swapLink() { mute = true; link = (link ?? 0) + 1 }
-    var info: String? { plugged ? "假儀表／模擬" : nil }
+    /// 連上了，但系統沒通知、清單裡也沒有，要重新要一次才看得到
+    var hidden = false, refreshes = 0
+    func refresh() { refreshes += 1; hidden = false }
+    var info: String? { plugged && !hidden ? "假儀表／模擬" : nil }
     var clean: Bool { !live && files.isEmpty && side["sunray.data"] == nil }
     var stored: Int { files.count }
 

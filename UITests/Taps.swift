@@ -151,6 +151,9 @@ final class Taps: XCTestCase {
         tap("開始導航"); check(has("儀表導航中", 60), "儀表導航中")
         FileManager.default.createFile(atPath: out + "/go", contents: nil)      // 外面的腳本開始餵定位
         let t = Date()
+        // 騎到一半回主畫面（像鎖螢幕放口袋），1 分半後再打開
+        sleep(40); say("回主畫面"); XCUIDevice.shared.press(.home); sleep(90); app.activate(); sleep(2)
+        check(has("儀表導航中", 30) || has("到了", 1), "在背景 90 秒，回來還在導航"); shot("從背景回來")
         check(has("到了", 900), "自己騎到目的地，跑了 \(Int(-t.timeIntervalSinceNow)) 秒"); shot("到了")
         tap("完成", app.buttons["完成"]); check(button("選目的地").waitForExistence(timeout: 30), "回到首頁")
         tap("儀表", app.tabBars.buttons["儀表"]); shot("紀錄")
