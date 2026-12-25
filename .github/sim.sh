@@ -13,6 +13,7 @@ xcrun simctl location "$D" set 25.0478,121.5170; xcrun simctl status_bar "$D" ov
 L=(-AppleLanguages "(zh-Hant-TW)" -AppleLocale zh_TW)
 shot() { xcrun simctl io "$D" screenshot --type=jpeg "/tmp/$1.jpg" >/dev/null 2>&1 </dev/null; sips -Z 1000 -s formatOptions 50 "/tmp/$1.jpg" --out "/tmp/$1.s.jpg" >/dev/null 2>&1 </dev/null; base64 -i "/tmp/$1.s.jpg" | tr -d '\n' | fold -w 3000 | sed "s/^/IMG $1 /"; echo; }
 case "$ONLY" in *marathon*) LIM=19000;; *) LIM=2700;; esac
+case "$ONLY" in *heap*) export SIMCTL_CHILD_MallocStackLogging=lite;; esac      # 記下每塊記憶體是誰要的
 run() {
   [ -n "$QUICK" ] && export SIMCTL_CHILD_NT_QUICK=1
   [ -n "$ONLY" ] && export SIMCTL_CHILD_NT_ONLY="$ONLY"
@@ -22,7 +23,8 @@ run() {
       "T| HEAP "*) n=${l#T| HEAP }; P=$(pgrep -nx NoodoeTest)
         echo "--- 記憶體 $n $(date +%T)"; sudo vmmap -summary "$P" </dev/null 2>/dev/null | sed -n '/REGION TYPE/,$p' | cut -c1-150 | grep -vE '^ *$' | head -60
         sudo heap -s "$P" </dev/null 2>/dev/null | grep -vE '^ *$' | cut -c1-150 | head -60
-        [ "$n" = m2 ] && sudo leaks "$P" </dev/null 2>/dev/null | cut -c1-200 | head -60
+        case "$n" in m*) sudo malloc_history "$P" -allBySize </dev/null > "/tmp/mh_$n.txt" 2>/tmp/mh_err.txt; echo "malloc_history $n $(grep -c 'bytes:' /tmp/mh_$n.txt) 行 $(head -c 200 /tmp/mh_err.txt)";; esac
+        [ "$n" = m2 ] && { python3 .github/memdiff.py /tmp/mh_m0.txt /tmp/mh_m1.txt; echo "======== 後半"; python3 .github/memdiff.py /tmp/mh_m1.txt /tmp/mh_m2.txt; sudo leaks "$P" </dev/null 2>/dev/null | cut -c1-200 | grep -vE '^Load|^Binary' | head -50; }
         touch "map/nt_$n.ok";;
       "T| SHOT "*) n=${l#T| SHOT }; shot "$n"; touch "map/nt_$n.ok";;
       "T|"*) echo "$l" | tee -a /tmp/t.txt | cut -c1-1500;;

@@ -703,11 +703,11 @@ enum SelfTest {
             s = min(t.total, s + sp * dt); went += sp * dt
             if tube == nil, wrong == nil { feed(t.point(s), sp, t.heading(s - 4, s + 4)) }
             if e >= 18 * x, mem0 == 0 { if dump { await heap("m0") }; mem0 = mem() }
-            if dump, !half, e >= hours * 30 { half = true; await heap("m1"); v.still = true; say("　手機畫面停止換圖") }
+            if dump, !half, e >= hours * 30 { half = true; await heap("m1") }
             if e >= noteAt { noteAt += 15 * x; say(String(format: "　%.0f 分：騎了 %.0f 公里，剩 %.0f，傳圖 %d 張，記憶體 %d MB，重算 %d 次（故意 %d），還有 %d 個點，儀表 %@", e, went / 1000, (t.total - s) / 1000, m.images, mem(), re, plan, v.todo.count, k.phase.text)) }
         }
         v.trace = nil
-        if dump { await heap("m2"); v.still = false }
+        if dump { await heap("m2") }
         let mem1 = mem(), run = k.phase == .running || v.done, over = v.done
         slow.sort()
         check(went > hours * 3600 * 7 || over, String(format: "長程：連續 %.2f 小時、%.0f 公里，%@", -t0.timeIntervalSinceNow / 3600, went / 1000, over ? "騎到目的地" : "時間到"))
