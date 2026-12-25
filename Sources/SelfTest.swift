@@ -52,6 +52,11 @@ enum SelfTest {
     }
 
     static var offline = false
+    /// 長時間測試不需要畫面：把視窗藏起來。Intel 模擬器的畫面服務會當掉，App 就整個停住（12/25 遇過）
+    @MainActor static func dark(_ on: Bool) {
+        noMap = on
+        for s in UIApplication.shared.connectedScenes { (s as? UIWindowScene)?.windows.forEach { $0.isHidden = on } }
+    }
     static var query: String?
     /// 通知外面拍截圖，等拍完再繼續
     static func shot(_ n: String) async {
@@ -667,7 +672,7 @@ enum SelfTest {
         func u(_ a: Double, _ b: Double) -> Double { a + (b - a) * z.next() }
         let C: [(String, Double, Double)] = [("新莊", 25.036, 121.45), ("新莊", 25.036, 121.45), ("新莊", 25.036, 121.45), ("板橋", 25.012, 121.462), ("三重", 25.062, 121.488), ("台北", 25.045, 121.525), ("內湖", 25.078, 121.575), ("桃園", 24.99, 121.31), ("台中", 24.15, 120.67), ("虎尾", 23.708, 120.432), ("台南", 22.995, 120.205), ("高雄", 22.63, 120.31)]
         var trips = 0, good = 0, km = 0.0, wrong = 0, late: [Double] = [], gapS: [Double] = [], back: [Double] = [], cuts = 0, bare = 0, base = 0, errs = 0
-        m.meter = k; feeding = true; noMap = true
+        m.meter = k; feeding = true; dark(true)
         var did: [String: Int] = [:]
         while -t0.timeIntervalSinceNow < hours * 3600 {
             let c = C[Int(z.next() * Double(C.count) * 0.999)], a = Router.move(.init(latitude: c.1, longitude: c.2), u(0, 360), u(100, 2500)), b = Router.move(a, u(0, 360), u(1200, 4000))
@@ -751,7 +756,7 @@ enum SelfTest {
         say(String(format: "　斷線 %d 次；接上到儀表導航中 %d 次：中位 %.0f、九成 %.0f、最慢 %.0f 秒", cuts, back.count, pc(back, 0.5), pc(back, 0.9), back.last ?? 0))
         say("\(bare == 0 ? "◯" : "✗") 原廠畫面 \(bare) 次；\(base == 0 ? "◯" : "✗") 日夜混圖 \(base) 次；\(errs == 0 ? "◯" : "✗") 封包錯誤 \(errs) 次")
         say("　做過的事：\(did.sorted { $0.value > $1.value }.map { "\($0.key) \($0.value)" }.joined(separator: "、"))")
-        m.plugged = true; m.delay = 1; feeding = false; noMap = false
+        m.plugged = true; m.delay = 1; feeding = false; dark(false)
     }
 
     /// 連線不正常：剛轉 ON 一直斷、開了通道沒資料、悄悄斷線、重連沒通知、沒按同意
@@ -759,7 +764,7 @@ enum SelfTest {
         let a = CLLocationCoordinate2D(latitude: 25.036, longitude: 121.45), goal = Place(name: "林口", detail: "", lat: 25.0777, lon: 121.3917)
         guard let r = try? Router.shared.route(a, goal.at, via: []) else { say("✗ 算不出路線"); return }
         let m = FakeMeter.shared, k = v.meter, t = Track(r)
-        m.meter = k; m.answers = []; m.key = true; feeding = true
+        m.meter = k; m.answers = []; m.key = true; feeding = true; dark(true)
         var s = 0.0
         /// 一邊騎一邊等，回幾秒做到；沒做到回 nil
         func ride(_ most: Double, _ ok: () -> Bool) async -> Double? {
@@ -800,7 +805,7 @@ enum SelfTest {
         m.report("連線")
         v.stop(); _ = await until(30, "收尾") { k.phase == .idle && m.clean }
         say("App 紀錄：" + k.book.lines.filter { $0.contains("關閉通道") || $0.contains("⚠️") }.suffix(24).map { String($0.dropFirst(0).prefix(70)) }.joined(separator: "⏎"))
-        v.close(); await nap(2); m.delay = 1; feeding = false
+        v.close(); await nap(2); m.delay = 1; feeding = false; dark(false)
     }
 
     /// 導航頁開得起來、結束後關得掉，關掉以後回到首頁
