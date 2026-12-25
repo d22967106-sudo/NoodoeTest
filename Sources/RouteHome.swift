@@ -651,7 +651,7 @@ struct RouteHome: View {
 
     var body: some View {
         Group {
-            if hidden || quiet { Tea.page } else if d.ready { main } else { DownloadView(d: d) }
+            if hidden { Tea.page } else if d.ready { main } else { DownloadView(d: d) }
         }
         .onReceive(nav.$on) { on in   // 導航時收掉後面的地圖，省電省記憶體
             if !on, hidden, !nav.sim, !nav.done { p.again(nav.todo) }
@@ -735,7 +735,10 @@ struct RouteHome: View {
         }
     }
 
-    private func map(_ cross: CGPoint, _ top: CGFloat) -> some View {
+    @ViewBuilder private func map(_ cross: CGPoint, _ top: CGFloat) -> some View {
+        if quiet { Tea.map } else { appleMap(cross, top) }
+    }
+    private func appleMap(_ cross: CGPoint, _ top: CGFloat) -> some View {
         Map(position: $cam) {
             UserAnnotation()
             if let r = p.result {

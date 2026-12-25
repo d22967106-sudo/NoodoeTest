@@ -30,11 +30,13 @@ final class Taps: XCTestCase {
         func labels(_ q: XCUIElementQuery) -> String { q.allElementsBoundByIndex.prefix(40).map { "[" + $0.label.prefix(40) + "]" }.joined() }
         say("　按鈕：\(labels(app.buttons))"); say("　文字：\(labels(app.staticTexts))")
     }
-    func has(_ s: String, _ t: Double = 15) -> Bool { any(s).waitForExistence(timeout: t) }
-    /// 名字剛好或開頭是 s 的按鈕，沒有就找文字
-    func any(_ s: String) -> XCUIElement {
-        let p = NSPredicate(format: "label BEGINSWITH %@", s)
-        return app.descendants(matching: .any).matching(p).firstMatch
+    func has(_ s: String, _ t: Double = 15) -> Bool {
+        let p = NSPredicate(format: "label BEGINSWITH %@", s), t0 = Date()
+        repeat {
+            if app.staticTexts.matching(p).firstMatch.exists || app.buttons.matching(p).firstMatch.exists { return true }
+            usleep(500_000)
+        } while -t0.timeIntervalSinceNow < t
+        return false
     }
     func button(_ s: String) -> XCUIElement { app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", s)).firstMatch }
     @discardableResult func tap(_ s: String, _ e: XCUIElement? = nil, wait: Double = 20) -> Bool {
@@ -70,8 +72,9 @@ final class Taps: XCTestCase {
             let b = a.buttons.matching(NSPredicate(format: "label CONTAINS %@ OR label CONTAINS %@", "期間", "While Using")).firstMatch
             say("系統問：\(a.label.prefix(60))"); if b.exists { b.tap() } else { a.buttons.element(boundBy: 0).tap() }
         }
-        if has("先下載台灣圖檔", 30) { tap("下載", app.buttons["下載"]) }
-        allow()
+        sleep(8)
+        if has("先下載台灣圖檔", 60) { tap("下載", app.buttons["下載"]) }
+        sleep(5); allow(); sleep(60)
         check(button("選目的地").waitForExistence(timeout: 420), "圖檔下載好，進到首頁"); allow(); shot("首頁")
         // 目的地
         tap("選目的地", app.buttons.matching(identifier: "選目的地").allElementsBoundByIndex.last); search("虎尾車站", "虎尾")
