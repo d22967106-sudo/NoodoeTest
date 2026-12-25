@@ -54,6 +54,7 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
     private var side: [String: Side] = [:]
 
     // 連線不正常的情況
+    var speed = 0.0, reads = 0              // 車速（公尺／秒，錶速會快約一成）、被讀過幾次
     var deaf = 0                            // 接下來有幾次開了通道卻完全不回應
     var boot: [Double] = []                 // 剛轉 ON：開了通道以後幾秒就關掉（實車 12/24 連續 8 次）
     private(set) var link: Int? = 1, opens = 0
@@ -163,7 +164,7 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
         case 2: size(12); reply(st(0)); if attr != 2 { fail("校時屬性 \(attr)") }
         case 4: size(20); reply(st(0))
         case 14: size(1); reply(st(5))
-        case 12: size(0); reply(Data([0, 0, key ? 1 : 0, 0xf1, 0x5d, 0, 0, 8, 0, 0, 0]))
+        case 12: size(0); reads += 1; reply(Data([0, 0, key ? 1 : 0, 0xf1, 0x5d, 0, 0, 8, 0, 67, UInt8(min(255, max(0, speed * 3.6 * 1.11)))]))
         case 10:
             size(27)
             let id = p.u16(0), a = Int(p[10])

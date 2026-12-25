@@ -122,6 +122,7 @@ struct Follower {
     private(set) var time: Double?         // 最後一次採用的定位時間
     private var course: Double?            // 最後的車頭方向，停下來也留著
     private var good: Double?              // 最後一次對得上路線的時間
+    private var dead: (pos: Double, at: Double)?       // 沒有定位時用儀表車速推算到哪裡
     private var bad = 0, back = 0, wrong = 0, miss = 0
     /// 最近跟著路線走時平均偏幾公尺（定位飄移＋靠右騎）。判斷走錯的門檻跟著它放寬，不只信手機回報的精度；換路線時帶過去
     private(set) var drift: Double
@@ -147,7 +148,8 @@ struct Follower {
 
     mutating func feed(_ f: Fix) -> Event {
         guard f.acc >= 0, f.acc <= 65 else { return .weak }
-        let first = time == nil, dt = time.map { max(0, f.time - $0) } ?? 0, v = f.speed >= 0 ? f.speed : speed, go = pos + speed * min(dt, 180)
+        let first = time == nil, dt = time.map { max(0, f.time - $0) } ?? 0, v = f.speed >= 0 ? f.speed : speed
+        let go = dead.map { $0.pos + speed * min(max(0, f.time - $0.at), 180) } ?? pos + speed * min(dt, 180)
         let a = first ? pos : min(pos, go) - 70, b = first ? pos + 160 : max(go, pos) + max(70, v * max(dt, 1) * 2 + 60), c = v > 2.5 ? f.course : nil
         if let c { course = c }
         let base = max(min(f.acc, 40) * 0.6, drift), tol = 30 + base
@@ -157,7 +159,7 @@ struct Follower {
             let far = first ? pos + 400 : pos + 30 * min(f.time - good!, 1800) + 60
             if far > b, let n = nearest(f.at, c, b, far, go), n.d <= tol { w = n }
         }
-        time = f.time; speed = v
+        time = f.time; speed = v; dead = nil
         guard let m = w else { return .ok }
         if m.d <= tol { good = f.time }
         gap = m.d
@@ -194,10 +196,18 @@ struct Follower {
     /// 推算現在走到哪裡（多算 0.8 秒，補上傳輸和下一次更新前的時間）；隧道裡沒有定位時用最後的車速推，最多推 5 分鐘。
     /// 不越過下一個彎：要等定位確認真的轉過去
     func now(_ at: Double) -> Double {
-        guard let time, speed >= 1, bad == 0 else { return pos }
-        let dt = min(at - time + 0.8, 300)
-        guard dt > 0 else { return pos }
-        return min(pos + speed * dt, max(pos, t.turns[t.next(pos)].s + 3), t.total)
+        guard let time, bad == 0, dead != nil || speed >= 1 else { return pos }
+        let dt = min(at - (dead?.at ?? time) + 0.8, 300)
+        guard dt > 0 else { return dead?.pos ?? pos }
+        return min((dead?.pos ?? pos) + (speed >= 1 ? speed * dt : 0), max(pos, t.turns[t.next(pos)].s + 3), t.total)
+    }
+    /// 沒有定位時，改用儀表回報的車速（公尺／秒）推算；停在隧道裡就不會一直往前跑
+    mutating func roll(_ v: Double, _ at: Double) {
+        guard let time, bad == 0 else { return }
+        let from = dead?.at ?? time
+        guard at > from else { return }
+        dead = ((dead?.pos ?? pos) + (speed + v) / 2 * min(at - from, 60), at)
+        speed = v
     }
 }
 

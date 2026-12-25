@@ -106,7 +106,10 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
     @Published private(set) var busy = false                 // 手動按鈕在忙
     let book = LogBook()
     private(set) var key: Bool?                              // 鑰匙；nil＝還不知道
-    private(set) var moving: Bool?                           // 儀表說車子有沒有在動（194）
+    private(set) var moving: Bool? { didSet { if moving == false, oldValue != false { wheel = (0, Date().timeIntervalSinceReferenceDate) } } }   // 儀表說車子有沒有在動（194）
+    /// 儀表回報的車速（公尺／秒）和時間。讀騎乘狀態的最後一個 byte；12/16 官方側錄和導航距離對得上，錶速比實際快約一成
+    private(set) var wheel: (v: Double, at: Double)?
+    var blind = false                                        // 沒有定位（隧道、地下道）：騎乘狀態改成每 5 秒讀一次，用車速推算位置
     private(set) var screen = -1, page = 0                   // 儀表現在的畫面、導航畫面第幾頁（193）
     var want: [Pic] = [] { didSet { pump() } }               // 要放在儀表裡的圖，前面的先傳
 
@@ -237,7 +240,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         if let b { detach(b) }
         outC = Data(); outD = Data(); inbox = [:]
         beat?.invalidate(); beat = nil
-        key = nil; moving = nil; screen = -1; page = 0; offs = 0
+        key = nil; moving = nil; wheel = nil; screen = -1; page = 0; offs = 0
         taskOpen = false; store = [:]; bad = [:]; taken = []; refused = 0
         let w = waiters
         waiters = [:]
@@ -333,6 +336,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         case 194 where p.count >= 1:   // 起步、停車
             moving = p[0] != 0
             log(moving! ? "🛵 起步" : "🛑 停車")
+            if moving!, blind { lastRide = .distantPast }     // 隧道裡又開始走，馬上讀車速
         case 195 where p.count >= 1:   // 鑰匙
             key = p[0] != 0; offs = 0
             log(key! ? "🔑 鑰匙 ON" : "🔑 鑰匙 OFF")
@@ -342,6 +346,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
             send(10, 2, deal(3, p.u16(2)))
         case 12 where p.count >= 3 && p.u16(0) == 0:
             answered += 1
+            if p.count >= 11 { wheel = (Double(p[p.startIndex + 10]) / 3.6 * 0.9, Date().timeIntervalSinceReferenceDate) }
             if p[2] != 0 { key = true; offs = 0 } else { offs += 1; if offs >= 2 || key == nil { key = false } }
         default:
             if attr & 8 == 0 {
@@ -597,7 +602,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         if navCount > 3, -lastNav.timeIntervalSinceNow > 2.5 { log(String(format: "⚠️ 更新空了 %.1f 秒", -lastNav.timeIntervalSinceNow)) }
         nav(g.dist, g.icon, g)
         lastNav = Date()
-        if -lastRide.timeIntervalSinceNow > 10 { lastRide = Date(); stale(); asked += 1; send(12, 1) }   // 照官方，每 10 秒讀一次騎乘狀態
+        if -lastRide.timeIntervalSinceNow > (blind ? 5 : 10) { lastRide = Date(); stale(); asked += 1; send(12, 1) }   // 照官方，每 10 秒讀一次騎乘狀態
     }
     /// 想用的圖還沒到就用同一類裡最近用過的，才不會閃一下空白
     func have(_ k: String) -> Bool { store[k] != nil }

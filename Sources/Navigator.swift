@@ -74,6 +74,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
     var ready: Bool { spare != nil && spare?.of == track?.no }
     var fine: Bool { lm.desiredAccuracy == kCLLocationAccuracyBest }
     var place: (pos: Double, gap: Double) { (f?.pos ?? 0, f?.gap ?? 0) }
+    var guess: Double { f?.now(clock()) ?? 0 }
     #endif
 
     init(_ port: MeterPort) {
@@ -333,6 +334,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
     }
 
     // MARK: 每秒一次
+    private var rolled = 0.0           // 用過的儀表車速是什麼時候的
     private func tick() {
         let now = clock()
         var still = false
@@ -341,6 +343,12 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
             let p = meter.phase, hold = p == .linking || p == .asking || p == .keyOff || (p == .running && meter.navCount < 5)
             still = paused || hold
             if still { got(Fix(at: d.t.point(d.s), acc: 5, speed: 0, course: nil, time: now)) } else { let x = d.step(now, rate); drive = d; got(x) }
+        }
+        // 隧道、地下道：超過 3 秒沒有定位，改用儀表回報的車速推算位置
+        if drive == nil, let t0 = f?.time {
+            let dark = now - t0 > 3 && meter.phase == .running
+            if meter.blind != dark { meter.blind = dark }
+            if dark, let w = meter.wheel, w.at > t0, w.at > rolled { rolled = w.at; f?.roll(w.v, w.at) }
         }
         // 熄火或斷線超過 3 分鐘：定位調粗省電；超過 3 小時就結束
         // 斷線但還在騎：手機照常導航、照常重算；停下來（熄火，或站著超過 1 分鐘）才算停車

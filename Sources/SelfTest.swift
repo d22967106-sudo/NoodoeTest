@@ -682,7 +682,7 @@ enum SelfTest {
             guard var cur = v.road else { say("✗ 第 \(trips) 趟開不起來"); break }
             y.follow(cur, 0)
             let plugAt = Int(u(2, 15)), end = u(5, 110)
-            var n = 0, dev: Int?, cutAt = Int(u(100, 420)), downAt: Int?, upAt: Int?, slowAt: Date?, key = true, keyAt: Int?, over = false, lastPos = 0.0, lines = k.book.lines.count
+            var n = 0, dev: Int?, cutAt = Int(u(100, 420)), downAt: Int?, upAt: Int?, slowAt: Date?, key = true, keyAt: Int?, over = false, going = false, lastPos = 0.0, lines = k.book.lines.count
             while !v.done, n < 2400 {
                 n += 1
                 if n == plugAt { m.plug(true); slowAt = Date() }
@@ -722,7 +722,8 @@ enum SelfTest {
                 // 臨停一半會熄火
                 if y.tag == "臨停", key, y.wait == 30, y.shops % 2 == 1, m.plugged { m.turnKey(false); key = false; keyAt = n + 24 }
                 if n == keyAt { m.turnKey(true); key = true; slowAt = Date() }
-                if key, m.plugged { m.drive(y.v > 0.5) }
+                m.speed = y.v
+                if key, m.plugged, (y.v > 0.5) != going { going = y.v > 0.5; m.drive(going) }
                 // 快到了：停在附近、熄火
                 if !y.own, app.total - y.q < end, y.box == nil {
                     m.drive(false); y.side = y.u(5, 45); y.v = 0
@@ -884,6 +885,7 @@ enum SelfTest {
         var half = false
         func times(_ a: [Double]) -> [Double] { a.map { $0 * x } }
         var rests = times([20, 65, 110, 155]), cuts = times([35, 92, 140]), tubes = times([50, 122, 168]), flips = times([28, 58, 88, 118, 148, 172]), errs = stride(from: 6.0, to: 178, by: 8).map { $0 * x }
+        var tunnel: [Double] = [], rolling = true
         var rest: Double?, cut: Double?, tube: Double?, want = false, wantAt = 0.0, red: Double?, redAt = 150.0, reds = 0
         var wrong: (o: CLLocationCoordinate2D, h: Double, d: Double, from: Double)?
         let t0 = Date(); var last = 0.0, n = 0
@@ -916,7 +918,7 @@ enum SelfTest {
                 if now > c { rest = nil; m.turnKey(true); _ = await until(30, "休息後接回") { k.phase == .running }; m.drive(true) } else if n % 5 == 0 { feed(t.point(s), 0, 0, 80) }
                 continue
             }
-            if let c = tube, now > c { tube = nil }
+            if let c = tube, now > c { tube = nil; tunnel.append(abs(v.guess - s)); say(String(format: "　　出隧道：推算的位置差 %.0f 公尺", v.guess - s)); if !rolling { m.drive(true) } }
             if let c = red {   // 停紅燈：儀表送停車、App 傳三張整頁圖
                 if now > c { red = nil; m.drive(true) } else { feed(t.point(s), 0, 0) }
                 continue
@@ -929,11 +931,13 @@ enum SelfTest {
                 continue
             }
             if let q = v.road, q !== t { false1 += 1; say(String(format: "　%.0f 分：沒走錯卻換了路線（位置 %.0f，離路線 %.0f）", e, s, v.place.gap)); for l in k.book.lines.suffix(6) { say("　　" + l) }; t = q; s = v.place.pos }
-            let top = min(19, sqrt(30 + 3.2 * max(0, gapTo - 4)))
+            let jam = tube.map { $0 - now > 18 && $0 - now < 33 } ?? false      // 隧道中間塞住停 15 秒
+            let top = jam ? 0 : min(19, sqrt(30 + 3.2 * max(0, gapTo - 4)))
             sp = top > sp ? min(top, sp + 1.8 * dt) : max(top, sp - 4 * dt)
             let u = t.turns[i].s
             if want, gapTo < sp * dt + 1, t.bends[i].by >= 50, v.ready, !t.turns[i].end, !t.turns[i].via { want = false; wrong = (t.point(u), t.bends[i].from, s + sp * dt - u, now) }
-            s = min(t.total, s + sp * dt); went += sp * dt
+            s = min(t.total, s + sp * dt); went += sp * dt; m.speed = sp
+            if tube != nil, (sp > 0.5) != rolling { rolling = sp > 0.5; m.drive(rolling) } else if tube == nil { rolling = true }
             if tube == nil, wrong == nil { feed(t.point(s), sp, t.heading(s - 4, s + 4)) }
             if e >= 18 * x, mem0 == 0 { if dump { await heap("m0") }; mem0 = mem() }
             if dump, !half, e >= hours * 30 { half = true; await heap("m1") }
@@ -943,6 +947,7 @@ enum SelfTest {
         if dump { await heap("m2") }
         let mem1 = mem(), run = k.phase == .running || v.done, over = v.done
         slow.sort()
+        if !tunnel.isEmpty { check((tunnel.max() ?? 0) < 90, "隧道 \(tunnel.count) 次（中間停 15 秒），出來時推算的位置差 \(tunnel.map { Int($0) }) 公尺") }
         check(went > hours * 3600 * 7 || over, String(format: "長程：連續 %.2f 小時、%.0f 公里，%@", -t0.timeIntervalSinceNow / 3600, went / 1000, over ? "騎到目的地" : "時間到"))
         check(plan > 0 && slow.count == plan, String(format: "故意走錯 %d 次都換了新路線，過路口後中位 %.1f 秒、最慢 %.1f 秒", plan, slow.isEmpty ? 0.0 : slow[slow.count / 2], slow.last ?? 0.0))
         check(false1 <= Int(hours) + 1 && re - plan <= Int(hours) * 2 + 2, "沒走錯卻換路線 \(false1) 次，總共重算 \(re) 次")
