@@ -80,14 +80,14 @@ final class Taps: XCTestCase {
     }
 
     func allow() {
-            let a = sb.alerts.firstMatch
-            guard a.waitForExistence(timeout: 6) else { return }
+        let a = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.firstMatch
+        guard a.waitForExistence(timeout: 6) else { return }
+        let b = a.buttons.matching(NSPredicate(format: "label CONTAINS %@ OR label CONTAINS %@", "期間", "While Using")).firstMatch
+        say("系統問：\(a.label.prefix(60))"); if b.exists { b.tap() } else { a.buttons.element(boundBy: 0).tap() }
+    }
     func test1Trip() {
         start()
         let sb = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-            let b = a.buttons.matching(NSPredicate(format: "label CONTAINS %@ OR label CONTAINS %@", "期間", "While Using")).firstMatch
-            say("系統問：\(a.label.prefix(60))"); if b.exists { b.tap() } else { a.buttons.element(boundBy: 0).tap() }
-        }
         sleep(8)
         if has("先下載台灣圖檔", 60) { tap("下載", app.buttons["下載"]) }
         sleep(5); allow(); sleep(60)
