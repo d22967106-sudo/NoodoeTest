@@ -484,7 +484,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
 
         if now - noteAt > (parkAt == nil ? 15 : 300) {
             noteAt = now
-            meter.log(String(format: "📍 %.0f/%.0f 公尺，%.0f km/h，離路線 %.0f，誤差 %.0f，%@ %d 公尺，離目的地直線 %.0f，定位 %d 筆，記憶體 %d MB%@", pos, track.total, f.speed * 3.6, f.gap, lastFix?.acc ?? -1.0, t.text, fr.dist, min(goal, 999_999), fixes, Self.mem(), lost ? "，沒訊號 \(Int(late)) 秒" : ""))
+            meter.log(String(format: "📍 %.0f/%.0f 公尺，%.0f km/h，離路線 %.0f，誤差 %.0f，%@ %d 公尺，離目的地直線 %.0f，定位 %d 筆，記憶體 %d MB%@", pos, track.total, f.speed * 3.6, f.gap, lastFix?.acc ?? -1.0, t.text, fr.dist, min(goal, 999_999), fixes, Self.mem(), lost ? "，沒訊號 \(Int(late)) 秒" : "") + (meter.wheel.map { now - $0.at < 12 ? "，儀表車速 \(Int(($0.v * 3.6).rounded()))" : "" } ?? "") + (ProcessInfo.processInfo.thermalState.rawValue > 1 ? "，手機過熱" : ""))
         }
     }
 

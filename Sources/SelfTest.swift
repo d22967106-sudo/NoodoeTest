@@ -52,6 +52,8 @@ enum SelfTest {
     }
 
     static var offline = false
+    /// 手機卡頓：主執行緒停住幾秒
+    static func stall(_ s: Double) { let t = Date(); while -t.timeIntervalSinceNow < s { usleep(50_000) } }
     /// 長時間測試不需要畫面：把視窗藏起來。Intel 模擬器的畫面服務會當掉，App 就整個停住（12/25 遇過）
     @MainActor static func dark(_ on: Bool) {
         noMap = on
@@ -682,14 +684,14 @@ enum SelfTest {
             let goal = Place(name: "\(c.0) \(trips)", detail: "", lat: b.latitude, lon: b.longitude), y = Rider(Track(r), z)
             for _ in 0..<7 { _ = z.next() }
             // 儀表
-            m.answers = z.next() < 0.2 ? [10, 0] : []; m.delay = u(1.5, 8); m.key = true
+            m.answers = z.next() < 0.2 ? [10, 0] : []; m.delay = u(1.5, 8); m.key = true; m.rate = [60000, 60000, 30000, 18000][min(3, Int(z.next() * 4))]      // 傳圖有時比較慢
             m.boot = z.next() < 0.5 ? [2.2, 1.9, 1.5, 1.3, 1.1, 0.8, 0.5].map { $0 * u(0.7, 1.3) } : []
             m.plugged = false
             v.start(r, goal, sim: false)
             guard var cur = v.road else { say("✗ 第 \(trips) 趟開不起來"); break }
             y.follow(cur, 0)
             let plugAt = Int(u(2, 15)), end = u(5, 110)
-            var n = 0, dev: Int?, cutAt = Int(u(100, 420)), downAt: Int?, upAt: Int?, slowAt: Date?, key = true, keyAt: Int?, over = false, going = false, tagged = "", lastPos = 0.0, lines = k.book.lines.count
+            var n = 0, dev: Int?, cutAt = Int(u(100, 420)), downAt: Int?, upAt: Int?, slowAt: Date?, key = true, keyAt: Int?, over = false, going = false, tagged = "", lastPos = 0.0, lines = k.book.lines.count, stallAt = u(60, 200)
             while !v.done, n < 2400 {
                 n += 1
                 if n == plugAt { m.plug(true); slowAt = Date() }
@@ -721,6 +723,7 @@ enum SelfTest {
                     if g.d < 30, last || (y.react.map { y.n >= $0 } ?? false) { y.follow(app, g.s) } else if last, !y.go(Router.move(y.w.point(y.q), y.head(y.q), 500), "繼續直走") { break }
                 } else if y.v > 3 { gapS.append(abs(lastPos - y.q)) }
                 // 藍牙斷線：多半幾秒，偶爾很久；四分之一沒有通知
+                if Double(n) > stallAt { stallAt = Double(n) + u(120, 400); did["手機卡頓", default: 0] += 1; stall(u(1.5, 5)) }
                 if n == cutAt, m.plugged, key {
                     cuts += 1; downAt = n; cutAt = n + Int(u(150, 500))
                     let x = z.next()
@@ -743,7 +746,7 @@ enum SelfTest {
             }
             km += y.total / 1000
             if v.done { good += 1 }
-            say("\(v.done ? "◯" : "✗") 第 \(trips) 趟 \(c.0) \(String(format: "%.1f", y.total / 1000)) 公里、\(n / 60) 分：\(v.done ? "有到" : "沒到（\(over ? "停在 \(Int(end)) 公尺前，目的地離路 \(Int(Router.km(goal.at, cur.point(cur.total)) * 1000)) 公尺，\(state)" : "騎到 \(Int(y.q))/\(Int(cur.total))，\(k.phase.text)")）")，誤判累計 \(wrong)、記憶體 \(mem()) MB")
+            say("\(v.done ? "◯" : "✗") 第 \(trips) 趟 \(c.0) \(String(format: "%.1f", y.total / 1000)) 公里、\(n / 60) 分、傳圖每秒 \(Int(m.rate / 1000)) KB：\(v.done ? "有到" : "沒到（\(over ? "停在 \(Int(end)) 公尺前，目的地離路 \(Int(Router.km(goal.at, cur.point(cur.total)) * 1000)) 公尺，\(state)" : "騎到 \(Int(y.q))/\(Int(cur.total))，\(k.phase.text)")）")，誤判累計 \(wrong)、記憶體 \(mem()) MB")
             bare = m.bare; base = m.mixed
             if !v.done { v.stop() }
             _ = await until(40, "收尾") { k.phase == .idle }
@@ -759,7 +762,7 @@ enum SelfTest {
         say("\(bare == 0 ? "◯" : "✗") 原廠畫面 \(bare) 次；\(base == 0 ? "◯" : "✗") 日夜混圖 \(base) 次；\(errs == 0 ? "◯" : "✗") 封包錯誤 \(errs) 次")
         say("　停好到判定「到了」：中位 \(Int(stood.isEmpty ? 0 : stood[stood.count / 2]))、最慢 \(Int(stood.last ?? 0)) 秒")
         say("　做過的事：\(did.sorted { $0.value > $1.value }.map { "\($0.key) \($0.value)" }.joined(separator: "、"))")
-        m.plugged = true; m.delay = 1; feeding = false; dark(false)
+        m.plugged = true; m.delay = 1; m.rate = 60000; feeding = false; dark(false)
     }
 
     /// 連線不正常：剛轉 ON 一直斷、開了通道沒資料、悄悄斷線、重連沒通知、沒按同意

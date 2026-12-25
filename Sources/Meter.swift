@@ -174,7 +174,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
     private var tally = Tally()                              // 整趟的統計，結束時寫進紀錄
     private var bad: [String: (n: Int, until: Date)] = [:]
     private var sending = false, told = false
-    private var last: Frame?, hold: (f: Frame, at: Date)?    // 儀表現在的畫面；圖還沒到、等著換上去的畫面
+    private var last: Frame?, hold: (f: Frame, at: Date, n: Int)?    // 儀表現在的畫面；圖還沒到、等著換上去的畫面，等了幾次更新
     private var lastNav = Date.distantPast, lastRide = Date.distantPast, dataRetry = Date.distantPast
     private(set) var navCount = 0
     private var seen: [String: Int] = [:]
@@ -623,14 +623,19 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
     // MARK: 導航更新
     var running: Bool { phase == .running && taskOpen && !closing }
 
-    /// 換到新的彎或新路線、圖還沒進儀表：先停在上一個畫面，圖一到就換，最多等 1.5 秒。不然儀表會自己畫原廠的圖
+    /// 換到新的彎或新路線、圖還沒進儀表：先停在上一個畫面，圖一到就換，最多等 1.5 秒，而且至少等 3 次更新（手機卡頓一下時，光看時鐘會來不及傳）。
+    /// 剛換路線的話，再來先放「換路線中」，最多到 6 秒。都不行才讓儀表自己畫原廠的圖
     func show(_ f: Frame) {
         guard running, Date() >= lastNav else { return }
         var g: Frame? = f
         if f.id != last?.id, !f.pics.isEmpty, !f.pics.contains(where: { store[$0] != nil }) {
-            let t = hold.flatMap { $0.f.id == f.id ? $0.at : nil } ?? Date()
-            hold = (f, t)
-            if -t.timeIntervalSinceNow < 1.5 { g = last } else { log("⚠️ \(f.id) 的圖等超過 1.5 秒，先用原廠箭頭"); hold = nil; last = f }
+            let h = hold.flatMap { $0.f.id == f.id ? $0 : nil }, t = h?.at ?? Date(), n = (h?.n ?? 0) + 1, late = -t.timeIntervalSinceNow
+            hold = (f, t, n)
+            if late < 1.5 || n < 4 { g = last } else if late < 6, let l = last, Self.route(l.id) != Self.route(f.id), store[Self.swap(night)] != nil {
+                var c = f
+                c.pics = [Self.swap(night)]; c.top = nil; c.id = "換路線"
+                g = c; last = c
+            } else { log("⚠️ \(f.id) 的圖等超過 1.5 秒，先用原廠箭頭"); hold = nil; last = f }
         } else { hold = nil; last = f }
         defer { pump() }
         guard let g else { return }
@@ -644,6 +649,8 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
     func newest(_ k: [String], like p: String, end: String) -> String? {
         k.first { store[$0] != nil } ?? store.filter { $0.key.hasPrefix(p) && $0.key.hasSuffix(end) }.max { $0.value.used < $1.value.used }?.key
     }
+    /// 畫面名字最前面的數字是第幾條路線，例如「2日-直0」；「換路線」沒有數字，和哪一條都不同
+    private static func route(_ id: String) -> String { String(id.prefix { $0.isNumber }) }
     static func done(_ night: Bool) -> String { night ? "到了夜" : "到了日" }
     static func swap(_ night: Bool) -> String { night ? "換路線夜" : "換路線日" }
     /// 算路線超過 1 秒：換成「換路線中」
@@ -723,7 +730,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
     /// 下一個沒在用的編號
     private func number() -> UInt16 {
         if taken.count > Int(Self.top) * 4 / 5 { taken = Set(store.values.map(\.file)) }
-        for _ in 0..<Int(Self.top) { fileNo = fileNo >= Self.top ? 1 : fileNo + 1; if !taken.contains(fileNo) { break } }
+        for _ in 0..<Int(Self.top) { if fileNo >= Self.top { log("🔁 圖片編號用完一輪，從 1 重新用") }; fileNo = fileNo >= Self.top ? 1 : fileNo + 1; if !taken.contains(fileNo) { break } }
         return fileNo
     }
 

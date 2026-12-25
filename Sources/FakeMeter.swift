@@ -11,6 +11,7 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
     var plugged = true, key = true
     var answers: [Int] = []                 // 每次詢問怎麼按：0 同意、15 不同意、10 沒按；用完都算同意
     var delay = 1.0
+    var rate = 60000.0                      // 傳圖每秒幾個 byte；12/24 實車大約 52 KB
     var refuse = 0                          // 接下來有幾次「第 2 段」故意不收
     var cut = false                         // 下一張大圖傳到一半就熄火
     var sticky = false                      // 斷線後還記著舊任務，不讓新的進來
@@ -275,7 +276,7 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
             s.seq = q; s.data.append(p.dropFirst(6)); pending[ft] = s
             if cut, s.data.count < s.size { cut = false; turnKey(false) }
             var d = st(0); d.le(UInt16(task)); d.le(UInt16(ft)); d.le(UInt16(q)); d.le(UInt32(p.count - 6)); d.le(UInt32(s.data.count))
-            DispatchQueue.main.asyncAfter(deadline: .now() + Double(p.count) / 60000) { MainActor.assumeIsolated { reply(d) } }   // 藍牙大約每秒 60 KB
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(p.count) / rate) { MainActor.assumeIsolated { reply(d) } }   // 藍牙大約每秒 60 KB
         default: fail("沒看過的指令 \(cmd)")
         }
     }
