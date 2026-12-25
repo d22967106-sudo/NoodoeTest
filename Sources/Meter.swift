@@ -571,7 +571,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
     /// 問儀表能不能開始導航；使用者按「同意」回 0，按「不同意」回 15，沒按回 10，沒回覆回 -1
     private func ask() async -> Int {
         send(2, 2, phone(gps: 0x19))
-        openData()
+        for i in 0..<3 where dat == nil && ctl != nil { if i > 0 { await nap(1) }; openData() }      // 傳圖通道要先開好才問，偶爾開不起來就再試
         task = task >= 30000 ? 1 : task + 1
         tally.asks += 1
         let id = Int(task), t = Date()
