@@ -498,6 +498,7 @@ struct AboutView: View {
             card {
                 item("版本", "NoodoeTest \(appVersion)")
                 if case .ready(let s) = d.state { item("圖檔日期", s) }
+                if let n = Signed.days { item("簽名到期", "\(Signed.date)（剩 \(max(0, Int(n))) 天）") }
                 Button("更新圖檔（最多約 165 MB）") { dismiss(); Task { await d.download() } }.buttonStyle(TeaFill(wide: true)).padding(.top, 4)
             }
             card {
@@ -809,6 +810,7 @@ struct RouteHome: View {
             LazyVStack(alignment: .leading, spacing: 16) {
                 Text("要去哪裡？").font(.title2.bold()).foregroundStyle(Tea.ink)
                 Button { sheet = .to } label: { Label("選目的地", systemImage: "magnifyingglass") }.buttonStyle(TeaFill(wide: true))
+                if let s = Signed.warning { TeaNote(text: s, icon: "clock.badge.exclamationmark") }
                 if !p.trips.isEmpty {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("我的行程").font(.footnote.weight(.semibold)).foregroundStyle(Tea.sub)

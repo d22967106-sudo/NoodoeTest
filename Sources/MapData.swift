@@ -180,3 +180,34 @@ enum Gunzip {
         guard n == size, hex == sha256 else { throw Err("檔案檢查碼不對，請再下載一次") }
     }
 }
+
+/// 免費簽名 7 天到期，到期後 App 打不開，長途前要先重裝
+enum Signed {
+    static let until: Date? = {
+        #if targetEnvironment(simulator)
+        if let x = SelfTest.env["NT_SIGN"], let n = Double(x) { return Date(timeIntervalSinceNow: n * 86400) }
+        #endif
+        guard let p = Bundle.main.path(forResource: "embedded", ofType: "mobileprovision"), let d = FileManager.default.contents(atPath: p),
+              let a = d.range(of: Data("<?xml".utf8)), let b = d.range(of: Data("</plist>".utf8)), a.lowerBound < b.upperBound,
+              let x = try? PropertyListSerialization.propertyList(from: d.subdata(in: a.lowerBound..<b.upperBound), options: [], format: nil) as? [String: Any] else { return nil }
+        return x["ExpirationDate"] as? Date
+    }()
+    static var days: Double? { until.map { $0.timeIntervalSinceNow / 86400 } }
+    static var date: String {
+        guard let until else { return "" }
+        let f = DateFormatter()
+        f.dateFormat = "M/d HH:mm"
+        return f.string(from: until)
+    }
+    /// 剩不到 2 天才提醒
+    static var warning: String? {
+        guard let days, days < 2 else { return nil }
+        return "App 的簽名 \(date) 到期，到期後打不開。騎長途前先用 Sideloadly 重裝一次，不用刪 App。"
+    }
+    /// 出發時寫進紀錄：會影響背景定位和能不能打開的手機狀態
+    @MainActor static var phone: String {
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        let b = UIDevice.current.batteryLevel
+        return "🔋 電量 \(b < 0 ? "不明" : "\(Int(b * 100))%")、低耗電模式\(ProcessInfo.processInfo.isLowPowerModeEnabled ? "開" : "關")\(days.map { String(format: "、簽名剩 %.1f 天", $0) } ?? "")"
+    }
+}
