@@ -1,0 +1,14 @@
+# 只給按鈕測試用；手機版用 project.yml，不受影響
+include: [project.yml]
+targets:
+  UITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies: [{target: NoodoeTest}]
+    settings:
+      base: {PRODUCT_BUNDLE_IDENTIFIER: com.d22967106.noodoetest.uitests, GENERATE_INFOPLIST_FILE: "YES", SWIFT_VERSION: "5.0", TEST_TARGET_NAME: NoodoeTest}
+schemes:
+  Taps:
+    build: {targets: {NoodoeTest: all, UITests: [test]}}
+    test: {config: Release, targets: [UITests]}

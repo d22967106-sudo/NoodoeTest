@@ -47,6 +47,9 @@ struct Pipe { let input: InputStream, output: OutputStream, owner: AnyObject? }
         lines.append(l)
         if lines.count > 5000 { lines.removeFirst(1000) }
         try? file?.write(contentsOf: Data((l + "\n").utf8))
+        #if targetEnvironment(simulator)
+        if let o = SelfTest.env["NT_OUT"] { SelfTest.tee(l, o + "/app.txt") }
+        #endif
     }
     var text: String { Self.brief((try? String(contentsOf: Self.now, encoding: .utf8)) ?? lines.joined(separator: "\n")) }
     var last: String { Self.brief((try? String(contentsOf: Self.old, encoding: .utf8)) ?? "") }

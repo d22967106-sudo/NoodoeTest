@@ -974,6 +974,10 @@ struct RouteHome: View {
     #if targetEnvironment(simulator)
     /// 走過每個畫面，每張等 GitHub 拍完截圖再換下一張
     private func simulate() async {
+        if SelfTest.env["NT_FAKE"] != nil {      // 按鈕測試：接上假儀表，其他照平常
+            let m = FakeMeter.shared
+            m.meter = nav.meter; m.key = true; m.plugged = true
+        }
         guard SelfTest.env["NT_DIR"] != nil else { return }
         func nap(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1e9)) }
         SelfTest.say(String(format: "啟動到畫面出現 %.1f 秒，其中開圖檔 %d 毫秒", SelfTest.sinceStart(), d.loadMs))

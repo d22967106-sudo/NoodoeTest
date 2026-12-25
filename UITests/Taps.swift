@@ -1,0 +1,133 @@
+// 真的去點每個按鈕：第一次打開 → 下載 → 選目的地 → 加中繼點 → 排順序 → 存行程 → 關掉重開 → 導航 → 結束
+import XCTest
+
+final class Taps: XCTestCase {
+    let app = XCUIApplication()
+    let out = ProcessInfo.processInfo.environment["NT_OUT"] ?? "/tmp/ui"
+    var bad = 0, shots = 0
+
+    override func setUp() { continueAfterFailure = true }
+    func say(_ s: String) {
+        let l = "T| \(s)\n"
+        print(l, terminator: "")
+        if let h = FileHandle(forWritingAtPath: out + "/log.txt") { h.seekToEndOfFile(); h.write(l.data(using: .utf8)!); try? h.close() }
+    }
+    func shot(_ n: String) {
+        shots += 1
+        try? app.screenshot().image.jpegData(compressionQuality: 0.5)?.write(to: URL(fileURLWithPath: out + String(format: "/%02d%@.jpg", shots, n)))
+    }
+    func check(_ ok: Bool, _ s: String) {
+        say("\(ok ? "◯" : "✗") \(s)")
+        if ok { return }
+        bad += 1
+        shot("x")
+        func labels(_ q: XCUIElementQuery) -> String { q.allElementsBoundByIndex.prefix(40).map { "[" + $0.label.prefix(40) + "]" }.joined() }
+        say("　按鈕：\(labels(app.buttons))"); say("　文字：\(labels(app.staticTexts))")
+    }
+    func has(_ s: String, _ t: Double = 15) -> Bool { any(s).waitForExistence(timeout: t) }
+    /// 名字剛好或開頭是 s 的按鈕，沒有就找文字
+    func any(_ s: String) -> XCUIElement {
+        let p = NSPredicate(format: "label BEGINSWITH %@", s)
+        return app.descendants(matching: .any).matching(p).firstMatch
+    }
+    func button(_ s: String) -> XCUIElement { app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", s)).firstMatch }
+    @discardableResult func tap(_ s: String, _ e: XCUIElement? = nil, wait: Double = 20) -> Bool {
+        let b = e ?? button(s)
+        guard b.waitForExistence(timeout: wait) else { check(false, "找不到「\(s)」"); return false }
+        if b.isHittable { b.tap() } else { b.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap(); say("　「\(s)」被擋住，改點座標") }
+        say("◯ 點「\(s)」")
+        return true
+    }
+    /// 搜尋頁：打字、選第一筆開頭是 want 的
+    func search(_ q: String, _ want: String) {
+        let f = app.textFields.firstMatch
+        guard f.waitForExistence(timeout: 15) else { check(false, "搜尋頁沒有輸入框"); return }
+        f.tap(); f.typeText(q)
+        let r = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ AND label CONTAINS %@", want, "公")).firstMatch   // 有距離的才是地點，不是建議字
+        guard r.waitForExistence(timeout: 25) else { check(false, "搜「\(q)」沒有「\(want)」"); return }
+        shot("搜尋"); say("◯ 搜「\(q)」：\(r.label.prefix(60))")
+        r.tap()
+    }
+    func start(_ extra: [String: String] = [:]) {
+        app.launchArguments = ["-AppleLanguages", "(zh-Hant-TW)", "-AppleLocale", "zh_TW"]
+        app.launchEnvironment = ["NT_FAKE": "1", "NT_OUT": out].merging(extra) { $1 }
+        app.launch()
+    }
+
+    func test1Trip() {
+        start()
+        let sb = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        func allow() {
+            let a = sb.alerts.firstMatch
+            guard a.waitForExistence(timeout: 6) else { return }
+            let b = a.buttons.matching(NSPredicate(format: "label CONTAINS %@ OR label CONTAINS %@", "期間", "While Using")).firstMatch
+            say("系統問：\(a.label.prefix(60))"); if b.exists { b.tap() } else { a.buttons.element(boundBy: 0).tap() }
+        }
+        if has("先下載台灣圖檔", 30) { tap("下載", app.buttons["下載"]) }
+        allow()
+        check(button("選目的地").waitForExistence(timeout: 420), "圖檔下載好，進到首頁"); allow(); shot("首頁")
+        // 目的地
+        tap("選目的地", app.buttons.matching(identifier: "選目的地").allElementsBoundByIndex.last); search("虎尾車站", "虎尾")
+        check(button("開始導航").waitForExistence(timeout: 40), "路線算好"); shot("路線")
+        // 中繼點
+        tap("加中繼點"); search("大甲鎮瀾宮", "大甲鎮瀾宮"); check(button("再加").waitForExistence(timeout: 40), "加了第 1 個中繼點")
+        tap("再加"); search("後龍車站", "後龍"); sleep(4)
+        tap("再加"); search("通霄車站", "通霄"); sleep(4)
+        check(app.buttons["刪除中繼點"].firstMatch.exists && app.buttons.matching(identifier: "刪除中繼點").count == 3, "面板列出 3 個中繼點（\(app.buttons.matching(identifier: "刪除中繼點").count)）"); shot("三個中繼點")
+        // 排順序：大甲、後龍、通霄 → 後龍、通霄、大甲
+        tap("排順序"); sleep(2); shot("排順序前")
+        let grips = app.buttons.matching(NSPredicate(format: "label CONTAINS %@ OR label CONTAINS[c] %@ OR label CONTAINS %@", "重新排序", "Reorder", "重新排列"))
+        say("　拖曳把手 \(grips.count) 個：\(grips.allElementsBoundByIndex.map(\.label))")
+        func order() -> [String] { app.cells.allElementsBoundByIndex.compactMap { c in c.staticTexts.allElementsBoundByIndex.map(\.label).first { !$0.isEmpty && Int($0) == nil } } }
+        let o0 = order()
+        if grips.count >= 3 { grips.element(boundBy: 0).press(forDuration: 0.6, thenDragTo: grips.element(boundBy: 2)); sleep(2) }
+        let o1 = order(); shot("排順序後")
+        check(o1.count == o0.count && o1 != o0, "拖曳改順序：\(o0) → \(o1)")
+        tap("停靠"); check(button("只經過").waitForExistence(timeout: 5), "停靠改成只經過")
+        tap("完成", app.buttons["完成"]); check(button("開始導航").waitForExistence(timeout: 40), "排好以後路線重新算好"); sleep(3); shot("排好")
+        // 存行程
+        tap("存成行程"); let a = app.alerts.firstMatch
+        check(a.waitForExistence(timeout: 8), "跳出取名字"); a.textFields.firstMatch.tap(); a.textFields.firstMatch.typeText("環島第 1 天"); shot("取名字")
+        a.buttons["儲存"].tap(); sleep(2); check(!button("存成行程").exists, "存好以後不再顯示「存成行程」"); shot("存好")
+        // 關掉重開
+        app.terminate(); start()
+        check(button("環島第 1 天").waitForExistence(timeout: 60), "關掉 App 再打開，行程還在"); shot("重開")
+        tap("環島第 1 天"); check(button("從頭開始").waitForExistence(timeout: 8), "行程頁"); shot("行程頁")
+        tap("從頭開始"); check(button("開始導航").waitForExistence(timeout: 40), "從行程算好路線")
+        check(app.buttons.matching(identifier: "刪除中繼點").count == 3, "行程帶回 3 個中繼點")
+        // 導航
+        tap("開始導航"); check(has("儀表導航中", 60), "儀表導航中"); shot("導航")
+        tap("跳過"); tap("跳過這個中繼點"); sleep(4); check(has("儀表導航中", 20), "跳過中繼點以後還在導航"); shot("跳過後")
+        tap("結束導航"); sleep(1); shot("問要不要結束")
+        let ends = app.buttons.matching(NSPredicate(format: "label == %@", "結束導航")); tap("確定結束導航", ends.element(boundBy: max(0, ends.count - 1)))
+        sleep(8); shot("結束後")
+        if button("完成").exists { tap("完成", app.buttons["完成"]) }
+        check(button("開始導航").waitForExistence(timeout: 60) || button("選目的地").exists, "結束後回到首頁或路線"); shot("回來")
+        // 其他頁
+        tap("儀表", app.tabBars.buttons["儀表"]); check(has("已連線", 20), "儀表分頁顯示已連線"); tap("複製這次"); check(button("已複製").waitForExistence(timeout: 3), "紀錄複製好"); shot("儀表頁")
+        tap("路線", app.tabBars.buttons["路線"]); sleep(1)
+        let gear = app.buttons.matching(NSPredicate(format: "identifier CONTAINS %@ OR label CONTAINS %@", "gearshape", "設定")).firstMatch
+        tap("齒輪", gear); check(has("NoodoeTest", 5) || has("版本", 5), "設定頁有版本"); shot("設定"); tap("完成", app.buttons["完成"])
+        if button("模擬行駛").waitForExistence(timeout: 20) {
+            tap("模擬行駛"); check(has("儀表導航中", 60), "模擬行駛：儀表導航中"); tap("4 倍"); sleep(10); tap("暫停"); check(button("繼續").waitForExistence(timeout: 5), "暫停"); shot("模擬")
+            tap("結束導航"); sleep(1); let e = app.buttons.matching(NSPredicate(format: "label == %@", "結束導航")); tap("確定結束導航", e.element(boundBy: max(0, e.count - 1))); sleep(8)
+        } else { check(false, "結束後沒有路線可以模擬") }
+        say("點按鈕：✗ \(bad) 個"); XCTAssertEqual(bad, 0)
+    }
+
+    /// 用系統的定位（不是測試塞進去的）騎一小段到目的地，會自己結束
+    func test2Ride() {
+        start()
+        check(button("選目的地").waitForExistence(timeout: 60), "首頁")
+        if app.buttons["清除"].exists { app.buttons["清除"].tap() }
+        tap("選目的地", app.buttons.matching(identifier: "選目的地").allElementsBoundByIndex.last); search("輔仁大學", "輔仁大學")
+        check(button("開始導航").waitForExistence(timeout: 40), "路線算好")
+        tap("開始導航"); check(has("儀表導航中", 60), "儀表導航中")
+        FileManager.default.createFile(atPath: out + "/go", contents: nil)      // 外面的腳本開始餵定位
+        let t = Date()
+        check(has("到了", 900), "自己騎到目的地，跑了 \(Int(-t.timeIntervalSinceNow)) 秒"); shot("到了")
+        tap("完成", app.buttons["完成"]); check(button("選目的地").waitForExistence(timeout: 30), "回到首頁")
+        tap("儀表", app.tabBars.buttons["儀表"]); shot("紀錄")
+        say("騎一小段：✗ \(bad) 個"); XCTAssertEqual(bad, 0)
+    }
+}

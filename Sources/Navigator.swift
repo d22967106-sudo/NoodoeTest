@@ -99,6 +99,9 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         todo = r.vias.map(\.place); stopsAll = skipped + todo.filter(\.stop).count; passedAt = 0; beside = false; redo = false
         spare = nil; spareFor = ""; lit = false; skyAt = 0; turning = false; base = nil; awake = 0; goneAt = nil
         use(Track(r, before: skipped))
+        #if targetEnvironment(simulator)
+        if !sim, let o = SelfTest.env["NT_OUT"] { try? r.line.map { "\($0.latitude),\($0.longitude)" }.joined(separator: "\n").appending("\n").write(toFile: o + "/line.txt", atomically: true, encoding: .utf8) }
+        #endif
         drive = sim ? Drive(track!) : nil
         meter.log("▶️ \(sim ? "模擬行駛" : "開始導航")：\(kmText(r.km))、\(r.turnCount) 個轉彎、中繼點 \(r.vias.count) 個、路線圖 \(Int(Self.early)) 公尺前顯示、畫圖資料 \(DrawData.shared.ready ? "有" : "沒有")")
         // 模擬時也開定位，鎖螢幕 App 才會繼續跑（0.8.2 實測）

@@ -75,6 +75,11 @@ enum SelfTest {
     }
 
     static func mem() -> Int { Navigator.mem() }
+    static func tee(_ s: String, _ path: String) {
+        if !FileManager.default.fileExists(atPath: path) { FileManager.default.createFile(atPath: path, contents: nil) }
+        guard let h = FileHandle(forWritingAtPath: path) else { return }
+        h.seekToEndOfFile(); h.write(Data((s + "\n").utf8)); try? h.close()
+    }
 
     @MainActor static func run(_ d: MapData) async {
         guard let dir = env["NT_DIR"] else { return }

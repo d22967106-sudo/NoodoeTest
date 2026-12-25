@@ -1,0 +1,18 @@
+# 真的去點 App 的按鈕，再用系統定位騎一小段
+name: ui
+on:
+  workflow_dispatch:
+    inputs:
+      os: {description: 機器，例如 macos-15, required: false}
+      test: {description: 只跑哪個，例如 test2Ride, required: false}
+jobs:
+  ui:
+    runs-on: ${{ inputs.os || 'macos-15-intel' }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          cd "$RUNNER_TEMP"; curl -fsSL -o x.zip https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip && unzip -q x.zip && echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
+      - run: xcodegen generate --spec uitest.yml
+      - env: {TEST: '${{ inputs.test }}'}
+        run: bash .github/ui.sh
