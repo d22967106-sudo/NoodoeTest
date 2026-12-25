@@ -79,12 +79,12 @@ final class Taps: XCTestCase {
         app.launch()
     }
 
+    func allow() {
+            let a = sb.alerts.firstMatch
+            guard a.waitForExistence(timeout: 6) else { return }
     func test1Trip() {
         start()
         let sb = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        func allow() {
-            let a = sb.alerts.firstMatch
-            guard a.waitForExistence(timeout: 6) else { return }
             let b = a.buttons.matching(NSPredicate(format: "label CONTAINS %@ OR label CONTAINS %@", "期間", "While Using")).firstMatch
             say("系統問：\(a.label.prefix(60))"); if b.exists { b.tap() } else { a.buttons.element(boundBy: 0).tap() }
         }
