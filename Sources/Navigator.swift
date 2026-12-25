@@ -126,7 +126,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         }
     }
 
-    private func use(_ t: Track) { track = t; f = Follower(t) }
+    private func use(_ t: Track) { track = t; f = Follower(t, drift: f?.drift ?? 25) }
 
     // MARK: 中繼點
     /// 不去下一個中繼點了，直接從現在的位置重算
@@ -244,7 +244,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
     /// 換上新路線
     private func adopt(_ n: Track, _ x: Fix) {
         if let g = f { passed += g.now(clock()) }
-        var g = Follower(n)
+        var g = Follower(n, drift: f?.drift ?? 25)
         _ = g.feed(x)
         f = g; track = n; picKey = ""; halt = nil; fails = 0; spare = nil; spareFor = ""
         if drive != nil { drive = Drive(n) }
@@ -273,7 +273,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         guard let s = spare, let track, s.of == track.no, parkAt == nil, !rerouting, clock() >= nextReroute, let c = x.course, abs(Router.diff(c, s.h)) < 40 else { return false }
         let p = track.point(track.turns[s.turn].s), far = Router.km(p, x.at) * 1000
         guard far < 130, far < 15 || abs(Router.diff(Router.bearing(p, x.at), s.h)) < 45 else { return false }
-        var g = Follower(s.track)
+        var g = Follower(s.track, drift: f?.drift ?? 25)
         guard g.feed(x) != .off, g.gap < 30 else { return false }
         strays += 1; rerouteAt = clock(); nextReroute = clock() + 3
         #if targetEnvironment(simulator)
@@ -325,7 +325,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         Task {
             let r = await Task.detached(priority: .utility) { Router.shared.closer(x.at, to.at, heading: h, speed: x.speed, strays: k).map { Track($0) } }.value
             guard on, !done, !rerouting, let r, let y = lastFix, let g = f, track === t, t.turns[0].s - g.pos > 40 else { return }
-            var q = Follower(r)
+            var q = Follower(r, drift: g.drift)
             guard q.feed(y) != .off, q.gap < 25 else { return }
             meter.log("🔀 目的地的另一側比較快到，換過去")
             adopt(r, y); tick()

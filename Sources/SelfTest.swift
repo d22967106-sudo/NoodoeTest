@@ -570,6 +570,55 @@ enum SelfTest {
         }
     }
 
+    /// 連線不正常：剛轉 ON 一直斷、開了通道沒資料、悄悄斷線、重連沒通知、沒按同意
+    @MainActor static func link(_ v: Navigator) async {
+        let a = CLLocationCoordinate2D(latitude: 25.036, longitude: 121.45), goal = Place(name: "林口", detail: "", lat: 25.0777, lon: 121.3917)
+        guard let r = try? Router.shared.route(a, goal.at, via: []) else { say("✗ 算不出路線"); return }
+        let m = FakeMeter.shared, k = v.meter, t = Track(r)
+        m.meter = k; m.answers = []; m.key = true; feeding = true
+        var s = 0.0
+        /// 一邊騎一邊等，回幾秒做到；沒做到回 nil
+        func ride(_ most: Double, _ ok: () -> Bool) async -> Double? {
+            let t0 = Date()
+            while -t0.timeIntervalSinceNow < most {
+                if ok() { return -t0.timeIntervalSinceNow }
+                s = min(t.total - 200, s + 9)
+                v.got(Fix(at: t.point(s), acc: 6, speed: 9, course: t.heading(s - 4, s + 4), time: Date().timeIntervalSinceReferenceDate)); await nap(1)
+            }
+            return nil
+        }
+        func say2(_ n: String, _ x: Double?, _ most: Double, _ more: String = "") { say("\((x ?? 999) <= most ? "◯" : "✗") \(n)：\(x.map { String(format: "%.0f 秒接上", $0) } ?? "沒接上，\(k.phase.text)")\(more)") }
+        // 照 12/24 實車：連上以後通道開了又被關，8 次
+        m.plugged = false; m.boot = [2.2, 1.9, 1.5, 1.3, 1.1, 0.8, 0.5, 1.2]; m.delay = 2.2
+        v.start(r, goal, sim: false)
+        _ = await ride(5) { false }
+        m.plug(true); let n0 = m.asks
+        say2("剛轉 ON 通道斷 8 次", await ride(90) { k.phase == .running }, 70, "，詢問 \(m.asks - n0) 次")
+        _ = await ride(12) { false }
+        let o = m.opens; m.freeze()
+        _ = await ride(3) { false }
+        say2("悄悄斷線，系統沒通知", await ride(120) { m.opens > o && k.phase == .running }, 75)
+        _ = await ride(25) { false }
+        let o2 = m.opens; m.swapLink()
+        say2("悄悄斷線又連上，只有編號換了", await ride(120) { m.opens > o2 && k.phase == .running }, 40)
+        _ = await ride(12) { false }
+        m.deaf = 3; m.plug(false); _ = await ride(4) { false }; m.plug(true)
+        say2("重連後開了通道卻收不到資料 3 次", await ride(120) { k.phase == .running }, 60)
+        _ = await ride(12) { false }
+        m.answers = [10, 10, 0]; m.plug(false); _ = await ride(4) { false }; m.plug(true)
+        say2("騎車中重連，前兩次沒按到同意", await ride(150) { k.phase == .running }, 60)
+        // 熄火很久，藍牙斷了，發動再接回
+        _ = await ride(12) { false }
+        m.turnKey(false); await nap(6); m.plug(false); await nap(20); m.boot = [1.5, 1.0, 0.6]; m.key = true; m.plug(true)
+        say2("熄火、斷線、再發動（通道又斷 3 次）", await ride(90) { k.phase == .running }, 50)
+        _ = await ride(40) { false }
+        say("\(k.phase == .running ? "◯" : "✗") 之後 40 秒都沒有亂斷：\(k.phase.text)；一共開通道 \(m.opens) 次、詢問 \(m.asks) 次")
+        m.report("連線")
+        v.stop(); _ = await until(30, "收尾") { k.phase == .idle && m.clean }
+        say("App 紀錄：" + k.book.lines.filter { $0.contains("關閉通道") || $0.contains("⚠️") }.suffix(24).map { String($0.dropFirst(0).prefix(70)) }.joined(separator: "⏎"))
+        v.close(); await nap(2); m.delay = 1; feeding = false
+    }
+
     /// 導航頁開得起來、結束後關得掉，關掉以後回到首頁
     @MainActor static func cover(_ v: Navigator) async {
         func shown() -> Bool { UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow?.rootViewController?.presentedViewController }.first != nil }

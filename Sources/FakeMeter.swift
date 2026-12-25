@@ -53,6 +53,15 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
     private final class Side { let i: InputStream, o: OutputStream; var rx = Data(), tx = Data(); init(_ i: InputStream, _ o: OutputStream) { self.i = i; self.o = o } }
     private var side: [String: Side] = [:]
 
+    // 連線不正常的情況
+    var deaf = 0                            // 接下來有幾次開了通道卻完全不回應
+    var boot: [Double] = []                 // 剛轉 ON：開了通道以後幾秒就關掉（實車 12/24 連續 8 次）
+    private(set) var link: Int? = 1, opens = 0
+    private var mute = false
+    /// 藍牙悄悄斷掉：通道看起來還開著，什麼都不回，系統也沒通知
+    func freeze() { mute = true }
+    /// 悄悄斷線又連上，系統沒通知 App，只有連線編號換了
+    func swapLink() { mute = true; link = (link ?? 0) + 1 }
     var info: String? { plugged ? "假儀表／模擬" : nil }
     var clean: Bool { !live && files.isEmpty && side["sunray.data"] == nil }
     var stored: Int { files.count }
@@ -69,7 +78,11 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
         let s = Side(bi, bo)
         for x in [bi as Stream, bo as Stream] { x.delegate = self; x.schedule(in: .main, forMode: .common); x.open() }
         side[proto] = s
-        if proto == "sunray.control" { probed = false }
+        if proto == "sunray.control" {
+            probed = false; opens += 1; mute = deaf > 0
+            if deaf > 0 { deaf -= 1 }
+            if !boot.isEmpty { let t = boot.removeFirst(); DispatchQueue.main.asyncAfter(deadline: .now() + t) { [weak self, weak s] in MainActor.assumeIsolated { if let self, let s, self.side[proto] === s { self.shut(proto) } } } }
+        }
         return Pipe(input: ai, output: ao, owner: nil)
     }
     private func shut(_ p: String) {
@@ -82,6 +95,7 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
     func drive(_ on: Bool) { notify(194, Data([on ? 1 : 0])); if on, page != 1 { page = 1; pageNote() } }
     func plug(_ on: Bool) {
         plugged = on
+        if on { link = (link ?? 0) + 1 }
         if !on { shut("sunray.data"); shut("sunray.control"); pending = [:]; shown = []; if !sticky { live = false; files = [:] } }
         meter?.plugged(on)
     }
@@ -101,7 +115,7 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
         if e == .hasBytesAvailable {
             var b = [UInt8](repeating: 0, count: 4096)
             while x.i.hasBytesAvailable { let n = x.i.read(&b, maxLength: b.count); if n <= 0 { break }; x.rx.append(b, count: n) }
-            eat(name, x)
+            if mute { x.rx = Data() } else { eat(name, x) }
         } else if e == .hasSpaceAvailable { flush(x) } else if e == .endEncountered { shut(name) }
     }
     private func flush(_ x: Side) {

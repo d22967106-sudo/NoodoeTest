@@ -16,12 +16,14 @@ extension Data {
 struct Pipe { let input: InputStream, output: OutputStream, owner: AnyObject? }
 @MainActor protocol MeterPort: AnyObject {
     var info: String? { get }              // 連著的儀表；沒連上是 nil
+    var link: Int? { get }                 // 這次連線的編號，斷線再連上會換一個
     func open(_ proto: String) -> Pipe?
 }
 
 @MainActor final class RealPort: MeterPort {
     private func find(_ p: String) -> EAAccessory? { EAAccessoryManager.shared().connectedAccessories.first { $0.protocolStrings.contains(p) } }
     var info: String? { find("sunray.control").map { "\($0.name)／\($0.modelNumber)／韌體 \($0.firmwareRevision)" } }
+    var link: Int? { find("sunray.control")?.connectionID }
     func open(_ proto: String) -> Pipe? {
         guard let a = find(proto), let s = EASession(accessory: a, forProtocol: proto), let i = s.inputStream, let o = s.outputStream else { return nil }
         return Pipe(input: i, output: o, owner: s)
@@ -115,6 +117,8 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
     private var inbox: [ObjectIdentifier: Data] = [:]
     private var waiters: [UInt8: (id: Int, ok: (Data) -> Bool, done: (Data?) -> Void)] = [:]
     private var seq = 0, rx = 0, offs = 0, blocked = 0
+    private var linkID: Int?, deaf = 0                       // 開通道時的連線編號；連續幾次開了通道卻收不到資料
+    private var asked = 0, answered = 0                      // 讀騎乘狀態：連續幾次沒有任何回應、這次連線回過幾次
     var night = false                                        // 儀表用夜間顏色
     private var beat: Timer?
     private var wanted = false, again = false, loop: Task<Void, Never>?
@@ -146,7 +150,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
     var forgotten: Bool { refused > 1 && phase == .running }
     var still = false                                        // 車子停著，由導航每秒更新
     private var reopened = Date.distantPast
-    private struct Tally { var ok = 0, bad = 0, again = 0, idle = 0.0, asks = 0, lost = 0, navs = 0 }
+    private struct Tally { var ok = 0, bad = 0, again = 0, idle = 0.0, asks = 0, lost = 0, navs = 0, dead = 0 }
     private var tally = Tally()                              // 整趟的統計，結束時寫進紀錄
     private var bad: [String: (n: Int, until: Date)] = [:]
     private var sending = false, told = false
@@ -187,7 +191,14 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
     // MARK: 連線
     func plugged(_ on: Bool) {
         log(on ? "🔌 儀表連上手機" : "🔌 儀表斷線")
-        if !on, ctl != nil { close("配件斷線") }
+        if !on, ctl != nil { close("配件斷線") } else { stale() }
+    }
+    /// App 在背景時系統偶爾漏掉斷線通知，通道看起來還開著，其實已經沒用了：連線編號換了，或讀騎乘狀態一直沒回應，就關掉重連
+    private func stale() {
+        guard ctl != nil else { return }
+        if let n = port.link, let o = linkID, n != o { close("儀表重新連過，換新的通道"); return }
+        if asked >= 2, port.info == nil { close("儀表不見了，系統沒通知"); return }
+        if asked >= 4, answered >= 2 { tally.dead += 1; close("連續 \(asked) 次沒有回應") }
     }
 
     private func attach(_ p: Pipe) {
@@ -208,7 +219,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
             return false
         }
         blocked = 0
-        ctl = p; outC = Data()
+        ctl = p; outC = Data(); linkID = port.link; asked = 0; answered = 0
         attach(p)
         await wait(3) { p.output.streamStatus == .open && p.output.hasSpaceAvailable }
         log("✅ 開啟通道：\(i)")
@@ -284,7 +295,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
                 let n = i.read(&b, maxLength: b.count)
                 if n <= 0 { break }
                 inbox[id, default: Data()].append(b, count: n)
-                rx += n
+                rx += n; asked = 0
             }
             parse(id)
         case .errorOccurred, .endEncountered:
@@ -328,6 +339,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
             log("⚠️ 儀表太晚才同意，結束任務 \(p.u16(2))")
             send(10, 2, deal(3, p.u16(2)))
         case 12 where p.count >= 3 && p.u16(0) == 0:
+            answered += 1
             if p[2] != 0 { key = true; offs = 0 } else { offs += 1; if offs >= 2 || key == nil { key = false } }
         default:
             if attr & 8 == 0 {
@@ -396,7 +408,13 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         if ctl != nil { send(2, 2, phone()); log("✅ 已送出校時"); await nap(1); return }
         if wanted { return }   // 導航中會自己連
         guard port.info != nil else { log("❌ 找不到儀表：鑰匙轉 ON、手機藍牙打開、官方 Noodoe App 關掉"); return }
-        if await connect() { await handshake() }
+        for _ in 0..<3 {
+            let n = rx
+            guard await connect() else { return }
+            await handshake()
+            if rx > n || ctl == nil { return }
+            close("開了通道但收不到資料，重開一次"); await nap(1)
+        }
     }
 
     /// 手動：重新連線；導航中會自動接回
@@ -448,9 +466,12 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
                 guard port.info != nil else { phase = .noMeter; await wait(1) { !wanted || port.info != nil }; continue }
                 phase = blocked > 1 ? .failed("儀表被占用，請把官方 Noodoe App 關掉（往上滑掉）") : .linking
                 await nap(1.5)   // 剛連上時會斷線又重連，等穩定
+                let n = rx
                 guard wanted, port.info != nil, await connect() else { await nap(2); continue }
                 await handshake()
                 tries = 0
+                // 通道開了卻完全收不到資料（iOS 27 有 App 遇到，重開通道就好）：關掉重開
+                if rx == n, ctl != nil, wanted { deaf += 1; close("開了通道但收不到資料，第 \(deaf) 次重開"); if deaf > 3 { await nap(3) } } else { deaf = 0 }
                 continue
             }
             if key != true, await keyState() == false {
@@ -458,7 +479,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
                 phase = .keyOff
                 while wanted, ctl != nil, key != true {   // 主要等儀表通知；怕漏掉，偶爾也問一下
                     await wait(120) { key == true || ctl == nil || !wanted }
-                    if key != true, ctl != nil, wanted { send(12, 1); await nap(1) }
+                    if key != true, ctl != nil, wanted { asked += 1; send(12, 1); await nap(2); stale() }
                 }
                 if key == true { await nap(1) }
                 again = false; tries = 0
@@ -573,7 +594,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         if navCount > 3, -lastNav.timeIntervalSinceNow > 2.5 { log(String(format: "⚠️ 更新空了 %.1f 秒", -lastNav.timeIntervalSinceNow)) }
         nav(g.dist, g.icon, g)
         lastNav = Date()
-        if -lastRide.timeIntervalSinceNow > 10 { lastRide = Date(); send(12, 1) }   // 照官方，每 10 秒讀一次騎乘狀態
+        if -lastRide.timeIntervalSinceNow > 10 { lastRide = Date(); stale(); asked += 1; send(12, 1) }   // 照官方，每 10 秒讀一次騎乘狀態
     }
     /// 想用的圖還沒到就用同一類裡最近用過的，才不會閃一下空白
     func have(_ k: String) -> Bool { store[k] != nil }

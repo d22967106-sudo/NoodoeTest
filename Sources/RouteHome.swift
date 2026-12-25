@@ -1060,6 +1060,7 @@ struct RouteHome: View {
         }
         if only.contains("grow") { await SelfTest.grow(nav) }
         if only.isEmpty || only.contains("cover") { await SelfTest.cover(nav) }
+        if only.isEmpty || only.contains("link") { await SelfTest.link(nav) }
         if let long { FakeMeter.shared.meter = nav.meter; await SelfTest.marathon(nav, Double(long.split(separator: "=").last ?? "") ?? 3) }
         if part("ignore") { SelfTest.feeding = true; await SelfTest.ignore(nav) }
         if part("park") {
