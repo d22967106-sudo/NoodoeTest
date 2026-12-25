@@ -643,10 +643,15 @@ struct RouteHome: View {
     @State private var pickAt: (() -> CLLocationCoordinate2D?)?
     private static let follow: MapCameraPosition = .userLocation(fallback: .region(MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: 23.75, longitude: 120.95), span: MKCoordinateSpan(latitudeDelta: 3.8, longitudeDelta: 2.6))))
     private let head: CGFloat = 108            // 上方卡片的高度
+    #if targetEnvironment(simulator)
+    private var quiet: Bool { SelfTest.noMap }      // 長時間測試：Intel 模擬器畫首頁地圖會卡一分鐘，先不畫
+    #else
+    private let quiet = false
+    #endif
 
     var body: some View {
         Group {
-            if hidden { Tea.page } else if d.ready { main } else { DownloadView(d: d) }
+            if hidden || quiet { Tea.page } else if d.ready { main } else { DownloadView(d: d) }
         }
         .onReceive(nav.$on) { on in   // 導航時收掉後面的地圖，省電省記憶體
             if !on, hidden, !nav.sim, !nav.done { p.again(nav.todo) }

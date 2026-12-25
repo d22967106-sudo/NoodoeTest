@@ -146,7 +146,7 @@ enum SelfTest {
     }
 
     // MARK: 第 3 步：畫圖、跟路線、假儀表
-    static var feeding = false
+    static var feeding = false, noMap = false
     static func save(_ n: String, _ d: Data) { try? d.write(to: URL(fileURLWithPath: (env["NT_DIR"] ?? "/tmp") + "/out_\(n).jpg")) }
     static func track(_ a: Double, _ b: Double, _ c: Double, _ d: Double) -> Track? {
         (try? Router.shared.route(.init(latitude: a, longitude: b), .init(latitude: c, longitude: d))).map { Track($0) }
@@ -667,7 +667,8 @@ enum SelfTest {
         func u(_ a: Double, _ b: Double) -> Double { a + (b - a) * z.next() }
         let C: [(String, Double, Double)] = [("新莊", 25.036, 121.45), ("新莊", 25.036, 121.45), ("新莊", 25.036, 121.45), ("板橋", 25.012, 121.462), ("三重", 25.062, 121.488), ("台北", 25.045, 121.525), ("內湖", 25.078, 121.575), ("桃園", 24.99, 121.31), ("台中", 24.15, 120.67), ("虎尾", 23.708, 120.432), ("台南", 22.995, 120.205), ("高雄", 22.63, 120.31)]
         var trips = 0, good = 0, km = 0.0, wrong = 0, late: [Double] = [], gapS: [Double] = [], back: [Double] = [], cuts = 0, bare = 0, base = 0, errs = 0
-        m.meter = k; feeding = true
+        m.meter = k; feeding = true; noMap = true
+        var did: [String: Int] = [:]
         while -t0.timeIntervalSinceNow < hours * 3600 {
             let c = C[Int(z.next() * Double(C.count) * 0.999)], a = Router.move(.init(latitude: c.1, longitude: c.2), u(0, 360), u(100, 2500)), b = Router.move(a, u(0, 360), u(1200, 4000))
             guard let r = try? Router.shared.route(a, b, via: []), r.km > 1, r.km < 9 else { continue }
@@ -682,7 +683,7 @@ enum SelfTest {
             guard var cur = v.road else { say("✗ 第 \(trips) 趟開不起來"); break }
             y.follow(cur, 0)
             let plugAt = Int(u(2, 15)), end = u(5, 110)
-            var n = 0, dev: Int?, cutAt = Int(u(100, 420)), downAt: Int?, upAt: Int?, slowAt: Date?, key = true, keyAt: Int?, over = false, going = false, lastPos = 0.0, lines = k.book.lines.count
+            var n = 0, dev: Int?, cutAt = Int(u(100, 420)), downAt: Int?, upAt: Int?, slowAt: Date?, key = true, keyAt: Int?, over = false, going = false, tagged = "", lastPos = 0.0, lines = k.book.lines.count
             while !v.done, n < 2400 {
                 n += 1
                 if n == plugAt { m.plug(true); slowAt = Date() }
@@ -690,6 +691,8 @@ enum SelfTest {
                 await nap(1)
                 guard let app = v.road else { break }
                 let me = y.at(y.q)
+                if y.own, y.n > 1, y.react == nil, y.q <= y.v + 0.1 { did[y.why, default: 0] += 1 }
+                if y.wait > 0, y.v == 0, y.tag != tagged { did[y.tag, default: 0] += 1 }; tagged = y.tag
                 if app !== cur {
                     let l = k.book.lines.dropFirst(lines), soft = l.contains { $0.contains("🔀") || $0.contains("↪️") }
                     if y.own { late.append(Double(y.n - (dev ?? y.n))); y.react = y.n + Int(y.u(2, 5)) } else {
@@ -747,7 +750,8 @@ enum SelfTest {
         say(String(format: "　真的走錯 %d 次，發現 中位 %.0f、九成 %.0f、最慢 %.0f 秒；位置差 中位 %.0f、95%% %.0f 公尺", late.count, pc(late, 0.5), pc(late, 0.9), late.last ?? 0, pc(gapS, 0.5), pc(gapS, 0.95)))
         say(String(format: "　斷線 %d 次；接上到儀表導航中 %d 次：中位 %.0f、九成 %.0f、最慢 %.0f 秒", cuts, back.count, pc(back, 0.5), pc(back, 0.9), back.last ?? 0))
         say("\(bare == 0 ? "◯" : "✗") 原廠畫面 \(bare) 次；\(base == 0 ? "◯" : "✗") 日夜混圖 \(base) 次；\(errs == 0 ? "◯" : "✗") 封包錯誤 \(errs) 次")
-        m.plugged = true; m.delay = 1; feeding = false
+        say("　做過的事：\(did.sorted { $0.value > $1.value }.map { "\($0.key) \($0.value)" }.joined(separator: "、"))")
+        m.plugged = true; m.delay = 1; feeding = false; noMap = false
     }
 
     /// 連線不正常：剛轉 ON 一直斷、開了通道沒資料、悄悄斷線、重連沒通知、沒按同意
