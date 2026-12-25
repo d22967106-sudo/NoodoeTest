@@ -236,8 +236,12 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         Task { @MainActor in if self.on { self.meter.log("⚠️ 定位：\(s)") } }
     }
 
-    func got(_ x: Fix) {
-        guard on, !done, f != nil, clock() - x.time < 10 else { return }
+    func got(_ raw: Fix) {
+        guard on, !done, f != nil, clock() - raw.time < 10 else { return }
+        var x = raw
+        if x.speed < 0, drive == nil {      // iPhone 沒給速度：儀表有接著就用儀表的
+            if let w = meter.wheel, clock() - w.at < 12 { x.speed = w.v } else if meter.phase == .keyOff || meter.moving == false { x.speed = 0 }
+        }
         wake(x)
         lastFix = x; fixes += 1
         let lost = f!.feed(x) == .off

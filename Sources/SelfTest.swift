@@ -690,7 +690,8 @@ enum SelfTest {
             v.start(r, goal, sim: false)
             guard var cur = v.road else { say("✗ 第 \(trips) 趟開不起來"); break }
             y.follow(cur, 0)
-            let plugAt = Int(u(2, 15)), end = u(5, 110)
+            let plugAt = Int(u(2, 15)), end = u(5, 110), inside = z.next() < 0.5      // inside＝停在室內，iPhone 不給速度
+            var eatAt = z.next() < 0.4 ? Int(u(90, 400)) : -1
             var n = 0, dev: Int?, cutAt = Int(u(100, 420)), downAt: Int?, upAt: Int?, slowAt: Date?, key = true, keyAt: Int?, over = false, going = false, tagged = "", lastPos = 0.0, lines = k.book.lines.count, stallAt = u(60, 200)
             while !v.done, n < 2400 {
                 n += 1
@@ -731,6 +732,19 @@ enum SelfTest {
                 }
                 if n == upAt { m.plug(true); upAt = nil; slowAt = Date() }
                 if let s = slowAt, k.phase == .running, m.plugged, n > (downAt ?? 0) + 2 { back.append(-s.timeIntervalSinceNow); slowAt = nil }
+                // 騎進地下停車場熄火吃飯：iPhone 不給速度、定位變少，1 分鐘後藍牙斷線，4 分半後回來
+                if eatAt > 0, n >= eatAt, key, m.plugged, upAt == nil, y.v > 3, !y.own {
+                    eatAt = -1; m.drive(false); going = false; m.speed = 0
+                    for i in 0..<270 {
+                        if i == 5 { m.turnKey(false) }
+                        if i == 67 { m.plug(false) }
+                        y.wait = 9; y.tag = "地下停車場吃飯"
+                        if var f = y.step(), i % 4 == 0 { f.speed = -1; f.course = nil; f.acc = 30; v.got(f) }
+                        if i == 262 { did[v.fine ? "✗ 吃飯沒進省電" : "吃飯有進省電", default: 0] += 1 }
+                        await nap(1)
+                    }
+                    y.wait = 0; m.key = true; keyAt = nil; m.plug(true); slowAt = Date(); did["地下停車場吃飯", default: 0] += 1
+                }
                 // 臨停一半會熄火
                 if y.tag == "臨停", key, y.wait == 30, y.shops % 2 == 1, m.plugged { m.turnKey(false); key = false; keyAt = n + 24 }
                 if n == keyAt { m.turnKey(true); key = true; slowAt = Date() }
@@ -740,7 +754,7 @@ enum SelfTest {
                 if !y.own, app.total - y.q < end, y.box == nil {
                     m.drive(false); y.side = y.u(5, 45); y.v = 0
                     let from = k.phase.text
-                    for i in 0..<240 where !v.done { if i == 6 { m.turnKey(false) }; stood.append(Double(i)); if i > 0 { stood.remove(at: stood.count - 2) }; y.wait = 9; y.tag = "到了"; if let f = y.step() { v.got(f) }; await nap(1) }
+                    for i in 0..<240 where !v.done { if i == 6 { m.turnKey(false) }; stood.append(Double(i)); if i > 0 { stood.remove(at: stood.count - 2) }; y.wait = 9; y.tag = "到了"; if var f = y.step() { if inside { f.speed = -1; f.course = nil; f.acc = max(f.acc, 30) }; if !inside || i % 4 == 0 { v.got(f) } }; await nap(1) }
                     over = true; state = "停下時\(from)，現在\(k.phase.text)"; break
                 }
             }
@@ -783,6 +797,12 @@ enum SelfTest {
             return nil
         }
         func say2(_ n: String, _ x: Double?, _ most: Double, _ more: String = "") { say("\((x ?? 999) <= most ? "◯" : "✗") \(n)：\(x.map { String(format: "%.0f 秒接上", $0) } ?? "沒接上，\(k.phase.text)")\(more)") }
+        // 12/25 手機實測：室內 iPhone 不給速度，車速不能停在進去以前的數字
+        var fo = Follower(t), off = 0, zz = Rnd()
+        for i in 0..<20 { _ = fo.feed(Fix(at: t.point(Double(i) * 8), acc: 5, speed: 8, course: t.heading(Double(i) * 8, Double(i) * 8 + 4), time: Double(i))) }
+        let p0 = t.point(160), v0 = fo.speed
+        for i in 0..<40 where fo.feed(Fix(at: .init(latitude: p0.latitude + zz.gauss(4) / 110570, longitude: p0.longitude + zz.gauss(4) / 101000), acc: 20, speed: -1, course: nil, time: 20 + Double(i) * 4)) == .off { off += 1 }
+        say(String(format: "%@ 室內沒有速度：車速從 %.1f 變成 %.1f，誤判 %d 次", fo.speed < 1.5 && off == 0 ? "◯" : "✗", v0, fo.speed, off))
         // 正在等「同意」時通道被關掉，重連以後才收到剛才那次的「同意」
         m.plug(false); m.boot = [3.4]; m.delay = 3
         v.start(r, goal, sim: false); _ = await ride(3) { false }; m.plug(true)

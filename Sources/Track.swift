@@ -122,6 +122,7 @@ struct Follower {
     private(set) var time: Double?         // 最後一次採用的定位時間
     private var course: Double?            // 最後的車頭方向，停下來也留著
     private var good: Double?              // 最後一次對得上路線的時間
+    private var at: CLLocationCoordinate2D?            // 最後一次採用的定位
     private var dead: (pos: Double, at: Double)?       // 沒有定位時用儀表車速推算到哪裡
     private var bad = 0, back = 0, wrong = 0, miss = 0
     /// 最近跟著路線走時平均偏幾公尺（定位飄移＋靠右騎）。判斷走錯的門檻跟著它放寬，不只信手機回報的精度；換路線時帶過去
@@ -148,7 +149,12 @@ struct Follower {
 
     mutating func feed(_ f: Fix) -> Event {
         guard f.acc >= 0, f.acc <= 65 else { return .weak }
-        let first = time == nil, dt = time.map { max(0, f.time - $0) } ?? 0, v = f.speed >= 0 ? f.speed : speed
+        let first = time == nil, dt = time.map { max(0, f.time - $0) } ?? 0
+        var v = f.speed
+        if v < 0 {      // 室內、訊號差時 iPhone 不給速度（12/25 手機實測）。不能一直沿用剛才的，不然騎進地下停車場會以為還在騎：用兩次定位的距離估，只會變慢
+            v = speed
+            if let p = at, dt > 0.5 { v = min(v, Router.km(p, f.at) * 1000 / dt) }
+        }
         let go = dead.map { $0.pos + speed * min(max(0, f.time - $0.at), 180) } ?? pos + speed * min(dt, 180)
         let a = first ? pos : min(pos, go) - 70, b = first ? pos + 160 : max(go, pos) + max(70, v * max(dt, 1) * 2 + 60), c = v > 2.5 ? f.course : nil
         if let c { course = c }
@@ -159,7 +165,7 @@ struct Follower {
             let far = first ? pos + 400 : pos + 30 * min(f.time - good!, 1800) + 60
             if far > b, let n = nearest(f.at, c, b, far, go), n.d <= tol { w = n }
         }
-        time = f.time; speed = v; dead = nil
+        time = f.time; at = f.at; speed = v; dead = nil
         guard let m = w else { return .ok }
         if m.d <= tol { good = f.time }
         gap = m.d
