@@ -118,6 +118,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
     private var waiters: [UInt8: (id: Int, ok: (Data) -> Bool, done: (Data?) -> Void)] = [:]
     private var seq = 0, rx = 0, offs = 0, blocked = 0
     private var linkID: Int?, deaf = 0                       // 開通道時的連線編號；連續幾次開了通道卻收不到資料
+    private var ghost = false                                // 是我們自己關掉的，儀表可能還留著舊任務：接回後先請它結束
     private var asked = 0, answered = 0                      // 讀騎乘狀態：連續幾次沒有任何回應、這次連線回過幾次
     var night = false                                        // 儀表用夜間顏色
     private var beat: Timer?
@@ -196,9 +197,10 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
     /// App 在背景時系統偶爾漏掉斷線通知，通道看起來還開著，其實已經沒用了：連線編號換了，或讀騎乘狀態一直沒回應，就關掉重連
     private func stale() {
         guard ctl != nil else { return }
-        if let n = port.link, let o = linkID, n != o { close("儀表重新連過，換新的通道"); return }
-        if asked >= 2, port.info == nil { close("儀表不見了，系統沒通知"); return }
-        if asked >= 4, answered >= 2 { tally.dead += 1; close("連續 \(asked) 次沒有回應") }
+        let why: String? = if let n = port.link, let o = linkID, n != o { "儀表重新連過，換新的通道" }
+            else if asked >= 2, port.info == nil { "儀表不見了，系統沒通知" }
+            else if asked >= 4, answered >= 2 { "連續 \(asked) 次沒有回應" } else { nil }
+        if let why { tally.dead += 1; ghost = left > 0; close(why) }
     }
 
     private func attach(_ p: Pipe) {
@@ -487,6 +489,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
             }
             guard wanted, ctl != nil else { continue }
             phase = .asking
+            if ghost { ghost = false; await endOld() }
             let st = await ask()
             guard wanted else { break }
             if st == 0 {
