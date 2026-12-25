@@ -144,7 +144,8 @@ final class Taps: XCTestCase {
     /// 用系統的定位（不是測試塞進去的）騎一小段到目的地，會自己結束
     func test2Ride() {
         start()
-        check(button("選目的地").waitForExistence(timeout: 60), "首頁")
+        if has("先下載台灣圖檔", 20) { tap("下載", app.buttons["下載"]) }      // 單獨跑這個時還沒下載
+        check(button("選目的地").waitForExistence(timeout: 420), "首頁"); allow()
         if app.buttons["清除"].exists { app.buttons["清除"].tap() }
         tap("選目的地", app.buttons.matching(identifier: "選目的地").allElementsBoundByIndex.last); search("輔仁大學", "輔仁大學")
         check(has("開始導航", 60), "路線算好")

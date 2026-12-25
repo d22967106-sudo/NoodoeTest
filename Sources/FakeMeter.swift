@@ -91,6 +91,7 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
     }
     private func shut(_ p: String) {
         guard let s = side.removeValue(forKey: p) else { return }
+        if p == "sunray.data" { pending = [:] }      // 傳到一半通道斷了，App 沒辦法取消，不算錯
         for x in [s.i as Stream, s.o as Stream] { x.delegate = nil; x.close(); x.remove(from: .main, forMode: .common) }
     }
 

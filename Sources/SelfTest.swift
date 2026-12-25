@@ -583,7 +583,7 @@ enum SelfTest {
         private var cruise = 13.0
         static let envs: [(name: String, err: Double, lo: Double, hi: Double)] = [("空曠", 3, 3, 7), ("市區", 8, 6, 15), ("高架下", 15, 12, 35)]
         var place: String { Self.envs[env].name }
-        var err: Double { hypot(bx, by) }
+        private(set) var err = 0.0
         init(_ w: Track, _ z: Rnd) {
             self.w = w; self.z = z
             let a = u(0, 2 * .pi), m = u(10, 45)       // 剛出發定位偏 10 到 45 公尺，慢慢變準
@@ -656,6 +656,7 @@ enum SelfTest {
             let e = Self.envs[env], r = exp(-1 / (v > 0.5 ? 40.0 : 150)), g = e.err * sqrt(1 - r * r)
             bx = bx * r + z.gauss(g); by = by * r + z.gauss(g)
             let f = exp(-Double(n) / 50), p = at(max(0, q - 0.7 * v)), x = bx + sx * f + z.gauss(1.2), y = by + sy * f + z.gauss(1.2)
+            err = hypot(x, y)
             if drop > 0 { drop -= 1; return nil }
             if z.next() < 1 / 240.0 { drop = Int(u(3, 12)) }
             let sp = max(0, v + z.gauss(0.3))
@@ -741,7 +742,7 @@ enum SelfTest {
             }
             km += y.total / 1000
             if v.done { good += 1 }
-            say("\(v.done ? "◯" : "✗") 第 \(trips) 趟 \(c.0) \(String(format: "%.1f", y.total / 1000)) 公里、\(n / 60) 分：\(v.done ? "有到" : "沒到（\(over ? "停在 \(Int(end)) 公尺前" : "騎到 \(Int(y.q))/\(Int(cur.total))，\(k.phase.text)")）")，誤判累計 \(wrong)、記憶體 \(mem()) MB")
+            say("\(v.done ? "◯" : "✗") 第 \(trips) 趟 \(c.0) \(String(format: "%.1f", y.total / 1000)) 公里、\(n / 60) 分：\(v.done ? "有到" : "沒到（\(over ? "停在 \(Int(end)) 公尺前，目的地離路 \(Int(Router.km(goal.at, cur.point(cur.total)) * 1000)) 公尺" : "騎到 \(Int(y.q))/\(Int(cur.total))，\(k.phase.text)")）")，誤判累計 \(wrong)、記憶體 \(mem()) MB")
             bare = m.bare; base = m.mixed
             if !v.done { v.stop() }
             _ = await until(40, "收尾") { k.phase == .idle }

@@ -102,6 +102,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         began = Date(); passed = 0; rest = 0; tickAt = 0; poked = clock()
         todo = r.vias.map(\.place); stopsAll = skipped + todo.filter(\.stop).count; passedAt = 0; beside = false; redo = false
         spare = nil; spareFor = ""; lit = false; skyAt = 0; turning = false; base = nil; awake = 0; goneAt = nil
+        f = nil      // 每趟重新開始：剛出發定位常偏幾十公尺，不能沿用上一趟學到的「很準」
         use(Track(r, before: skipped))
         #if targetEnvironment(simulator)
         if !sim, let o = SelfTest.env["NT_OUT"] { try? r.line.map { "\($0.latitude),\($0.longitude)" }.joined(separator: "\n").appending("\n").write(toFile: o + "/line.txt", atomically: true, encoding: .utf8) }
@@ -165,7 +166,12 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         guard !redo, let n = nextVia(track) else { return }
         let m = viaGap
         if m < 60 { beside = true }
-        if pos > n.s - 15 { reached("") } else if m < 200, passed + pos > 100, parked(now) || now - (stillAt ?? now) > 180 { redo = true; reached("附近") }
+        if pos > n.s - 15 { reached("") } else if min(m, away(track, n.s)) < 200, passed + pos > 100, parked(now) || now - (stillAt ?? now) > 180 { redo = true; reached("附近") }
+    }
+    /// 離路線上 s 公尺那一點多遠（直線）。湖、公園、大學這種地方，中心離馬路很遠，要用路線帶到的那一點算
+    private func away(_ t: Track, _ s: Double) -> Double {
+        guard let x = lastFix, x.acc < 65 else { return 1e9 }
+        return Router.km(x.at, t.point(s)) * 1000
     }
     /// 真的停下來了：熄火 45 秒以上（等紅燈熄火一下不算），或藍牙斷了而且沒在動
     private func parked(_ now: Double) -> Bool {
@@ -391,9 +397,9 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         passVia(track, pos, now)
         if left < 22 || (left < 60 && now - (stillAt ?? now) > 6) { arrive(); return }
         // 目的地在對面、停車場在旁邊：在附近熄火（或停了 3 分鐘）就算到了
-        let goal = lastFix.map { $0.acc < 65 ? Router.km($0.at, to.at) * 1000 : 1e9 } ?? 1e9
+        let goal = min(lastFix.map { $0.acc < 65 ? Router.km($0.at, to.at) * 1000 : 1e9 } ?? 1e9, away(track, track.total))
         if todo.isEmpty, drive == nil, passed + pos > 100, goal < 250 && parked(now) || goal < 150 && now - (stillAt ?? now) > 180 {
-            meter.log(String(format: "🅿️ 停在目的地直線 %.0f 公尺的地方，當作到了", goal)); arrive(); return
+            meter.log(String(format: "🅿️ 停在離目的地（或路線終點）直線 %.0f 公尺的地方，當作到了", goal)); arrive(); return
         }
         if now >= nightAt {
             nightAt = now + 20
