@@ -777,6 +777,13 @@ enum SelfTest {
             return nil
         }
         func say2(_ n: String, _ x: Double?, _ most: Double, _ more: String = "") { say("\((x ?? 999) <= most ? "◯" : "✗") \(n)：\(x.map { String(format: "%.0f 秒接上", $0) } ?? "沒接上，\(k.phase.text)")\(more)") }
+        // 正在等「同意」時通道被關掉，重連以後才收到剛才那次的「同意」
+        m.plugged = false; m.boot = [3.4]; m.delay = 3
+        v.start(r, goal, sim: false); _ = await ride(3) { false }; m.plug(true)
+        let e0 = m.errors
+        say2("等同意時斷線，同意晚到", await ride(60) { k.phase == .running }, 25, "，封包錯誤 \(m.errors - e0) 次")
+        _ = await ride(6) { false }
+        v.stop(); _ = await until(30, "收尾") { k.phase == .idle && m.clean }; v.close(); await nap(2); m.plug(false); s = 0
         // 照 12/24 實車：連上以後通道開了又被關，8 次
         m.plugged = false; m.boot = [2.2, 1.9, 1.5, 1.3, 1.1, 0.8, 0.5, 1.2]; m.delay = 2.2
         v.start(r, goal, sim: false)

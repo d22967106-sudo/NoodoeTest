@@ -135,6 +135,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
     private var waiters: [UInt8: (id: Int, ok: (Data) -> Bool, done: (Data?) -> Void)] = [:]
     private var seq = 0, rx = 0, offs = 0, blocked = 0
     private var linkID: Int?, deaf = 0                       // 開通道時的連線編號；連續幾次開了通道卻收不到資料
+    private var shaken = false                               // 這條通道握過手了
     private var ghost = false                                // 是我們自己關掉的，儀表可能還留著舊任務：接回後先請它結束
     private var alone: Date?, looked = Date.distantPast, eager = false      // 什麼時候開始找不到儀表、上次重新要配件清單的時間、不用等
     private var asked = 0, answered = 0                      // 讀騎乘狀態：連續幾次沒有任何回應、這次連線回過幾次
@@ -242,7 +243,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
             return false
         }
         blocked = 0
-        ctl = p; outC = Data(); linkID = port.link; asked = 0; answered = 0
+        ctl = p; outC = Data(); linkID = port.link; asked = 0; answered = 0; shaken = false
         attach(p)
         await wait(3) { p.output.streamStatus == .open && p.output.hasSpaceAvailable }
         log("✅ 開啟通道：\(i)")
@@ -360,8 +361,10 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
             log(key! ? "🔑 鑰匙 ON" : "🔑 鑰匙 OFF")
             if key! { send(12, 1); send(2, 2, phone()) }     // 照官方：鑰匙 ON 就校時
         case 10 where p.count >= 5 && p.u16(0) == 0 && p[4] == 1 && waiters[10]?.ok(p) != true:   // 取消以後才按「同意」：把它結束掉
-            log("⚠️ 儀表太晚才同意，結束任務 \(p.u16(2))")
-            send(10, 2, deal(3, p.u16(2)))
+            let id = p.u16(2)
+            if taskOpen, id == Int(task) { log("儀表又回了一次同意，不理它"); break }
+            log("⚠️ 儀表太晚才同意，結束任務 \(id)")
+            if shaken { send(10, 2, deal(3, id)) } else { left = id; ghost = true }      // 剛重連、還沒握手：握完手再請它結束
         case 12 where p.count >= 3 && p.u16(0) == 0:
             answered += 1
             if p.count >= 11 { wheel = (Double(p[p.startIndex + 10]) / 3.6 * 0.9, Date().timeIntervalSinceReferenceDate) }
@@ -423,6 +426,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
             MainActor.assumeIsolated { if let self, self.ctl != nil, !self.wanted { self.send(2, 2, self.phone()) } }   // 導航中照官方不送
         }
         await nap(1.5)
+        shaken = ctl != nil
     }
 
     /// 手動：連線並校時
