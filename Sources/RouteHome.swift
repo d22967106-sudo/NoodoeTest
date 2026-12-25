@@ -987,6 +987,8 @@ struct RouteHome: View {
         if SelfTest.env["NT_FAKE"] != nil {      // 按鈕測試：接上假儀表，其他照平常
             let m = FakeMeter.shared
             m.meter = nav.meter; m.key = true; m.plugged = true
+            // 每 0.5 秒摸一下檔案：測試看得出畫面有沒有卡住，卡住時先不要點
+            if let o = SelfTest.env["NT_OUT"] { Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in try? Data([1]).write(to: URL(fileURLWithPath: o + "/beat")) } }
         }
         guard SelfTest.env["NT_DIR"] != nil else { return }
         func nap(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1e9)) }

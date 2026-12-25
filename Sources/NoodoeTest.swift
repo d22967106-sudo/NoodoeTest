@@ -12,6 +12,7 @@ struct NoodoeTestApp: App {
     init() {
         Tea.apply()
         #if targetEnvironment(simulator)
+        if let o = SelfTest.env["NT_OUT"] { freopen(o + "/stdout.txt", "a", stdout) }      // 按鈕測試看不到 App 印的東西，存成檔案
         SelfTest.watchEnd()
         let port: MeterPort = FakeMeter.shared
         #else

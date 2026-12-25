@@ -7,6 +7,7 @@ X=(-project NoodoeTest.xcodeproj -scheme Taps -configuration Release -derivedDat
 xcodebuild "${X[@]}" -destination "id=$D" -quiet build-for-testing 2>&1 | grep -E 'error:|warning: unre|FAILED' | head -30
 xcrun simctl boot "$D" 2>/dev/null; xcrun simctl bootstatus "$D" -b >/dev/null 2>&1
 xcrun simctl location "$D" set 25.0360,121.4500; xcrun simctl status_bar "$D" override --time 9:41
+for k in DidShowContinuousPathIntroduction DidShowGestureKeyboardIntroduction; do xcrun simctl spawn "$D" defaults write com.apple.keyboard.preferences $k -bool true; done
 rm -rf /tmp/ui; mkdir -p /tmp/ui; touch /tmp/ui/log.txt; chmod -R 777 /tmp/ui
 ( while [ ! -f /tmp/ui/go ]; do sleep 1; done; sleep 3; echo "開始餵定位，路線 $(wc -l < /tmp/ui/line.txt) 點"; xcrun simctl location "$D" start --speed=13 --interval=1 - < /tmp/ui/line.txt; echo "定位指令代碼 $?" ) &
 B=$!
@@ -16,6 +17,7 @@ xcodebuild "${X[@]}" -destination "id=$D" -parallel-testing-enabled NO -resultBu
 kill $B $Q 2>/dev/null; pkill -f "tail -n +1 -F" 2>/dev/null
 echo "=== 紀錄"; cat /tmp/ui/log.txt
 echo "=== xcodebuild 代碼 $C"; grep -vE '^T\| ' /tmp/x.log | grep -E "error|Test Case|Executed|failed|crash" | cut -c1-300 | tail -30
+[ -f /tmp/ui/stdout.txt ] && { echo "=== App 印的"; grep -aE 'T\| |^[0-9]+ ' /tmp/ui/stdout.txt | cut -c1-170 | head -150; }
 [ -f /tmp/ui/app.txt ] && { echo "=== App 紀錄"; tail -60 /tmp/ui/app.txt | cut -c1-200; }
 for f in /tmp/ui/*.jpg; do n=$(basename "$f" .jpg); sips -Z 900 -s formatOptions 45 "$f" --out /tmp/s.jpg >/dev/null 2>&1; base64 -i /tmp/s.jpg | tr -d '\n' | fold -w 3000 | sed "s/^/IMG $n /"; echo; done
 for f in $(find ~/Library/Logs/DiagnosticReports -name 'NoodoeTest*' -type f 2>/dev/null | head -2); do echo "=== 閃退 $f"; python3 .github/crash.py "$f"; done
