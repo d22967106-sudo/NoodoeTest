@@ -131,6 +131,14 @@ final class Taps: XCTestCase {
         check(button("開始導航").waitForExistence(timeout: 60) || button("選目的地").exists, "結束後回到首頁或路線"); shot("回來")
         // 其他頁
         tap("儀表", app.tabBars.buttons["儀表"]); check(has("已連線", 20), "儀表分頁顯示已連線"); tap("複製這次"); check(button("已複製").waitForExistence(timeout: 3), "紀錄複製好"); shot("儀表頁")
+        // 沙灘時鐘頁：裝、換日期排法、換一張、拿掉、再裝（下一段騎到目的地時會自動換）
+        tap("沙灘時鐘頁"); check(button("裝進儀表").waitForExistence(timeout: 8), "時鐘頁的設定"); shot("時鐘頁")
+        tap("裝進儀表"); check(button("換一張新的").waitForExistence(timeout: 90), "裝進儀表"); shot("裝好時鐘頁")
+        let seg = app.segmentedControls.buttons["26 Dec"]
+        if seg.waitForExistence(timeout: 5) { seg.tap(); sleep(3); shot("日期換排法"); app.segmentedControls.buttons["12/26"].tap() } else { check(false, "找不到日期的排法") }
+        tap("換一張新的"); sleep(3); check(button("換一張新的").waitForExistence(timeout: 60), "換一張新的")
+        app.swipeUp(); tap("從儀表拿掉這一頁"); sleep(1); tap("拿掉", app.buttons["拿掉"]); check(button("裝進儀表").waitForExistence(timeout: 30), "從儀表拿掉")
+        tap("裝進儀表"); check(button("換一張新的").waitForExistence(timeout: 90), "再裝一次"); app.swipeDown(); tap("關閉"); sleep(1); shot("時鐘頁卡片")
         tap("路線", app.tabBars.buttons["路線"]); sleep(1)
         let gear = app.buttons.matching(NSPredicate(format: "identifier CONTAINS %@ OR label CONTAINS %@", "gearshape", "設定")).firstMatch
         tap("齒輪", gear); check(has("NoodoeTest", 5) || has("版本", 5), "設定頁有版本"); shot("設定"); tap("完成", app.buttons["完成"])
@@ -156,8 +164,9 @@ final class Taps: XCTestCase {
         sleep(40); say("回主畫面"); XCUIDevice.shared.press(.home); sleep(90); app.activate(); sleep(2)
         check(has("儀表導航中", 30) || has("到了", 1), "在背景 90 秒，回來還在導航"); shot("從背景回來")
         check(has("到了", 900), "自己騎到目的地，跑了 \(Int(-t.timeIntervalSinceNow)) 秒"); shot("到了")
+        if has("正在把新里程換到時鐘頁", 20) { say("◯ 到了以後自動換時鐘頁的里程"); shot("換里程") }
         tap("完成", app.buttons["完成"]); check(button("選目的地").waitForExistence(timeout: 30), "回到首頁")
-        tap("儀表", app.tabBars.buttons["儀表"]); shot("紀錄")
+        tap("儀表", app.tabBars.buttons["儀表"]); sleep(12); shot("紀錄")
         say("騎一小段：✗ \(bad) 個"); XCTAssertEqual(bad, 0)
     }
 }

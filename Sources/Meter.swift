@@ -893,35 +893,63 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         guard let km = odo else { return "讀不到儀表的里程，再試一次" }
         guard moving != true else { return "車子要停著才能裝" }
         clock.step = "準備圖"
-        let sky = clock.next, first = clock.dayFirst
-        guard let b = await Task.detached(priority: .userInitiated, operation: { ClockPage.bundle(km: km, sky: sky, dayFirst: first) }).value else { return "圖準備不出來" }
-        log("🕰 換時鐘頁（\(why)）：里程 \(km)、第 \(sky + 1) 種天空、\(b.files.count) 個檔 \(b.bytes / 1024) KB，底圖 \(b.files[0].data.count / 1024) KB，結構 \(Self.marks(b.files[0].data))")
-        let was = screen
-        var r = await sendClock(b)
-        if r.bad != nil, r.again, ctl != nil, key != false, moving != true {      // 舊的裝到一半或放不下：先拿掉再重裝一次
-            log("🕰 \(r.bad ?? "")，先拿掉舊的再裝一次")
-            let x = await pageAsk(4, pageID(), 0, Data(count: 16), 20)
-            log("拿掉舊的時鐘頁：\(Self.say(x))")
-            await nap(1)
+        let sky = clock.next, first = clock.dayFirst, was = screen
+        var r: (bad: String?, again: Bool, sent: Int) = (nil, false, 0), wiped = false
+        for n in 0..<6 {
+            guard let b = await Task.detached(priority: .userInitiated, operation: { ClockPage.bundle(km: km, sky: sky, dayFirst: first, nudge: n) }).value else { return "圖準備不出來" }
+            if n == 0 { log("🕰 換時鐘頁（\(why)）：里程 \(km)、第 \(sky + 1) 種天空、\(b.files.count) 個檔 \(b.bytes / 1024) KB，底圖 \(b.files[0].data.count / 1024) KB，結構 \(Self.marks(b.files[0].data))") }
             r = await sendClock(b)
+            guard let x = r.bad, r.again, ctl != nil, key != false, moving != true else { break }
+            if r.sent > 0 {      // 有人的儀表 10 秒就收掉任務：已經進去的不用重傳，換個編號接著裝
+                log("🕰 \(x)。已經進去的不用重傳，接著裝"); await nap(2)
+            } else {
+                if wiped { break }
+                log("🕰 \(x)。先拿掉舊的再裝一次")
+                wiped = true; await wipe(b.id)
+            }
         }
-        if let x = r.bad { return ctl == nil ? "裝到一半斷線了。連上以後再裝一次就好" : x }
+        if let x = r.bad {
+            if ctl == nil { return clock.half ? "裝到一半斷線了。連上以後再裝一次就好" : "連線斷了，再試一次" }
+            if clock.half, key != false { await wipe(Data(count: 16)); return x + "。先把沒裝完的拿掉了" }      // 壞掉的那一頁會跳「未知錯誤」，不要留著
+            return x
+        }
         clock.done(km, sky)
         // 裝好以後儀表會不會自己跳到時鐘頁
         if was != 16 {
             clock.step = "看儀表有沒有換頁"
             let t = Date()
             await wait(6) { screen == 16 || ctl == nil || wanted }
-            if screen == 16 { clock.jump = 1; log(String(format: "📺 裝好 %.1f 秒後，儀表換到時鐘頁", -t.timeIntervalSinceNow)) } else if ctl != nil, !wanted, key != false { clock.jump = 2; log("📺 裝好了，儀表沒有自己換到時鐘頁（現在是畫面 \(screen)）") }
+            if screen == 16 { clock.jump = 1; log(String(format: "🕰 裝好 %.1f 秒後，儀表換到時鐘頁", -t.timeIntervalSinceNow)) } else if ctl != nil, !wanted, key != false { clock.jump = 2; log("🕰 裝好了，儀表沒有自己換到時鐘頁（現在是畫面 \(screen)）") }
         }
         return nil
     }
 
-    /// 一次任務：開始 → 一個檔一個檔傳 → 完成。again＝先拿掉舊的再試一次可能有用
-    private func sendClock(_ b: PageBundle) async -> (bad: String?, again: Bool) {
+    /// 拿掉儀表上的時鐘頁：先拿掉這個編號的，再拿掉現在那一頁。儀表收到以後還要一點時間清，馬上重裝會停在第 4、5 個檔（別人遇過）
+    @discardableResult private func wipe(_ who: Data) async -> Int? {
+        var x: Int?
+        let none = Data(count: 16), all = who == none ? [none] : [who, none]
+        for w in all where ctl != nil {
+            clock.step = "拿掉舊的"
+            x = await pageAsk(4, pageID(), 0, w, 20)
+            log("🕰 拿掉舊的時鐘頁：\(Self.say(x))")
+            if x == 0 { clock.half = true }
+            await nap(2.5)
+        }
+        return x
+    }
+
+    /// 一次任務：開始 → 一個檔一個檔傳 → 完成。again＝再試可能有用；sent＝這次有幾張圖傳進去
+    private func sendClock(_ b: PageBundle) async -> (bad: String?, again: Bool, sent: Int) {
         for i in 0..<3 where dat == nil && ctl != nil { if i > 0 { await nap(1) }; openData() }
-        guard dat != nil else { return ("傳圖通道開不起來", false) }
+        guard dat != nil else { return ("傳圖通道開不起來", false, 0) }
         defer { closeData() }
+        // 上次斷線、來不及收掉的任務，儀表可能還留著：先結束它（導航在這台車上遇過）
+        let mem = UserDefaults.standard
+        if let o = mem.array(forKey: "clockTask"), o.count == 3, let i = o[0] as? Int, let n = o[1] as? Int, let w = o[2] as? Data {
+            let x = await pageAsk(3, i, n, w, 12)
+            log("🕰 結束上次沒收尾的時鐘頁任務 \(i)：\(Self.say(x))")
+            if x != nil { mem.removeObject(forKey: "clockTask") }
+        }
         let id = pageID(), size = b.bytes, t = Date()
         var st: Int?
         for n in 1...4 {      // 剛連上或剛結束導航，儀表可能還在忙：等一下再問
@@ -929,14 +957,17 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
             guard st == 5 || st == 13, n < 4, ctl != nil, key != false else { break }
             log("時鐘頁：儀表回 \(Self.say(st))，3 秒後再問"); await nap(3)
         }
-        if st == 21 { log("🕰 同一張已經在儀表裡"); return (nil, false) }
-        if st == 25 { return ("車子要停著才能裝", false) }
-        guard st == 0 else { return (st == nil ? "儀表沒有回應" : "儀表不讓裝：\(Self.say(st))", st != nil) }
+        if st == 21, clock.half { return ("儀表留著沒裝完的同一張", true, 0) }
+        if st == 21 { log("🕰 同一張已經在儀表裡"); return (nil, false, 0) }
+        if st == 25 { return ("車子要停著才能裝", false, 0) }
+        guard st == 0 else { return (st == nil ? "儀表沒有回應" : "儀表不讓裝：\(Self.say(st))", st != nil, 0) }
         clock.half = true
+        mem.set([id, size, b.id] as [Any], forKey: "clockTask")
         // 照官方，每 10 秒說一聲還在傳
-        let beat = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
+        let beat = Timer(timeInterval: 10, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { if let self { self.send(10, 2, self.pageDeal(2, id, size, b.id)) } }
         }
+        RunLoop.main.add(beat, forMode: .common)
         let t1 = Date()
         var bad: String?, had = 0, sent = 0, slow = (0.0, "")
         for (i, f) in b.files.enumerated() {
@@ -947,13 +978,14 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
             if r.had { had += 1 } else { sent += 1 }
         }
         beat.invalidate()
-        guard ctl != nil else { return ("斷線了", false) }
+        guard ctl != nil else { return ("斷線了", false, sent) }
         clock.step = "儀表整理中"
         let t2 = Date(), end = await pageAsk(3, id, size, b.id, 30)      // 沒傳成也照官方送「完成」，把任務收掉
+        if end != nil { mem.removeObject(forKey: "clockTask") }
         log(String(format: "🕰 傳了 %d 個、原本就有 %d 個；開始 %.1f 秒、傳檔 %.1f 秒（最慢 %@ %.1f 秒）、完成 %.1f 秒，回 %@", sent, had, t1.timeIntervalSince(t), t2.timeIntervalSince(t1), slow.1, slow.0, -t2.timeIntervalSinceNow, Self.say(end)))
-        if let bad { return (bad, true) }
-        guard end == 0 else { return (end == nil ? "傳完了，儀表沒有回應" : "傳完了，儀表說不行：\(Self.say(end))", end != nil) }
-        return (nil, false)
+        if let bad { return (bad, true, sent) }
+        guard end == 0 else { return (end == nil ? "傳完了，儀表沒有回應" : "傳完了，儀表說不行：\(Self.say(end))", end != nil, 0) }
+        return (nil, false, sent)
     }
 
     /// 一個檔：開始 → 資料 → 完成。儀表說已經有了就跳過；上次傳到一半的，從斷的地方接著傳
@@ -991,8 +1023,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         if ctl == nil { await sync() }
         await wait(6) { shaken || ctl == nil }
         guard ctl != nil else { clock.bad = "連不上儀表。鑰匙轉 ON、官方 Noodoe App 往上滑掉，再試一次"; return }
-        let st = await pageAsk(4, pageID(), 0, Data(count: 16), 20)
-        log("🕰 拿掉時鐘頁：\(Self.say(st))")
+        let st = await wipe(Data(count: 16))
         if st == 0 || st == 2 { clock.gone() } else { clock.bad = "沒拿掉，儀表回：\(Self.say(st))" }
     }
 

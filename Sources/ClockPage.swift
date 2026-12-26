@@ -52,7 +52,8 @@ enum ClockPage {
     }
 
     /// 要傳的全部檔案。dayFirst＝日期排成「26 Dec」（官方 App 只用過日在前面；「12/26」是照儀表程式看可以，還沒在車上看過）
-    static func bundle(km: Int, sky: Int, dayFirst: Bool) -> PageBundle? {
+    /// nudge＝星期往右移幾點：設定檔的 MD5 就是這一頁的編號，裝壞的那個編號儀表會說「已經有了」，換一個才能重裝，圖不用重傳
+    static func bundle(km: Int, sky: Int, dayFirst: Bool, nudge: Int = 0) -> PageBundle? {
         guard let f = info, let g = background(km, sky) else { return nil }
         func file(_ d: Data, _ e: String) -> PageFile {
             let m = Data(Insecure.MD5.hash(data: d))
@@ -73,7 +74,7 @@ enum ClockPage {
             "{\"name\":\"BackgroundWidget\",\"images\":\(l([back])),\"imageType\":\"single\"}",
             "{\"name\":\"ClockDigitWidget\",\"format\":\"HH:mm\",\"digitImages\":\(l(time)),\"monthImages\":[],\"periodImages\":[],\"punctuationImages\":\(l(colon)),\"weekdayImages\":[]}",
             date(dayFirst ? "dd MMMM" : "MMMM dd", f.dateX, day, month, []),
-            date("EEEE", f.weekX, [], [], week)
+            date("EEEE", f.weekX + Double(nudge), [], [], week)
         ]
         let text = "{\"files\":\(l(all)),\"configuration\":{\"widgets\":[" + parts.joined(separator: ",") + "]}}"
         let cfg = file(Data(text.utf8), "cfg")

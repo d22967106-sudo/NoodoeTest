@@ -4,6 +4,7 @@ import Foundation
 import UIKit
 import CoreLocation
 import Combine
+import SwiftUI
 
 enum SelfTest {
     static let env = ProcessInfo.processInfo.environment
@@ -933,11 +934,17 @@ enum SelfTest {
         reset(); m.pageSay = [5, 13]; ok = await k.installClock("測試")
         check(ok && m.errors == e0 && m.pageGone == 0, "儀表先回 5、13：等一下再問就裝好，沒有亂刪")
         reset(); m.pageSay = [1]; ok = await k.installClock("測試")
-        check(ok && m.errors == e0 && m.pageGone == 1 && m.pageNew - n0 == 42, "儀表說放不下：先拿掉舊的，重裝 \(m.pageNew - n0) 個檔")
+        check(ok && m.errors == e0 && m.pageGone == 2 && m.pageNew - n0 == 42, "儀表說放不下：先拿掉舊的，重裝 \(m.pageNew - n0) 個檔")
         m.drive(true); await nap(0.5); reset(); let a0 = m.pageTries; ok = await k.installClock("測試")
         check(!ok && m.errors == e0 && m.pageTries == a0 && c.bad.contains("停著") && c.on, "車在動：不裝，說「\(c.bad)」"); m.drive(false); await nap(0.5)
         reset(); m.pageBad = 1; ok = await k.installClock("測試")
         check(ok && m.errors == e0 && !c.half, "底圖有一段儀表說不行：收掉、拿掉舊的、重裝成功")
+        // 儀表 4 秒就自己收掉任務（別人的儀表 10 到 15 秒）：接著裝，已經進去的不用重傳
+        await k.removeClock(); reset(); m.pageWindow = 4; let d0 = m.pageDrops; ok = await k.installClock("測試"); m.pageWindow = 999
+        check(ok && m.errors == e0 && m.pageDrops > d0 && !m.broken, "儀表 4 秒就收掉任務：接著裝 \(m.pageDrops - d0) 次才裝完，共 \(String(format: "%.0f", -t0.timeIntervalSinceNow)) 秒、傳 \(m.pageNew - n0) 個檔")
+        // 一直說不行：最後把沒裝完的拿掉，不要留一頁壞的
+        reset(); m.pageSay = [2, 2, 2]; ok = await k.installClock("測試")
+        check(!ok && m.errors == e0 && c.bad.contains("不讓裝"), "一直不讓裝：說「\(c.bad)」"); m.pageSay = []
         // 傳到一半斷線：接回來從斷的地方接著傳
         c.force = 4; reset(); m.pageCut = 1; ok = await k.installClock("測試")
         let half = !ok && c.half && m.broken

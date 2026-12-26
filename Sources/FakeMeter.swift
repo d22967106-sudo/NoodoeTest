@@ -67,6 +67,10 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
     var pageBad = 0                         // 第幾個檔的資料故意說不行（一次）
     var pageSlow = 1.5                      // 說完成以後幾秒才回
     var pageJump = true                     // 裝好以後自己換到時鐘頁
+    var pageStuck = 0                       // 斷線以後還記著的時鐘頁任務，沒先結束它就不讓新的進來
+    var pageWindow = 999.0                  // 開始以後這麼多秒就自己收掉任務（別人的儀表 10 到 15 秒）
+    private(set) var pageDrops = 0
+    private var badID: Data?, wipedAt = Date.distantPast, begun = Date()
     private(set) var clockID: Data?, clockFiles: [String: Data] = [:], pageNew = 0, pageHad = 0, pageTries = 0, pageKeep = 0, pageGone = 0, broken = false
     private struct Part { var name: String, md5: Data, crc: UInt32, size: Int, data: Data }
     private struct Job { var id: Int, size: Int, who: Data, got: [(name: String, data: Data)] = [], open: [Int: Part] = [:], last = 0, at = Date() }
@@ -270,7 +274,9 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
             wholeAt = at(17, p.u16(15)); nearAt = at(23, p.u16(21))
             if p[31] != 1 || p[41] != 0xff || p.u16(27) != 0xffff || p.u16(29) != 0xffff { fail("固定欄位不對 \(p.hex)") }
         case 11:
+            if expired() { let d = say(5, p.u16(0), p.u16(4), 0, 0); put("sunray.data", 11, 10, d); return }
             if job != nil { pageFile(p); return }
+            if !live, p.count > 32 { put("sunray.data", 11, 10, say(5, p.u16(0), p.u16(4), 0, 0)); return }
             size(32)
             let op = p.u16(2), ft = p.u16(4), no = p.u16(6)
             let crc = UInt32(p.u16(22)) | UInt32(p.u16(24)) << 16, n = p.u16(26) | p.u16(28) << 16
@@ -308,6 +314,7 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
                 if pending.removeValue(forKey: ft) != nil { cancels += 1; ans(0, 0) } else { ans(23, 0) }
             } else { fail("傳圖操作 \(op)"); ans(4, 0) }
         case 13:
+            if expired() || (!live && job == nil && pageDrops > 0) { put("sunray.data", 13, 10, say(5, p.u16(0), p.u16(2), 0, 0, 0, 0, 0)); return }
             if job != nil { pageData(p); return }
             let ft = p.u16(2), q = p.u16(4)
             fileCame()
@@ -329,7 +336,13 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
         guard let j = job else { return }
         for x in j.open.values where !x.data.isEmpty { partial[x.name] = x.data }
         for x in j.got { kept[x.name] = x.data }
-        job = nil; broken = true; clockID = nil
+        pageStuck = j.id; job = nil; broken = true; clockID = nil; badID = nil
+    }
+    /// 時間到，自己把任務收掉
+    private func expired() -> Bool {
+        guard let j = job, -begun.timeIntervalSinceNow > pageWindow else { return false }
+        pageDrops += 1; loseJob(); pageStuck = 0; badID = j.who
+        return true
     }
     private func pageTask(_ id: Int, _ a: Int, _ p: Data) {
         func back(_ s: Int, _ t: Double = 0.1) { var d = say(s, id); d.append(UInt8(a)); DispatchQueue.main.asyncAfter(deadline: .now() + t) { MainActor.assumeIsolated { self.put("sunray.control", 10, 10, d) } } }
@@ -341,30 +354,33 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
             if live { fail("導航中開時鐘頁的任務") }
             if side["sunray.data"] == nil { fail("裝時鐘頁沒有先開傳圖通道") }
             if !pageSay.isEmpty { back(pageSay.removeFirst()); return }
+            if pageStuck > 0 { back(13); return }
             if !key { back(5); return }
-            if who == clockID { back(21); return }
+            if who == clockID || who == badID { back(21); return }      // 裝壞的那個編號也會說已經有了
             if n < 1000 || n > 400_000 { fail("時鐘頁大小不對 \(n)") }
-            job = Job(id: id, size: n, who: who); back(0)
+            if -wipedAt.timeIntervalSinceNow < 2 { fail("拿掉以後太快又開始裝") }
+            job = Job(id: id, size: n, who: who); begun = Date(); back(0)
         case 2:
             pageKeep += 1
-            if job?.id != id { fail("沒有任務還說「還在傳」") }
+            if job?.id != id, pageDrops == 0 { fail("沒有任務還說「還在傳」") }
             back(0)
         case 3:
+            if pageStuck > 0 { if id != pageStuck { fail("結束的不是卡住的那個任務") }; pageStuck = 0; back(0); return }
             guard let j = job else { back(5); return }
             if j.id != id || j.who != who || j.size != n { fail("時鐘頁「完成」和「開始」對不起來") }
             job = nil
             let all = j.got.reduce(0) { $0 + $1.data.count }
             if all == j.size, j.open.isEmpty { check(j); clockID = who; clockFiles = Dictionary(uniqueKeysWithValues: j.got.map { ($0.name, $0.data) }); kept = clockFiles; partial = [:]; broken = false } else {
                 for x in j.got { kept[x.name] = x.data }
-                broken = true; clockID = nil
+                broken = true; clockID = nil; badID = who
             }
             back(0, pageSlow)
             if pageJump, clockID != nil { DispatchQueue.main.asyncAfter(deadline: .now() + pageSlow + 1) { MainActor.assumeIsolated { if self.job == nil, !self.live { self.screen = 16; self.page = 0; self.pageNote() } } } }
         case 4:
             pageGone += 1
-            if n != 0 || who != Data(count: 16) { fail("拿掉時鐘頁的內容不對") }
+            if n != 0 { fail("拿掉時鐘頁的大小不是 0") }
             let was = clockID != nil || broken
-            clockID = nil; clockFiles = [:]; kept = [:]; partial = [:]; broken = false; back(was ? 0 : 2)
+            clockID = nil; badID = nil; clockFiles = [:]; kept = [:]; partial = [:]; broken = false; wipedAt = Date(); back(was ? 0 : 2)
         default: fail("時鐘頁任務操作 \(a)"); back(4)
         }
     }
@@ -445,9 +461,10 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
         guard let c = clockFiles.first(where: { $0.key.hasSuffix(".cfg") }), let o = (try? JSONSerialization.jsonObject(with: c.value)) as? [String: Any], let g = (o["configuration"] as? [String: Any])?["widgets"] as? [[String: Any]] else { return nil }
         let t = Calendar(identifier: .gregorian).dateComponents([.month, .day, .hour, .minute, .weekday], from: at), f = UIGraphicsImageRendererFormat()
         f.scale = 1
+        let box = clockFiles
         return UIGraphicsImageRenderer(size: CGSize(width: 480, height: 480), format: f).image { _ in
             for w in g {
-                func l(_ k: String, _ i: Int) -> UIImage? { (w[k] as? [String]).flatMap { i < $0.count ? clockFiles[$0[i]] : nil }.flatMap { UIImage(data: $0) } }
+                func l(_ k: String, _ i: Int) -> UIImage? { (w[k] as? [String]).flatMap { i < $0.count ? box[$0[i]] : nil }.flatMap { UIImage(data: $0) } }
                 func two(_ n: Int) -> [UIImage?] { [l("digitImages", n / 10), l("digitImages", n % 10)] }
                 var v: [UIImage?] = [], gap = -1
                 switch w["format"] as? String ?? "" {
