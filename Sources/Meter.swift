@@ -872,10 +872,12 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
     @discardableResult func installClock(_ why: String) async -> Bool {
         guard !wanted, !paging else { return false }
         paging = true; clock.part = 0; clock.step = "連線中"; clock.bad = ""
+        UIApplication.shared.isIdleTimerDisabled = true      // 裝的時候手機不要自己鎖
         more = UIApplication.shared.beginBackgroundTask(withName: "clock") { [weak self] in MainActor.assumeIsolated { self?.rest() } }      // 鎖手機也把它裝完
         let bad = await putClock(why)
         if let bad { clock.bad = bad; log("❌ 時鐘頁沒裝好：\(bad)") }
         paging = false; clock.step = ""
+        if !wanted, !hurry { UIApplication.shared.isIdleTimerDisabled = false }
         if ctl != nil, !wanted, UIApplication.shared.applicationState == .background { close("時鐘頁換好了，讓出儀表") }
         rest()
         return bad == nil
@@ -960,7 +962,8 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         if st == 21, clock.half { return ("儀表留著沒裝完的同一張", true, 0) }
         if st == 21 { log("🕰 同一張已經在儀表裡"); return (nil, false, 0) }
         if st == 25 { return ("車子要停著才能裝", false, 0) }
-        guard st == 0 else { return (st == nil ? "儀表沒有回應" : "儀表不讓裝：\(Self.say(st))", st != nil, 0) }
+        // 放不下，或裡面本來就是我們的，才拿掉重裝；第一次裝就被拒絕的話，不要把他原本的時鐘頁刪掉
+        guard st == 0 else { return (st == nil ? "儀表沒有回應" : "儀表不讓裝：\(Self.say(st))", st == 1 || (st != nil && (clock.on || clock.half)), 0) }
         clock.half = true
         mem.set([id, size, b.id] as [Any], forKey: "clockTask")
         // 照官方，每 10 秒說一聲還在傳

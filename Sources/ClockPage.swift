@@ -238,7 +238,7 @@ struct ClockSheet: View {
                 .font(.subheadline.weight(.medium))
                 .background(Tea.paper, in: RoundedRectangle(cornerRadius: 20)).overlay(RoundedRectangle(cornerRadius: 20).stroke(Tea.line, lineWidth: 1))
                 .disabled(m.paging)
-                Text("里程是換的時候畫上去的，騎車中不會跳。改了日期的排法，要再換一張才會變。").font(.footnote).foregroundStyle(Tea.sub).frame(maxWidth: .infinity, alignment: .leading)
+                Text("里程是換的時候畫上去的，騎車中不會跳。改了日期的排法，要再換一張才會變。\n官方 Noodoe App 連上儀表時，可能會把它自己的時鐘頁裝回去。").font(.footnote).foregroundStyle(Tea.sub).frame(maxWidth: .infinity, alignment: .leading)
                 if c.on || c.half {
                     Button("從儀表拿掉這一頁") { ask = true }.font(.subheadline.weight(.medium)).foregroundStyle(Tea.brick).disabled(m.busy || m.paging)
                 }

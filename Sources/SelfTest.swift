@@ -911,11 +911,14 @@ enum SelfTest {
                 }
             }
         }
-        // 還沒連線就按「裝進儀表」
+        // 還沒連線就按「裝進儀表」；第一次就被拒絕：不能把原本的時鐘頁刪掉
         m.plug(false); await nap(1); m.screen = 0; m.page = 0; m.plug(true); await nap(1)
         var e0 = m.errors, n0 = m.pageNew, h0 = m.pageHad, t0 = Date()
         func reset() { e0 = m.errors; n0 = m.pageNew; h0 = m.pageHad; t0 = Date() }
+        let z0 = m.pageGone; m.pageSay = [3]
         var ok = await k.installClock("測試")
+        check(!ok && m.pageGone == z0 && !c.on && !c.half && c.bad.contains("不支援"), "第一次就被拒絕：說「\(c.bad)」，沒有動原本的時鐘頁")
+        reset(); ok = await k.installClock("測試")
         check(ok && m.errors == e0 && m.pageNew - n0 == 42 && m.clockFiles.count == 42 && c.on && !c.half && c.km == 24049 && c.jump == 1, "第一次裝：\(String(format: "%.0f", -t0.timeIntervalSinceNow)) 秒，傳 \(m.pageNew - n0) 個檔、\(m.clockFiles.values.reduce(0) { $0 + $1.count } / 1024) KB，里程 \(c.km)，自己跳到時鐘頁 \(c.jump == 1)")
         let first = ["2026-12-26T21:36:00+08:00", "2027-02-05T10:09:00+08:00"].compactMap { m.clockPicture(iso.date(from: $0)!) }
         // 換里程：只要傳底圖和設定檔
