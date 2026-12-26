@@ -11,7 +11,7 @@ from valhalla.baldr.utils import GraphUtils, get_tile_ids_from_bbox
 pbf, out = sys.argv[1:3]; T = time.time(); BOX = tuple(map(float, sys.argv[3].split(','))) if len(sys.argv) > 3 and ',' in sys.argv[3] else (118.1, 21.8, 122.2, 26.5)
 cfg = get_config(tile_extract=f'{out}/tiles.tar', tile_dir='', verbose=False); act = Actor(cfg); gu = GraphUtils(cfg)
 CLS = {0: 0, 1: 0, 2: 1, 3: 2, 4: 3, 5: 4, 6: 4, 7: 5}; AUTO, BUS, MC = 1, 64, 1024
-SKIP = {3, 4, 6, 7, 8, 20, 21, 24, 25, 26, 27, 28, 29, 32, 33, 34, 35, 41, 42, 43}      # 產業道路、車道、停車場通道、步道…
+SKIP = {4, 6, 7, 8, 20, 21, 24, 25, 26, 27, 28, 29, 32, 33, 34, 35, 41, 42, 43}      # 私人車道、停車場通道、步道…；產業道路要畫，山上轉彎才看得到岔路
 WANT = ['use', 'road_class', 'access_forward', 'access_backward', 'bridge', 'tunnel', 'way_id', 'lanecount_forward', 'lanecount_backward']
 def z14(lon, lat): n = 2 ** 14; return int((lon + 180) / 360 * n), int((1 - math.asinh(math.tan(math.radians(lat))) / math.pi) / 2 * n)
 tiles = set()
