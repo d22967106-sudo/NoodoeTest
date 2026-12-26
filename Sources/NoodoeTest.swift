@@ -2,7 +2,7 @@
 import SwiftUI
 import UIKit
 
-let appVersion = "1.0.6"
+let appVersion = "1.0.7"
 
 @main
 struct NoodoeTestApp: App {
@@ -51,9 +51,10 @@ struct MeterTab: View {
             }
             .padding(14).background(Tea.paper, in: RoundedRectangle(cornerRadius: 20)).overlay(RoundedRectangle(cornerRadius: 20).stroke(Tea.line, lineWidth: 1))
             HStack(spacing: 8) {
-                Button("校時") { Task { await m.sync() } }
+                Button("校時") { Task { await m.sync(); await m.refreshClock("校時") } }
                 Button("重新連線") { Task { await m.reconnect() } }
-            }.buttonStyle(TeaLine()).disabled(m.busy)
+            }.buttonStyle(TeaLine()).disabled(m.busy || m.paging)
+            ClockCard(m: m, c: m.clock)
             HStack {
                 Text("紀錄").font(.footnote.weight(.semibold)).foregroundStyle(Tea.sub)
                 Spacer()

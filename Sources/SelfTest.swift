@@ -885,6 +885,122 @@ enum SelfTest {
         v.close(); await nap(2); m.delay = 1; feeding = false; dark(false)
     }
 
+    /// 沙灘時鐘頁：第一次裝、換里程、儀表不讓裝、斷線、熄火、導航結束自動換
+    @MainActor static func clock(_ v: Navigator) async {
+        let m = FakeMeter.shared, k = v.meter, c = k.clock, iso = ISO8601DateFormatter()
+        func check(_ ok: Bool, _ s: String) { say("\(ok ? "◯" : "✗") \(s)"); if !ok { for l in k.book.lines.suffix(24) { say("　　" + l.prefix(140)) } } }
+        m.meter = k; m.answers = []; m.boot = []; m.key = true; m.delay = 1; m.odo = 24049; m.pageJump = true; m.pageSlow = 1.5
+        c.auto = true; c.dayFirst = false; c.gone()
+        // 預覽：不同里程、天空、日期
+        var pics: [UIImage] = [], slow = 0.0, most = 0
+        for (i, x) in [(24049, "2026-12-26T21:36:00+08:00", false), (24187, "2027-01-04T07:58:00+08:00", false), (25310, "2027-02-11T14:20:00+08:00", true), (101_234, "2027-10-30T18:45:00+08:00", false), (7, "2027-05-05T11:11:00+08:00", true), (999_999, "2027-08-28T00:00:00+08:00", false)].enumerated() {
+            let t = Date()
+            if let u = ClockPage.preview(x.0, i * 2 % 12, iso.date(from: x.1)!, dayFirst: x.2) { pics.append(u) }
+            slow = max(slow, -t.timeIntervalSinceNow)
+        }
+        for i in 0..<(ClockPage.info?.skies ?? 0) { most = max(most, ClockPage.background(888_888, i).map { ClockPage.jpeg($0).count } ?? 999_999) }
+        check(pics.count == 6 && most <= ClockPage.limit, String(format: "時鐘頁預覽 %d 張，最慢 %.0f 毫秒；底圖最大 %.1f KB（上限 %.1f）", pics.count, slow * 1000, Double(most) / 1024, Double(ClockPage.limit) / 1024))
+        func sheet(_ v: [UIImage], _ cols: Int) -> Data {
+            let f = UIGraphicsImageRendererFormat(); f.scale = 1
+            return UIGraphicsImageRenderer(size: CGSize(width: cols * 490, height: (v.count + cols - 1) / cols * 490), format: f).jpegData(withCompressionQuality: 0.8) { x in
+                UIColor.black.setFill(); x.cgContext.fill(CGRect(x: 0, y: 0, width: 5000, height: 5000))
+                for (i, u) in v.enumerated() {
+                    let r = CGRect(x: i % cols * 490 + 5, y: i / cols * 490 + 5, width: 480, height: 480)
+                    x.cgContext.saveGState(); x.cgContext.addEllipse(in: r); x.cgContext.clip(); u.draw(in: r); x.cgContext.restoreGState()
+                }
+            }
+        }
+        // 還沒連線就按「裝進儀表」
+        m.plug(false); await nap(1); m.screen = 0; m.page = 0; m.plug(true); await nap(1)
+        var e0 = m.errors, n0 = m.pageNew, h0 = m.pageHad, t0 = Date()
+        func reset() { e0 = m.errors; n0 = m.pageNew; h0 = m.pageHad; t0 = Date() }
+        var ok = await k.installClock("測試")
+        check(ok && m.errors == e0 && m.pageNew - n0 == 42 && m.clockFiles.count == 42 && c.on && !c.half && c.km == 24049 && c.jump == 1, "第一次裝：\(String(format: "%.0f", -t0.timeIntervalSinceNow)) 秒，傳 \(m.pageNew - n0) 個檔、\(m.clockFiles.values.reduce(0) { $0 + $1.count } / 1024) KB，里程 \(c.km)，自己跳到時鐘頁 \(c.jump == 1)")
+        let first = ["2026-12-26T21:36:00+08:00", "2027-02-05T10:09:00+08:00"].compactMap { m.clockPicture(iso.date(from: $0)!) }
+        // 換里程：只要傳底圖和設定檔
+        m.odo = 24187; reset(); m.pageJump = false; m.screen = 0
+        ok = await k.installClock("測試")
+        check(ok && m.errors == e0 && m.pageNew - n0 == 2 && m.pageHad - h0 == 40 && c.km == 24187 && c.jump == 2, "換里程：\(String(format: "%.0f", -t0.timeIntervalSinceNow)) 秒，只傳 \(m.pageNew - n0) 個檔，其他 \(m.pageHad - h0) 個儀表說有了；這次儀表沒有自己跳頁，記成 \(c.jump)")
+        m.pageJump = true
+        if let u = m.clockPicture(iso.date(from: "2026-12-27T08:24:00+08:00")!) { save("clock", sheet(first + [u] + pics, 3)) }
+        // 同一張再裝：儀表說已經有了
+        c.force = c.sky; reset(); ok = await k.installClock("測試"); c.force = nil
+        check(ok && m.errors == e0 && m.pageNew == n0, "同一張再裝一次：儀表說有了，不用傳")
+        // 日期換成 26 Dec
+        c.dayFirst = true; reset(); ok = await k.installClock("測試")
+        check(ok && m.errors == e0 && m.pageNew - n0 == 14, "日期改成 26 Dec：傳 \(m.pageNew - n0) 個檔"); c.dayFirst = false
+        // 儀表還在忙、放不下、車在動、一段沒收到
+        reset(); m.pageSay = [5, 13]; ok = await k.installClock("測試")
+        check(ok && m.errors == e0 && m.pageGone == 0, "儀表先回 5、13：等一下再問就裝好，沒有亂刪")
+        reset(); m.pageSay = [1]; ok = await k.installClock("測試")
+        check(ok && m.errors == e0 && m.pageGone == 1 && m.pageNew - n0 == 42, "儀表說放不下：先拿掉舊的，重裝 \(m.pageNew - n0) 個檔")
+        m.drive(true); await nap(0.5); reset(); let a0 = m.pageTries; ok = await k.installClock("測試")
+        check(!ok && m.errors == e0 && m.pageTries == a0 && c.bad.contains("停著") && c.on, "車在動：不裝，說「\(c.bad)」"); m.drive(false); await nap(0.5)
+        reset(); m.pageBad = 1; ok = await k.installClock("測試")
+        check(ok && m.errors == e0 && !c.half, "底圖有一段儀表說不行：收掉、拿掉舊的、重裝成功")
+        // 傳到一半斷線：接回來從斷的地方接著傳
+        c.force = 4; reset(); m.pageCut = 1; ok = await k.installClock("測試")
+        let half = !ok && c.half && m.broken
+        await nap(1); m.plug(true); await nap(1); await k.sync(); await k.refreshClock("校時"); c.force = nil
+        check(half && c.on && !c.half && m.errors == e0 && !m.broken && k.book.lines.suffix(80).contains { $0.contains("接著上次的") }, "傳到一半斷線：記成沒裝完，連上按校時就自動補裝，從斷的地方接著傳")
+        // 裝到一半熄火：儀表還醒著，繼續傳完
+        reset(); m.pageOff = 1; ok = await k.installClock("測試")
+        check(ok && m.errors == e0 && k.key == false, "裝到一半鑰匙轉 OFF：儀表還有回應就把它裝完"); m.turnKey(true); await nap(1)
+        // 里程沒變，按校時不用重裝
+        reset(); let a1 = m.pageTries; await k.sync(); await k.refreshClock("校時")
+        check(m.pageTries == a1, "里程沒變，按校時不會重裝")
+        // 導航結束自動換；結束後馬上又開始，等換完再導航
+        let a = CLLocationCoordinate2D(latitude: 25.036, longitude: 121.45), goal = Place(name: "林口", detail: "", lat: 25.0777, lon: 121.3917)
+        guard let r = try? Router.shared.route(a, goal.at, via: []) else { say("✗ 算不出路線"); return }
+        let t = Track(r)
+        feeding = true
+        func ride(_ most: Double, _ f: () -> Bool) async -> Bool {
+            let t0 = Date()
+            while -t0.timeIntervalSinceNow < most {
+                if f() { return true }
+                v.got(Fix(at: t.point(20), acc: 6, speed: 0, course: nil, time: Date().timeIntervalSinceReferenceDate)); await nap(0.5)
+            }
+            return false
+        }
+        c.jump = 0; reset(); v.start(r, goal, sim: false)
+        ok = await ride(40) { k.phase == .running && k.navCount > 5 }
+        m.odo = 24190; t0 = Date(); v.stop()
+        let up = await until(40, "導航結束換里程") { c.km == 24190 && !k.paging }
+        check(ok && up && m.errors == e0 && m.pageNew - n0 == 2 && m.screen == 16 && c.jump == 1, "導航結束自動換里程：\(String(format: "%.0f", -t0.timeIntervalSinceNow)) 秒後好了，儀表在時鐘頁")
+        v.close(); await nap(1); reset()
+        v.start(r, goal, sim: false); ok = await ride(40) { k.phase == .running && k.navCount > 5 }
+        m.odo = 24195; v.stop(); let on = await until(15, "開始換里程") { k.paging }
+        v.close(); await nap(0.3); v.start(r, goal, sim: false)
+        let go = await ride(60) { k.phase == .running && k.navCount > 5 }
+        check(ok && on && go && m.errors == e0 && c.km == 24195 && !c.half, "換到一半又開始導航：先換完，再接著導航")
+        // 熄火以後才結束：這次不換
+        m.turnKey(false); await nap(2); m.odo = 24200; let a2 = m.pageTries; v.stop(); _ = await until(20, "收尾") { k.phase == .idle }; await nap(1)
+        check(m.pageTries == a2 && c.km == 24195, "熄火以後才結束：不換，等下次")
+        v.close(); m.turnKey(true); await nap(1); await k.sync(); await k.refreshClock("校時")
+        check(c.km == 24200 && m.errors == e0, "發動後按校時：補換成 \(c.km)")
+        // 關掉自動；裝到一半按開始導航
+        c.auto = false; m.odo = 24210; v.start(r, goal, sim: false); _ = await ride(40) { k.phase == .running && k.navCount > 3 }; let a3 = m.pageTries
+        v.stop(); _ = await until(20, "收尾") { k.phase == .idle }; await nap(1); v.close()
+        check(m.pageTries == a3, "關掉自動更新：導航結束不換"); c.auto = true
+        reset(); Task { await k.installClock("測試") }; _ = await until(10, "開始裝") { k.paging }; await nap(0.5)
+        v.start(r, goal, sim: false); let seen = await ride(20) { k.phase == .page }, run = await ride(60) { k.phase == .running && k.navCount > 3 }
+        check(seen && run && c.km == 24210 && m.errors == e0, "裝到一半按開始導航：先說「\(Meter.Phase.page.text)」，裝完才導航")
+        v.stop(); _ = await until(40, "收尾") { k.phase == .idle && !k.paging }; v.close(); await nap(1)
+        // 畫面
+        if let root = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow?.rootViewController }).first {
+            for (n, x) in [("33meter", AnyView(MeterTab(m: k))), ("34clock", AnyView(ClockSheet(m: k, c: c)))] {
+                let h = UIHostingController(rootView: x); h.modalPresentationStyle = .fullScreen
+                root.present(h, animated: false); await nap(2.5); await shot(n)
+                if n == "34clock" { m.pageSlow = 6; Task { await k.installClock("測試") }; await nap(2.2); await shot("35busy"); _ = await until(40, "裝完") { !k.paging }; m.pageSlow = 1.5; m.turnKey(false); await nap(1); _ = await k.installClock("測試"); await nap(1); await shot("36bad"); m.turnKey(true); await nap(1) }
+                h.dismiss(animated: false); await nap(1)
+            }
+        }
+        reset(); let g0 = m.pageGone; await k.removeClock()
+        check(!c.on && !c.half && m.clockID == nil && m.pageGone == g0 + 1 && m.errors == e0, "從儀表拿掉")
+        say("時鐘頁的紀錄：" + k.book.lines.filter { $0.contains("🕰") || $0.contains("時鐘頁") }.suffix(14).joined(separator: "⏎"))
+        m.report("時鐘頁"); m.odo = 24049; c.jump = 0; feeding = false
+    }
+
     /// 官方 Noodoe App 也開著、在背景搶通道（12/26 實車：按同意以後一鎖手機，儀表就跳回原始頁）；騎車中不要一直跳出詢問
     @MainActor static func rival(_ v: Navigator) async {
         let a = CLLocationCoordinate2D(latitude: 25.036, longitude: 121.45), goal = Place(name: "林口", detail: "", lat: 25.0777, lon: 121.3917)

@@ -450,7 +450,7 @@ struct DownloadView: View {
             Spacer()
             MiniMap().frame(width: 230, height: 170)
             Text(d.hasOld ? "更新台灣圖檔" : "先下載台灣圖檔").font(.title2.bold()).foregroundStyle(Tea.ink).padding(.top, 6)
-            Text(d.hasOld ? "只下載手機裡沒有的部分。" : "下載約 165 MB，放在手機裡約 350 MB。\n下載一次以後，沒網路也能選目的地、導航。").font(.subheadline).multilineTextAlignment(.center).foregroundStyle(Tea.sub)
+            Text(d.hasOld ? "只下載手機裡沒有的部分。" : "下載約 175 MB，放在手機裡約 360 MB。\n下載一次以後，沒網路也能選目的地、導航。").font(.subheadline).multilineTextAlignment(.center).foregroundStyle(Tea.sub)
             switch d.state {
             case .working(let s, let v):
                 GeometryReader { g in
@@ -499,7 +499,7 @@ struct AboutView: View {
                 item("版本", "NoodoeTest \(appVersion)")
                 if case .ready(let s) = d.state { item("圖檔日期", s) }
                 if let n = Signed.days { item("簽名到期", "\(Signed.date)（剩 \(max(0, Int(n))) 天）") }
-                Button("更新圖檔（最多約 165 MB）") { dismiss(); Task { await d.download() } }.buttonStyle(TeaFill(wide: true)).padding(.top, 4)
+                Button("更新圖檔（最多約 175 MB）") { dismiss(); Task { await d.download() } }.buttonStyle(TeaFill(wide: true)).padding(.top, 4)
             }
             card {
                 item("底圖", "Apple 地圖")
@@ -878,7 +878,7 @@ struct RouteHome: View {
                 }.padding(.vertical, 2)
                 stops
                 if d.noDraw {
-                    TeaNote(text: "轉彎圖換了新畫法，要再下載約 32 MB 的道路資料。不下載也能導航，只是用舊的圖。", icon: "arrow.down.circle")
+                    TeaNote(text: "轉彎圖換了新畫法，要再下載約 33 MB 的道路資料。不下載也能導航，只是用舊的圖。", icon: "arrow.down.circle")
                     Button("下載道路資料") { Task { await d.download() } }.buttonStyle(TeaLine())
                 }
                 if r.main { TeaNote(text: "有一段圖上的機車道沒接好，路線先畫在主線。騎到那裡請照標誌走機車道或慢車道。") }
@@ -1075,6 +1075,7 @@ struct RouteHome: View {
         if only.isEmpty || only.contains("cover") { await SelfTest.cover(nav) }
         if only.isEmpty || only.contains("rival") { await SelfTest.rival(nav) }
         if only.isEmpty || only.contains("link") { await SelfTest.link(nav) }
+        if only.isEmpty || only.contains("clock") { await SelfTest.clock(nav) }
         if let x = only.first(where: { $0.hasPrefix("real=") }) {      // real=幾小時-種子
             let q = x.dropFirst(5).split(separator: "-"); FakeMeter.shared.meter = nav.meter
             await SelfTest.real(nav, Double(q.first ?? "") ?? 0.5, Int(q.last ?? "") ?? 0)

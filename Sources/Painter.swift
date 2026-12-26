@@ -172,7 +172,7 @@ enum Painter {
         } } }
         guard ok == 0 else { return nil }
         let k = night ? Skin.night : Skin.day, here = CGPoint(x: place[0], y: place[1]), goal = CGPoint(x: place[4], y: place[5]), show = CGPoint(x: place[2], y: place[3])
-        if spot || (t.total - s < 700 && hypot(goal.x - 132.5, goal.y - 132.5) < 118 && hypot(goal.x - show.x, goal.y - show.y) > 44) {
+        if spot || (t.total - s < 700 && hypot(goal.x - 132.5, goal.y - 24 - 132.5) < 104 && hypot(goal.x - show.x, goal.y - show.y) > 44) {
             over(&px) { c in
                 if !spot { pin(c, goal, k, 1.5); return }
                 let z = 3.1, no = a.via ? t.stopNo(s) : 0

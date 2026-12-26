@@ -99,7 +99,7 @@ struct Frame {
 @MainActor
 final class Meter: NSObject, ObservableObject, StreamDelegate {
     enum Phase: Equatable {
-        case idle, noMeter, linking, keyOff, asking, running, refused, failed(String)
+        case idle, noMeter, linking, keyOff, asking, running, refused, page, failed(String)
         var text: String {
             switch self {
             case .idle: return "沒有在導航"
@@ -109,6 +109,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
             case .asking: return "請按儀表上的「同意」"
             case .running: return "儀表導航中"
             case .refused: return "儀表上按了不同意"
+            case .page: return "正在換時鐘頁，好了就開始導航"
             case .failed(let s): return s
             }
         }
@@ -125,6 +126,10 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
     private(set) var wheel: (v: Double, at: Double)?
     var blind = false                                        // 沒有定位（隧道、地下道）：騎乘狀態改成每 5 秒讀一次，用車速推算位置
     private(set) var screen = -1, page = 0                   // 儀表現在的畫面、導航畫面第幾頁（193）
+    let clock = ClockState()                                 // 沙灘時鐘頁
+    @Published private(set) var paging = false               // 正在裝時鐘頁
+    private var pages = Set<Int>()                           // 裝時鐘頁用過的任務編號：太晚才到的回覆，分得出不是導航的「同意」
+    private var odo: Int?                                    // 這次連線讀到的里程
     var want: [Pic] = [] { didSet { pump() } }               // 要放在儀表裡的圖，前面的先傳
 
     private let port: MeterPort
@@ -199,7 +204,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         on(.EAAccessoryDidDisconnect) { if $1 { $0.plugged(false) } }
         on(UIApplication.didEnterBackgroundNotification) { m, _ in
             m.log("📱 App 進入背景")
-            if !m.wanted, m.ctl != nil { m.close("沒有在導航，讓出儀表") }   // 不佔著，官方 App 才能用
+            if !m.wanted, !m.paging, m.ctl != nil { m.close("沒有在導航，讓出儀表") }   // 不佔著，官方 App 才能用
         }
         on(UIApplication.willEnterForegroundNotification) { m, _ in
             m.log("📱 App 回到前景")
@@ -264,7 +269,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         if let b { detach(b) }
         outC = Data(); outD = Data(); inbox = [:]
         beat?.invalidate(); beat = nil
-        key = nil; moving = nil; wheel = nil; screen = -1; page = 0; offs = 0
+        key = nil; moving = nil; wheel = nil; screen = -1; page = 0; offs = 0; odo = nil
         taskOpen = false; store = [:]; bad = [:]; taken = []; refused = 0
         let w = waiters
         waiters = [:]
@@ -374,12 +379,18 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
             if key! { send(12, 1); send(2, 2, phone()) }     // 照官方：鑰匙 ON 就校時
         case 10 where p.count >= 5 && p.u16(0) == 0 && p[4] == 1 && waiters[10]?.ok(p) != true:   // 取消以後才按「同意」：把它結束掉
             let id = p.u16(2)
+            if pages.contains(id) {      // 裝時鐘頁的「開始」太晚才回：把它結束掉
+                log("⚠️ 時鐘頁的任務 \(id) 太晚才回，結束它")
+                if shaken { send(10, 2, pageDeal(3, id, 0, Data(count: 16))) }
+                break
+            }
             if taskOpen, id == Int(task) { log("儀表又回了一次同意，不理它"); break }
             log("⚠️ 儀表太晚才同意，結束任務 \(id)")
             if shaken { send(10, 2, deal(3, id)) } else { left = id; ghost = true }      // 剛重連、還沒握手：握完手再請它結束
         case 12 where p.count >= 3 && p.u16(0) == 0:
             answered += 1
             if p.count >= 11 { wheel = (Double(p[p.startIndex + 10]) / 3.6 * 0.9, Date().timeIntervalSinceReferenceDate) }
+            if p.count >= 7 { let k = p.u16(3) | p.u16(5) << 16; odo = k; if clock.odo != k { clock.odo = k } }
             if p[2] != 0 { key = true; offs = 0 } else { offs += 1; if offs >= 2 || key == nil { key = false } }
         default:
             if attr & 8 == 0 {
@@ -475,7 +486,12 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         guard !wanted else { return }
         wanted = true; again = false; hurry = false; still = false; robbed = 0; tally = Tally()
         let old = loop
-        loop = Task { await old?.value; await run() }
+        if paging { phase = .page }
+        loop = Task {
+            await old?.value
+            if paging { phase = .page; await wait { !paging || !wanted } }      // 裝到一半不要打斷，不然時鐘頁會壞
+            await run()
+        }
     }
     func askAgain() { again = true }
 
@@ -497,6 +513,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         want = []
         if tally.asks > 0 { log(String(format: "📊 這趟：詢問 %d 次、更新 %d 次、傳圖 %d 張（沒傳成 %d）、最久 %.0f 秒沒傳圖（補傳 %d 次）、儀表不收圖 %d 次", tally.asks, tally.navs, tally.ok, tally.bad, tally.idle, tally.again, tally.lost) + (robbed > 0 ? "、通道被別的 App 搶走 \(robbed) 次" : "")) }
         phase = .idle
+        if !hurry, tally.navs > 0 { await refreshClock("導航結束") }
         if ctl != nil, UIApplication.shared.applicationState == .background { close("導航結束，讓出儀表") }   // 鎖著螢幕到達時，進背景那次還在導航，沒關到
     }
 
@@ -561,6 +578,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
                     await endOld(); log("3 秒後再問一次"); await nap(3)
                     if st == 10, moving == true {      // 騎車中沒空按，一直跳出來還會擋畫面
                         log("騎車中，停下來再問")
+                        phase = .failed("騎車中沒按到「同意」，停下來會再問一次")      // 手機上才看得到「再問一次」
                         await wait(120) { moving != true || again || ctl == nil || key == false || !wanted }
                         again = false
                     }
@@ -821,6 +839,161 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         d.le(task); d.le(UInt16(3)); d.le(id); d.le(no); d.append(Data(count: 24))
         let r = await request(11, 2, d, timeout: 3, data: true, ok: { $0.count < 6 || $0.u16(4) == Int(id) })
         if r?.u16(0) == 0 { taken.remove(no) } else { log("⚠️ 刪圖 \(no)：\(r.map { Self.name($0.u16(0)) } ?? "沒有回覆")") }
+    }
+
+    // MARK: 時鐘頁
+    /// 任務編號｜資料類型 2（檔案）｜位置 0x0200 時鐘｜全部幾個 byte｜1 開始、2 還在傳、3 完成、4 拿掉｜設定檔的 MD5。只碰時鐘這個位置
+    private func pageDeal(_ a: UInt8, _ id: Int, _ size: Int, _ who: Data) -> Data {
+        var d = Data()
+        d.le(UInt16(id)); d.le(UInt16(2)); d.le(UInt16(0x0200)); d.le(UInt32(size)); d.append(a)
+        return d + who
+    }
+    private func pageAsk(_ a: UInt8, _ id: Int, _ size: Int, _ who: Data, _ most: Double) async -> Int? {
+        pages.insert(id)
+        return await request(10, 2, pageDeal(a, id, size, who), timeout: most, ok: { $0.count < 5 || ($0.u16(2) == id && $0[$0.startIndex + 4] == a) })?.u16(0)
+    }
+    private func pageID() -> Int { task = task >= 30000 ? 1 : task + 1; return Int(task) }
+    private static func say(_ s: Int?) -> String { s.map { name($0) } ?? "沒有回覆" }
+
+    /// 裝過而且開著自動更新，才會換新里程。導航結束每次都換（天空也換一張）；校時的時候，里程有變才換
+    func refreshClock(_ why: String) async {
+        guard clock.on || clock.half, clock.auto, !wanted, !paging, ctl != nil else { return }
+        if why == "校時", !clock.half, odo == nil || odo == clock.km { return }
+        if key != true { log("🕰 鑰匙關了，時鐘頁的里程下次再換"); return }
+        if moving == true {
+            log("🕰 還在騎，停下來再換時鐘頁的里程")
+            await wait(90) { moving != true || hurry || wanted || ctl == nil || key != true }
+        }
+        guard moving != true, !hurry, !wanted, ctl != nil, key == true else { return }
+        await installClock(why)
+    }
+
+    /// 把沙灘時鐘頁裝進儀表：和官方 App 裝時鐘同一個位置、同一套流程
+    @discardableResult func installClock(_ why: String) async -> Bool {
+        guard !wanted, !paging else { return false }
+        paging = true; clock.part = 0; clock.step = "連線中"; clock.bad = ""
+        more = UIApplication.shared.beginBackgroundTask(withName: "clock") { [weak self] in MainActor.assumeIsolated { self?.rest() } }      // 鎖手機也把它裝完
+        let bad = await putClock(why)
+        if let bad { clock.bad = bad; log("❌ 時鐘頁沒裝好：\(bad)") }
+        paging = false; clock.step = ""
+        if ctl != nil, !wanted, UIApplication.shared.applicationState == .background { close("時鐘頁換好了，讓出儀表") }
+        rest()
+        return bad == nil
+    }
+    private var more = UIBackgroundTaskIdentifier.invalid
+    private func rest() { if more != .invalid { UIApplication.shared.endBackgroundTask(more); more = .invalid } }
+
+    /// 回 nil＝裝好了，不然是原因
+    private func putClock(_ why: String) async -> String? {
+        if ctl == nil { await sync() }
+        await wait(6) { shaken || ctl == nil }
+        guard ctl != nil else { return "連不上儀表。鑰匙轉 ON、手機藍牙打開、官方 Noodoe App 往上滑掉，再試一次" }
+        _ = await request(12, 1)
+        guard key != false else { return "鑰匙要先轉 ON" }
+        guard let km = odo else { return "讀不到儀表的里程，再試一次" }
+        guard moving != true else { return "車子要停著才能裝" }
+        clock.step = "準備圖"
+        let sky = clock.next, first = clock.dayFirst
+        guard let b = await Task.detached(priority: .userInitiated, operation: { ClockPage.bundle(km: km, sky: sky, dayFirst: first) }).value else { return "圖準備不出來" }
+        log("🕰 換時鐘頁（\(why)）：里程 \(km)、第 \(sky + 1) 種天空、\(b.files.count) 個檔 \(b.bytes / 1024) KB，底圖 \(b.files[0].data.count / 1024) KB，結構 \(Self.marks(b.files[0].data))")
+        let was = screen
+        var r = await sendClock(b)
+        if r.bad != nil, r.again, ctl != nil, key != false, moving != true {      // 舊的裝到一半或放不下：先拿掉再重裝一次
+            log("🕰 \(r.bad ?? "")，先拿掉舊的再裝一次")
+            let x = await pageAsk(4, pageID(), 0, Data(count: 16), 20)
+            log("拿掉舊的時鐘頁：\(Self.say(x))")
+            await nap(1)
+            r = await sendClock(b)
+        }
+        if let x = r.bad { return ctl == nil ? "裝到一半斷線了。連上以後再裝一次就好" : x }
+        clock.done(km, sky)
+        // 裝好以後儀表會不會自己跳到時鐘頁
+        if was != 16 {
+            clock.step = "看儀表有沒有換頁"
+            let t = Date()
+            await wait(6) { screen == 16 || ctl == nil || wanted }
+            if screen == 16 { clock.jump = 1; log(String(format: "📺 裝好 %.1f 秒後，儀表換到時鐘頁", -t.timeIntervalSinceNow)) } else if ctl != nil, !wanted, key != false { clock.jump = 2; log("📺 裝好了，儀表沒有自己換到時鐘頁（現在是畫面 \(screen)）") }
+        }
+        return nil
+    }
+
+    /// 一次任務：開始 → 一個檔一個檔傳 → 完成。again＝先拿掉舊的再試一次可能有用
+    private func sendClock(_ b: PageBundle) async -> (bad: String?, again: Bool) {
+        for i in 0..<3 where dat == nil && ctl != nil { if i > 0 { await nap(1) }; openData() }
+        guard dat != nil else { return ("傳圖通道開不起來", false) }
+        defer { closeData() }
+        let id = pageID(), size = b.bytes, t = Date()
+        var st: Int?
+        for n in 1...4 {      // 剛連上或剛結束導航，儀表可能還在忙：等一下再問
+            st = await pageAsk(1, id, size, b.id, 22)
+            guard st == 5 || st == 13, n < 4, ctl != nil, key != false else { break }
+            log("時鐘頁：儀表回 \(Self.say(st))，3 秒後再問"); await nap(3)
+        }
+        if st == 21 { log("🕰 同一張已經在儀表裡"); return (nil, false) }
+        if st == 25 { return ("車子要停著才能裝", false) }
+        guard st == 0 else { return (st == nil ? "儀表沒有回應" : "儀表不讓裝：\(Self.say(st))", st != nil) }
+        clock.half = true
+        // 照官方，每 10 秒說一聲還在傳
+        let beat = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { if let self { self.send(10, 2, self.pageDeal(2, id, size, b.id)) } }
+        }
+        let t1 = Date()
+        var bad: String?, had = 0, sent = 0, slow = (0.0, "")
+        for (i, f) in b.files.enumerated() {
+            clock.step = "傳第 \(i + 1)／\(b.files.count) 個檔"; clock.part = Double(i) / Double(b.files.count + 3)
+            let a = Date(), r = await sendFile(f, i + 1, id), s = -a.timeIntervalSinceNow
+            if s > slow.0 { slow = (s, "第 \(i + 1) 個 \(f.data.count / 1024) KB") }
+            if let x = r.bad { bad = "第 \(i + 1) 個檔\(x)"; break }
+            if r.had { had += 1 } else { sent += 1 }
+        }
+        beat.invalidate()
+        guard ctl != nil else { return ("斷線了", false) }
+        clock.step = "儀表整理中"
+        let t2 = Date(), end = await pageAsk(3, id, size, b.id, 30)      // 沒傳成也照官方送「完成」，把任務收掉
+        log(String(format: "🕰 傳了 %d 個、原本就有 %d 個；開始 %.1f 秒、傳檔 %.1f 秒（最慢 %@ %.1f 秒）、完成 %.1f 秒，回 %@", sent, had, t1.timeIntervalSince(t), t2.timeIntervalSince(t1), slow.1, slow.0, -t2.timeIntervalSinceNow, Self.say(end)))
+        if let bad { return (bad, true) }
+        guard end == 0 else { return (end == nil ? "傳完了，儀表沒有回應" : "傳完了，儀表說不行：\(Self.say(end))", end != nil) }
+        return (nil, false)
+    }
+
+    /// 一個檔：開始 → 資料 → 完成。儀表說已經有了就跳過；上次傳到一半的，從斷的地方接著傳
+    private func sendFile(_ f: PageFile, _ no: Int, _ id: Int) async -> (bad: String?, had: Bool) {
+        let n = Data(f.name.utf8), all = f.data.count
+        let mine: (Data) -> Bool = { $0.count < 6 || ($0.u16(2) == id && $0.u16(4) == no) }
+        func ctrl(_ op: UInt16) -> Data {
+            var d = Data()
+            d.le(UInt16(id)); d.le(op); d.le(UInt16(no)); d.append(f.md5); d.le(Self.crc(f.data)); d.le(UInt32(all)); d.le(UInt16(n.count)); d.append(n)
+            return d
+        }
+        let got = await request(11, 2, ctrl(1), timeout: 15, data: true, ok: mine), st = got?.u16(0)
+        if st == 21 { return (nil, true) }
+        guard let r = got, st == 0 else { return ("開始：\(Self.say(st))", false) }
+        var off = r.count >= 10 ? r.u16(6) | r.u16(8) << 16 : 0
+        if off >= all { return (nil, true) }
+        if off > 0 { log("🕰 第 \(no) 個檔接著上次的 \(off) bytes 傳") }
+        while off < all {      // 每段 11,816 bytes、序號固定 1：官方 Android 和 AK550 車主裝時鐘都這樣
+            let e = min(all, off + 11_816)
+            var d = Data()
+            d.le(UInt16(id)); d.le(UInt16(no)); d.le(UInt16(1)); d.append(f.data.subdata(in: off..<e))
+            let s = await request(13, 2, d, timeout: 15, data: true, ok: mine)?.u16(0)
+            guard s == 0 else { return ("傳到 \(off)／\(all)：\(Self.say(s))", false) }
+            off = e
+        }
+        let z = await request(11, 2, ctrl(2), timeout: 20, data: true, ok: mine)?.u16(0)
+        return z == 0 || z == 21 ? (nil, false) : ("完成：\(Self.say(z))", false)
+    }
+
+    /// 從儀表拿掉
+    func removeClock() async {
+        guard !wanted, !paging else { return }
+        paging = true; clock.part = 0; clock.step = "從儀表拿掉"; clock.bad = ""
+        defer { paging = false; clock.step = "" }
+        if ctl == nil { await sync() }
+        await wait(6) { shaken || ctl == nil }
+        guard ctl != nil else { clock.bad = "連不上儀表。鑰匙轉 ON、官方 Noodoe App 往上滑掉，再試一次"; return }
+        let st = await pageAsk(4, pageID(), 0, Data(count: 16), 20)
+        log("🕰 拿掉時鐘頁：\(Self.say(st))")
+        if st == 0 || st == 2 { clock.gone() } else { clock.bad = "沒拿掉，儀表回：\(Self.say(st))" }
     }
 
     /// JPEG 裡各段的代號，儀表不收或顯示怪怪的時候拿來和官方比

@@ -41,7 +41,7 @@ struct NavView: View {
         return HStack(spacing: 10) {
             Image(systemName: meter.phase == .running ? "checkmark.circle.fill" : big ? "hand.tap.fill" : "speedometer").font(.system(size: big ? 24 : 16, weight: .semibold))
             VStack(alignment: .leading, spacing: 3) {
-                Text(nav.done && meter.phase == .idle ? "儀表已結束導航" : meter.phase.text).font(big ? .headline : .footnote.weight(.semibold))
+                Text(nav.done && meter.paging ? "正在把新里程換到時鐘頁，鑰匙先別關" : nav.done && meter.phase == .idle ? "儀表已結束導航" : meter.phase.text).font(big ? .headline : .footnote.weight(.semibold))
                 if meter.robbed > 0, meter.phase != .idle { Text("官方 Noodoe App 也在搶連線，把它往上滑掉比較穩").font(.caption) }
             }
             .fixedSize(horizontal: false, vertical: true)

@@ -2,6 +2,7 @@
 #if targetEnvironment(simulator)
 import SwiftUI
 import UIKit
+import CryptoKit
 
 @MainActor
 final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
@@ -59,6 +60,17 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
     var deaf = 0                            // 接下來有幾次開了通道卻完全不回應
     var boot: [Double] = []                 // 剛轉 ON：開了通道以後幾秒就關掉（實車 12/24 連續 8 次）
     private(set) var link: Int? = 1, opens = 0
+    var odo = 24049                         // 里程
+    // 時鐘頁（位置 0x0200）
+    var pageSay: [Int] = []                 // 接下來幾次「開始」故意回什麼；用完就照規矩
+    var pageCut = 0, pageOff = 0            // 傳到第幾個檔時斷線、熄火（0＝不會）
+    var pageBad = 0                         // 第幾個檔的資料故意說不行（一次）
+    var pageSlow = 1.5                      // 說完成以後幾秒才回
+    var pageJump = true                     // 裝好以後自己換到時鐘頁
+    private(set) var clockID: Data?, clockFiles: [String: Data] = [:], pageNew = 0, pageHad = 0, pageTries = 0, pageKeep = 0, pageGone = 0, broken = false
+    private struct Part { var name: String, md5: Data, crc: UInt32, size: Int, data: Data }
+    private struct Job { var id: Int, size: Int, who: Data, got: [(name: String, data: Data)] = [], open: [Int: Part] = [:], last = 0, at = Date() }
+    private var job: Job?, partial: [String: Data] = [:], kept: [String: Data] = [:]
     private var mute = false
     /// 官方 App 也在背景（照 12/24、12/26 實車紀錄）：儀表一連上它就開通道，3 秒後還開著就停手，不然 0.6 秒後再搶一次。front＝我們的 App 在畫面上，它搶不走，但也不會停
     var rival = false, front = false, wake = 0.1
@@ -116,6 +128,7 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
     }
     private func shut(_ p: String) {
         guard let s = side.removeValue(forKey: p) else { return }
+        if p == "sunray.control" { loseJob() }
         if p == "sunray.data" { pending = [:] }      // 傳到一半通道斷了，App 沒辦法取消，不算錯
         for x in [s.i as Stream, s.o as Stream] { x.delegate = nil; x.close(); x.remove(from: .main, forMode: .common) }
     }
@@ -194,10 +207,12 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
         case 2: size(12); reply(st(0)); if attr != 2 { fail("校時屬性 \(attr)") }
         case 4: size(20); reply(st(0))
         case 14: size(1); reply(st(5))
-        case 12: size(0); reads += 1; reply(Data([0, 0, key ? 1 : 0, 0xf1, 0x5d, 0, 0, 8, 0, 67, UInt8(min(255, max(0, speed * 3.6 * 1.11)))]))
+        case 12: size(0); reads += 1; reply(Data([0, 0, key ? 1 : 0, UInt8(odo & 255), UInt8(odo >> 8 & 255), UInt8(odo >> 16 & 255), 0, 8, 0, 67, UInt8(min(255, max(0, speed * 3.6 * 1.11)))]))
         case 10:
             size(27)
             let id = p.u16(0), a = Int(p[10])
+            if p.count == 27, p.u16(2) == 2 { pageTask(id, a, p); return }
+            if job != nil { fail("時鐘頁還沒裝完就開始導航") }
             if p[2] != 1 || p[3] != 0 || p[4] != 0 || p[5] != 1 || p.subdata(in: 6..<10) != Data(repeating: 0xff, count: 4) { fail("協商內容不對 \(p.hex)") }
             if a == 1 {
                 asks += 1
@@ -255,6 +270,7 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
             wholeAt = at(17, p.u16(15)); nearAt = at(23, p.u16(21))
             if p[31] != 1 || p[41] != 0xff || p.u16(27) != 0xffff || p.u16(29) != 0xffff { fail("固定欄位不對 \(p.hex)") }
         case 11:
+            if job != nil { pageFile(p); return }
             size(32)
             let op = p.u16(2), ft = p.u16(4), no = p.u16(6)
             let crc = UInt32(p.u16(22)) | UInt32(p.u16(24)) << 16, n = p.u16(26) | p.u16(28) << 16
@@ -292,6 +308,7 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
                 if pending.removeValue(forKey: ft) != nil { cancels += 1; ans(0, 0) } else { ans(23, 0) }
             } else { fail("傳圖操作 \(op)"); ans(4, 0) }
         case 13:
+            if job != nil { pageData(p); return }
             let ft = p.u16(2), q = p.u16(4)
             fileCame()
             if gone { reply(st(5)); return }
@@ -303,6 +320,151 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
             var d = st(0); d.le(UInt16(task)); d.le(UInt16(ft)); d.le(UInt16(q)); d.le(UInt32(p.count - 6)); d.le(UInt32(s.data.count))
             DispatchQueue.main.asyncAfter(deadline: .now() + Double(p.count) / rate) { MainActor.assumeIsolated { reply(d) } }   // 藍牙大約每秒 60 KB
         default: fail("沒看過的指令 \(cmd)")
+        }
+    }
+    // MARK: 時鐘頁：照官方 Android App 和 AK550 車主裝時鐘的規矩檢查
+    private func say(_ n: Int...) -> Data { var d = Data(); n.forEach { d.le(UInt16($0)) }; return d }
+    /// 斷線：任務沒了，傳到一半的檔留著
+    private func loseJob() {
+        guard let j = job else { return }
+        for x in j.open.values where !x.data.isEmpty { partial[x.name] = x.data }
+        for x in j.got { kept[x.name] = x.data }
+        job = nil; broken = true; clockID = nil
+    }
+    private func pageTask(_ id: Int, _ a: Int, _ p: Data) {
+        func back(_ s: Int, _ t: Double = 0.1) { var d = say(s, id); d.append(UInt8(a)); DispatchQueue.main.asyncAfter(deadline: .now() + t) { MainActor.assumeIsolated { self.put("sunray.control", 10, 10, d) } } }
+        if p.u16(4) != 0x0200 { fail("檔案任務的位置不對 \(p.u16(4))，只能是時鐘"); back(4); return }
+        let who = p.subdata(in: 11..<27), n = p.u16(6) | p.u16(8) << 16
+        switch a {
+        case 1:
+            pageTries += 1
+            if live { fail("導航中開時鐘頁的任務") }
+            if side["sunray.data"] == nil { fail("裝時鐘頁沒有先開傳圖通道") }
+            if !pageSay.isEmpty { back(pageSay.removeFirst()); return }
+            if !key { back(5); return }
+            if who == clockID { back(21); return }
+            if n < 1000 || n > 400_000 { fail("時鐘頁大小不對 \(n)") }
+            job = Job(id: id, size: n, who: who); back(0)
+        case 2:
+            pageKeep += 1
+            if job?.id != id { fail("沒有任務還說「還在傳」") }
+            back(0)
+        case 3:
+            guard let j = job else { back(5); return }
+            if j.id != id || j.who != who || j.size != n { fail("時鐘頁「完成」和「開始」對不起來") }
+            job = nil
+            let all = j.got.reduce(0) { $0 + $1.data.count }
+            if all == j.size, j.open.isEmpty { check(j); clockID = who; clockFiles = Dictionary(uniqueKeysWithValues: j.got.map { ($0.name, $0.data) }); kept = clockFiles; partial = [:]; broken = false } else {
+                for x in j.got { kept[x.name] = x.data }
+                broken = true; clockID = nil
+            }
+            back(0, pageSlow)
+            if pageJump, clockID != nil { DispatchQueue.main.asyncAfter(deadline: .now() + pageSlow + 1) { MainActor.assumeIsolated { if self.job == nil, !self.live { self.screen = 16; self.page = 0; self.pageNote() } } } }
+        case 4:
+            pageGone += 1
+            if n != 0 || who != Data(count: 16) { fail("拿掉時鐘頁的內容不對") }
+            let was = clockID != nil || broken
+            clockID = nil; clockFiles = [:]; kept = [:]; partial = [:]; broken = false; back(was ? 0 : 2)
+        default: fail("時鐘頁任務操作 \(a)"); back(4)
+        }
+    }
+    private func pageFile(_ p: Data) {
+        guard var j = job, p.count >= 32 else { return }
+        let op = p.u16(2), no = p.u16(4), md = p.subdata(in: 6..<22), crc = UInt32(p.u16(22)) | UInt32(p.u16(24)) << 16, n = p.u16(26) | p.u16(28) << 16, l = p.u16(30)
+        func back(_ s: Int, _ v: Int) { var d = say(s, j.id, no); d.le(UInt32(v)); put("sunray.data", 11, 10, d) }
+        guard p.count == 32 + l, let name = String(data: p.dropFirst(32), encoding: .utf8) else { fail("檔名長度不對 \(p.count) \(l)"); back(6, 0); return }
+        if p.u16(0) != j.id { fail("時鐘頁的檔案不是這個任務的"); back(23, 0); return }
+        if -j.at.timeIntervalSinceNow > 10 { fail("時鐘頁超過 10 秒沒有動作") }
+        j.at = Date()
+        if !name.hasPrefix(md.map { String(format: "%02x", $0) }.joined() + ".") { fail("檔名不是內容的 MD5：\(name)") }
+        if op == 1 {
+            if no != j.last + 1 { fail("檔案順序 \(no)，上一個是 \(j.last)") }
+            j.last = no
+            if let x = kept[name] { j.got.append((name, x)); pageHad += 1; job = j; back(21, 0); return }
+            let half = partial.removeValue(forKey: name) ?? Data()
+            if half.count >= n { j.got.append((name, half)); pageNew += 1; job = j; back(0, n); return }      // 上次就傳完了，只差沒說
+            j.open[no] = Part(name: name, md5: md, crc: crc, size: n, data: half); job = j; back(0, half.count)
+        } else if op == 2 {
+            guard let x = j.open.removeValue(forKey: no) else { fail("沒開始就完成"); back(2, 0); return }
+            if x.data.count != n || x.size != n || x.crc != crc || Self.crc(x.data) != crc || Data(Insecure.MD5.hash(data: x.data)) != md { fail("時鐘頁第 \(no) 個檔內容不對 \(x.data.count)／\(n)"); job = j; back(24, 0); return }
+            j.got.append((name, x.data)); pageNew += 1; bytes += n; job = j; back(0, n)
+        } else { fail("時鐘頁檔案操作 \(op)"); back(4, 0) }
+    }
+    private func pageData(_ p: Data) {
+        guard var j = job else { return }
+        let no = p.u16(2), n = p.count - 6
+        guard p.u16(0) == j.id, var x = j.open[no] else { fail("時鐘頁的資料沒有對應的檔"); put("sunray.data", 13, 10, say(8, p.u16(0), no)); return }
+        if p.u16(4) != 1 { fail("時鐘頁分段序號 \(p.u16(4))，應該固定 1") }
+        if n > 11_816 || (n % 4 != 0 && x.data.count + n != x.size) { fail("時鐘頁一段 \(n) bytes") }
+        j.at = Date()
+        if pageBad == no { pageBad = 0; job = j; put("sunray.data", 13, 10, say(8, j.id, no, 0, 0, 0, 0, 0)); return }
+        x.data.append(p.dropFirst(6)); j.open[no] = x; job = j
+        if pageCut == no { pageCut = 0; plug(false); return }
+        if pageOff == no { pageOff = 0; turnKey(false) }
+        var d = say(0, j.id, no, 0); d.le(UInt32(n)); d.le(UInt32(x.data.count))
+        DispatchQueue.main.asyncAfter(deadline: .now() + Double(p.count) / rate) { MainActor.assumeIsolated { self.put("sunray.data", 13, 10, d) } }
+    }
+    /// 裝好的那一頁，每個檔、設定檔的每一格都對一次
+    private func check(_ j: Job) {
+        guard let c = j.got.last, c.name.hasSuffix(".cfg") else { fail("設定檔不是最後一個"); return }
+        if c.data.count > 8191 { fail("設定檔太大 \(c.data.count)") }
+        if Data(Insecure.MD5.hash(data: c.data)) != j.who { fail("任務的編號不是設定檔的 MD5") }
+        let names = Set(j.got.dropLast().map { $0.name }), box = Dictionary(uniqueKeysWithValues: j.got.map { ($0.name, $0.data) })
+        guard let o = (try? JSONSerialization.jsonObject(with: c.data)) as? [String: Any], Set(o.keys) == ["files", "configuration"], let f = o["files"] as? [String], let g = (o["configuration"] as? [String: Any])?["widgets"] as? [[String: Any]] else { fail("設定檔讀不懂"); return }
+        if Set(f) != names || f.count != names.count { fail("設定檔列的檔和傳的不一樣") }
+        var used = Set<String>()
+        for w in g {
+            let n = w["name"] as? String ?? "", form = w["format"] as? String ?? ""
+            func l(_ k: String) -> [String] { let v = w[k] as? [String] ?? ["?"]; used.formUnion(v); return v }
+            switch n {
+            case "BackgroundWidget":
+                if Set(w.keys) != ["name", "images", "imageType"] || w["imageType"] as? String != "single" || l("images").count != 1 { fail("底圖設定不對") }
+                let d = box[l("images")[0]] ?? Data(), i = UIImage(data: d)
+                if i?.size != CGSize(width: 480, height: 480) || d.count > 66_578 { fail("底圖 \(i?.size ?? .zero) \(d.count) bytes") }
+                jpeg([UInt8](d))
+            case "ClockDigitWidget", "DateWidget":
+                var k: Set = ["name", "format", "digitImages", "monthImages", "periodImages", "punctuationImages", "weekdayImages"]
+                if n == "DateWidget" { k.formUnion(["centerX", "centerY"]) }
+                if Set(w.keys) != k { fail("\(n) 的欄位不對 \(w.keys.sorted())") }
+                let q = [l("digitImages").count, l("monthImages").count, l("periodImages").count, l("punctuationImages").count, l("weekdayImages").count]
+                let ok = n == "ClockDigitWidget" ? form == "HH:mm" && q == [10, 0, 0, 1, 0] : form == "EEEE" ? q == [0, 0, 0, 0, 7] : ["MMMM dd", "dd MMMM"].contains(form) && q == [10, 12, 0, 0, 0]
+                if !ok { fail("\(n) \(form) 的圖數不對 \(q)") }
+            default: fail("沒看過的零件 \(n)")
+            }
+        }
+        if used != names { fail("有圖沒用到或少了 \(used.symmetricDifference(names).count) 張") }
+        for (n, d) in box where n.hasSuffix(".png") {
+            let b = [UInt8](d)
+            guard b.count > 26, b[0] == 0x89, let i = UIImage(data: d) else { fail("\(n) 不是 PNG（Xcode 改過？）"); continue }
+            if b[24] != 8 || b[25] != 6 { fail("\(n) 不是 8 位元 RGBA") }
+            if i.size.width * i.size.height > 16_000 { fail("\(n) 太大 \(i.size)") }
+        }
+    }
+    /// 儀表會拼出來的樣子：只用傳進來的檔和設定
+    func clockPicture(_ at: Date) -> UIImage? {
+        guard let c = clockFiles.first(where: { $0.key.hasSuffix(".cfg") }), let o = (try? JSONSerialization.jsonObject(with: c.value)) as? [String: Any], let g = (o["configuration"] as? [String: Any])?["widgets"] as? [[String: Any]] else { return nil }
+        let t = Calendar(identifier: .gregorian).dateComponents([.month, .day, .hour, .minute, .weekday], from: at), f = UIGraphicsImageRendererFormat()
+        f.scale = 1
+        return UIGraphicsImageRenderer(size: CGSize(width: 480, height: 480), format: f).image { _ in
+            for w in g {
+                func l(_ k: String, _ i: Int) -> UIImage? { (w[k] as? [String]).flatMap { i < $0.count ? clockFiles[$0[i]] : nil }.flatMap { UIImage(data: $0) } }
+                func two(_ n: Int) -> [UIImage?] { [l("digitImages", n / 10), l("digitImages", n % 10)] }
+                var v: [UIImage?] = [], gap = -1
+                switch w["format"] as? String ?? "" {
+                case "HH:mm": v = two(t.hour!) + [l("punctuationImages", 0)] + two(t.minute!)
+                case "MMMM dd": v = [l("monthImages", t.month! - 1)] + two(t.day!); gap = 0
+                case "dd MMMM": v = two(t.day!) + [l("monthImages", t.month! - 1)]; gap = 1
+                case "EEEE": v = [l("weekdayImages", t.weekday! - 1)]
+                default: l("images", 0)?.draw(at: .zero); continue
+                }
+                let q = v.compactMap { $0 }, cx = (w["centerX"] as? Double) ?? 240, cy = (w["centerY"] as? Double) ?? 240
+                let wide = q.map { Double($0.size.width) }.reduce(gap < 0 ? 0 : 6, +)
+                var x = cx - wide / 2
+                for (i, u) in q.enumerated() {
+                    u.draw(at: CGPoint(x: x.rounded(), y: (cy - Double(u.size.height) / 2).rounded()))
+                    x += Double(u.size.width) + (i == gap ? 6 : 0)
+                }
+            }
         }
     }
     private func jpeg(_ b: [UInt8]) {

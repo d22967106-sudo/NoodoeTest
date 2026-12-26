@@ -216,7 +216,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         show = Show(symbol: "flag.checkered", dist: "到了", text: to?.name ?? "目的地")
         UIApplication.shared.isIdleTimerDisabled = false
         ending = Task {
-            await meter.finish([(2, 8), (104, 1)])
+            await meter.finish([(2, meter.clock.on && meter.clock.auto ? 5 : 8), (104, 1)])      // 要換時鐘頁的話早點收，趁鑰匙還開著
             if done || !on { rests() }
         }
     }
@@ -359,7 +359,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         var still = false
         if var d = drive {
             // 等按「同意」、熄火時先停著；剛接上儀表也停幾秒，看得到開始的畫面
-            let p = meter.phase, hold = p == .linking || p == .asking || p == .keyOff || (p == .running && meter.navCount < 5)
+            let p = meter.phase, hold = p == .linking || p == .asking || p == .keyOff || p == .page || (p == .running && meter.navCount < 5)
             still = paused || hold
             if still { got(Fix(at: d.t.point(d.s), acc: 5, speed: 0, course: nil, time: now)) } else { let x = d.step(now, rate); drive = d; got(x) }
         }
