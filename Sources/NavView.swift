@@ -40,7 +40,11 @@ struct NavView: View {
         let big = meter.phase == .asking
         return HStack(spacing: 10) {
             Image(systemName: meter.phase == .running ? "checkmark.circle.fill" : big ? "hand.tap.fill" : "speedometer").font(.system(size: big ? 24 : 16, weight: .semibold))
-            Text(nav.done && meter.phase == .idle ? "儀表已結束導航" : meter.phase.text).font(big ? .headline : .footnote.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(nav.done && meter.phase == .idle ? "儀表已結束導航" : meter.phase.text).font(big ? .headline : .footnote.weight(.semibold))
+                if meter.robbed > 0, meter.phase != .idle { Text("官方 Noodoe App 也在搶連線，把它往上滑掉比較穩").font(.caption) }
+            }
+            .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             if stuck { Button("再問一次") { meter.askAgain() }.buttonStyle(TeaLine()) }
             if nav.sim, !big { Text("模擬").font(.caption.weight(.semibold)).padding(.horizontal, 9).padding(.vertical, 4).background(Tea.line, in: Capsule()) }

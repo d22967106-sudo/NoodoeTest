@@ -1073,6 +1073,7 @@ struct RouteHome: View {
         }
         if only.contains("grow") { await SelfTest.grow(nav) }
         if only.isEmpty || only.contains("cover") { await SelfTest.cover(nav) }
+        if only.isEmpty || only.contains("rival") { await SelfTest.rival(nav) }
         if only.isEmpty || only.contains("link") { await SelfTest.link(nav) }
         if let x = only.first(where: { $0.hasPrefix("real=") }) {      // real=幾小時-種子
             let q = x.dropFirst(5).split(separator: "-"); FakeMeter.shared.meter = nav.meter

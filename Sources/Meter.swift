@@ -137,6 +137,10 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
     private var linkID: Int?, deaf = 0                       // 開通道時的連線編號；連續幾次開了通道卻收不到資料
     private var shaken = false                               // 這條通道握過手了
     private var ghost = false                                // 是我們自己關掉的，儀表可能還留著舊任務：接回後先請它結束
+    /// 官方 Noodoe App 也在背景時會互搶通道。照 12/24、12/26 兩趟實車紀錄：它一連上就開，3 秒後還開著才停手，不然每 3.6 秒再搶一次；
+    /// 我們在畫面上時它搶不走，但也不會停，一鎖手機就被搶走，儀表跳回原始頁。所以先讓它連完，到這個時間再接手，它就不會再搶
+    private var calm = Date.distantPast
+    @Published private(set) var robbed = 0                   // 這趟被搶走幾次
     private var alone: Date?, looked = Date.distantPast, eager = false      // 什麼時候開始找不到儀表、上次重新要配件清單的時間、不用等
     private var asked = 0, answered = 0                      // 讀騎乘狀態：連續幾次沒有任何回應、這次連線回過幾次
     var night = false                                        // 儀表用夜間顏色
@@ -214,6 +218,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
     // MARK: 連線
     func plugged(_ on: Bool) {
         log(on ? "🔌 儀表連上手機" : "🔌 儀表斷線")
+        if on { calm = Date(timeIntervalSinceNow: 5) }
         if !on, ctl != nil { close("配件斷線") } else { stale() }
     }
     /// App 在背景時系統偶爾漏掉斷線通知，通道看起來還開著，其實已經沒用了：連線編號換了，或讀騎乘狀態一直沒回應，就關掉重連
@@ -324,7 +329,14 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
             parse(id)
         case .errorOccurred, .endEncountered:
             let why = e == .errorOccurred ? "錯誤 \(s.streamError?.localizedDescription ?? "")" : "對方結束"
-            if s === dat?.input || s === dat?.output { log("⚠️ 傳圖通道\(why)"); closeData() } else if s === ctl?.input || s === ctl?.output { close(why) }
+            if s === dat?.input || s === dat?.output { log("⚠️ 傳圖通道\(why)"); closeData() } else if s === ctl?.input || s === ctl?.output {
+                calm = Date(timeIntervalSinceNow: 4.6)
+                close(why)
+                if port.info != nil {      // 儀表還連著，通道卻被關掉：是別的 App 開了同一條
+                    robbed += 1
+                    if robbed == 1 { log("🤝 通道被別的 App 搶走，多半是官方 Noodoe App。先讓它連完再接手；把它往上滑掉就不會搶") }
+                }
+            }
         default: break
         }
     }
@@ -461,7 +473,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
     // MARK: 導航任務
     func begin() {
         guard !wanted else { return }
-        wanted = true; again = false; hurry = false; still = false; tally = Tally()
+        wanted = true; again = false; hurry = false; still = false; robbed = 0; tally = Tally()
         let old = loop
         loop = Task { await old?.value; await run() }
     }
@@ -483,7 +495,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         await endTask()
         await loop?.value
         want = []
-        if tally.asks > 0 { log(String(format: "📊 這趟：詢問 %d 次、更新 %d 次、傳圖 %d 張（沒傳成 %d）、最久 %.0f 秒沒傳圖（補傳 %d 次）、儀表不收圖 %d 次", tally.asks, tally.navs, tally.ok, tally.bad, tally.idle, tally.again, tally.lost)) }
+        if tally.asks > 0 { log(String(format: "📊 這趟：詢問 %d 次、更新 %d 次、傳圖 %d 張（沒傳成 %d）、最久 %.0f 秒沒傳圖（補傳 %d 次）、儀表不收圖 %d 次", tally.asks, tally.navs, tally.ok, tally.bad, tally.idle, tally.again, tally.lost) + (robbed > 0 ? "、通道被別的 App 搶走 \(robbed) 次" : "")) }
         phase = .idle
         if ctl != nil, UIApplication.shared.applicationState == .background { close("導航結束，讓出儀表") }   // 鎖著螢幕到達時，進背景那次還在導航，沒關到
     }
@@ -508,6 +520,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
                 alone = nil; eager = false
                 phase = blocked > 1 ? .failed("儀表被占用，請把官方 Noodoe App 關掉（往上滑掉）") : .linking
                 await nap(1.5)   // 剛連上時會斷線又重連，等穩定
+                await wait { !wanted || port.info == nil || Date() >= calm }
                 let n = rx
                 guard wanted, port.info != nil, await connect() else { await nap(2); continue }
                 await handshake()
@@ -544,7 +557,15 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
             if ctl == nil || key == false { continue }
             if st == 15 { phase = .refused } else {
                 tries += 1
-                if tries < (st == 5 || st == 13 ? 10 : 3) { await endOld(); log("3 秒後再問一次"); await nap(3); continue }   // 剛接上時儀表可能先回 5，要等它準備好（AK550 車主實測）
+                if tries < (st == 5 || st == 13 ? 10 : 3) {      // 剛接上時儀表可能先回 5，要等它準備好（AK550 車主實測）
+                    await endOld(); log("3 秒後再問一次"); await nap(3)
+                    if st == 10, moving == true {      // 騎車中沒空按，一直跳出來還會擋畫面
+                        log("騎車中，停下來再問")
+                        await wait(120) { moving != true || again || ctl == nil || key == false || !wanted }
+                        again = false
+                    }
+                    continue
+                }
                 phase = .failed(st == 10 || st < 0 ? "儀表等不到「同意」" : "儀表回狀態 \(Self.name(st))")
             }
             tries = 0

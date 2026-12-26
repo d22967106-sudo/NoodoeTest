@@ -269,7 +269,7 @@ enum SelfTest {
         say("✗ 等不到：\(what)")
         return false
     }
-    private static func nap(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1e9)) }
+    static func nap(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1e9)) }
     @MainActor private static func both(_ n: String) async { await shot(n); FakeMeter.shared.face = true; await nap(1); await shot(n + "m"); FakeMeter.shared.face = false; await nap(0.5) }
 
     /// 模擬行駛走完整趟：不同意、沒按、熄火再發動、斷線重連、到達
@@ -319,7 +319,7 @@ enum SelfTest {
         say("斷線（儀表還記著舊的導航）"); m.sticky = true; m.key = false; m.plug(false)
         _ = await until(5, "斷線") { v.meter.phase == .noMeter }
         await nap(3); m.plug(true)
-        _ = await until(15, "熄火中連回來") { v.meter.phase == .keyOff }
+        _ = await until(20, "熄火中連回來") { v.meter.phase == .keyOff }
         await nap(3); m.turnKey(true)
         _ = await until(15, "重連後接回") { v.meter.phase == .running }
         say("\(m.asks == ask0 + 2 && !m.sticky ? "◯" : "✗") 儀表不讓新的進來：結束舊的再問，共問 \(m.asks - ask0) 次")
@@ -685,7 +685,11 @@ enum SelfTest {
             for _ in 0..<7 { _ = z.next() }
             // 儀表
             m.answers = z.next() < 0.2 ? [10, 0] : []; m.delay = u(1.5, 8); m.key = true; m.rate = [60000, 60000, 30000, 18000][min(3, Int(z.next() * 4))]      // 傳圖有時比較慢
-            m.boot = z.next() < 0.5 ? [2.2, 1.9, 1.5, 1.3, 1.1, 0.8, 0.5].map { $0 * u(0.7, 1.3) } : []
+            let foe = z.next()
+            m.boot = foe < 0.15 ? [2.2, 1.9, 1.5].map { $0 * u(0.7, 1.3) } : []
+            m.rival = foe > 0.45; m.wake = u(0.1, 0.8); m.front = z.next() < 0.6      // 官方 App 也在背景；轉 ON 時我們的 App 在畫面上，同意後幾秒才鎖手機
+            var lockAt = -1, stolen = m.stolen
+            if m.rival { did["官方 App 也開著", default: 0] += 1 }
             m.plugged = false
             v.start(r, goal, sim: false)
             guard var cur = v.road else { say("✗ 第 \(trips) 趟開不起來"); break }
@@ -696,6 +700,8 @@ enum SelfTest {
             while !v.done, n < 2400 {
                 n += 1
                 if n == plugAt { m.plug(true); slowAt = Date() }
+                if m.front, k.phase == .running { if lockAt < 0 { lockAt = n + Int(u(2, 12)) } else if n >= lockAt { m.front = false } }
+                if m.stolen > stolen { stolen = m.stolen; did["通道被官方 App 搶走", default: 0] += 1; slowAt = Date() }
                 if let f = y.step() { v.got(f) }
                 await nap(1)
                 guard let app = v.road else { break }
@@ -771,7 +777,7 @@ enum SelfTest {
             _ = await until(40, "收尾") { k.phase == .idle }
             errs = m.errors
             v.close(); await nap(2)
-            m.plugged = true; m.boot = []; m.answers = []; m.plug(false); await nap(1)
+            m.plugged = true; m.boot = []; m.answers = []; m.rival = false; m.front = false; m.plug(false); await nap(1)
         }
         late.sort(); gapS.sort(); back.sort(); stood.sort()
         func pc(_ l: [Double], _ p: Double) -> Double { l.isEmpty ? 0 : l[min(l.count - 1, Int(Double(l.count) * p))] }
@@ -812,15 +818,15 @@ enum SelfTest {
         m.plug(false); m.boot = [3.4]; m.delay = 3
         v.start(r, goal, sim: false); _ = await ride(3) { false }; m.plug(true)
         let e0 = m.errors
-        say2("等同意時斷線，同意晚到", await ride(60) { k.phase == .running }, 25, "，封包錯誤 \(m.errors - e0) 次")
+        say2("等同意時斷線，同意晚到", await ride(60) { k.phase == .running }, 32, "，封包錯誤 \(m.errors - e0) 次")
         _ = await ride(6) { false }
         v.stop(); _ = await until(30, "收尾") { k.phase == .idle && m.clean }; v.close(); await nap(2); m.plug(false); s = 0
-        // 照 12/24 實車：連上以後通道開了又被關，8 次
-        m.plugged = false; m.boot = [2.2, 1.9, 1.5, 1.3, 1.1, 0.8, 0.5, 1.2]; m.delay = 2.2
+        // 連上以後通道開了又被關 3 次（12/24 實車那 8 次，後來查出是官方 App 在搶，見 rival）
+        m.plugged = false; m.boot = [2.2, 1.9, 1.5]; m.delay = 2.2
         v.start(r, goal, sim: false)
         _ = await ride(5) { false }
         m.plug(true); let n0 = m.asks
-        say2("剛轉 ON 通道斷 8 次", await ride(90) { k.phase == .running }, 70, "，詢問 \(m.asks - n0) 次")
+        say2("剛轉 ON 通道斷 3 次", await ride(90) { k.phase == .running }, 45, "，詢問 \(m.asks - n0) 次")
         _ = await ride(12) { false }
         let o = m.opens; m.freeze()
         _ = await ride(3) { false }
@@ -877,6 +883,54 @@ enum SelfTest {
         say("\(got == ["無", "看看", ro, rn, rn] ? "◯" : "✗") 上一次的紀錄不會被只是打開看看蓋掉：\(got)")
         say("App 紀錄：" + k.book.lines.filter { $0.contains("關閉通道") || $0.contains("⚠️") }.suffix(24).map { String($0.dropFirst(0).prefix(70)) }.joined(separator: "⏎"))
         v.close(); await nap(2); m.delay = 1; feeding = false; dark(false)
+    }
+
+    /// 官方 Noodoe App 也開著、在背景搶通道（12/26 實車：按同意以後一鎖手機，儀表就跳回原始頁）；騎車中不要一直跳出詢問
+    @MainActor static func rival(_ v: Navigator) async {
+        let a = CLLocationCoordinate2D(latitude: 25.036, longitude: 121.45), goal = Place(name: "林口", detail: "", lat: 25.0777, lon: 121.3917)
+        guard let r = try? Router.shared.route(a, goal.at, via: []) else { say("✗ 算不出路線"); return }
+        let m = FakeMeter.shared, k = v.meter, t = Track(r)
+        m.meter = k; m.answers = []; m.boot = []; m.key = true; m.delay = 2.5; feeding = true; dark(true)
+        var s = 0.0
+        func ride(_ most: Double, _ speed: Double = 0, _ ok: () -> Bool) async -> Double? {
+            let t0 = Date()
+            while -t0.timeIntervalSinceNow < most {
+                if ok() { return -t0.timeIntervalSinceNow }
+                s = min(t.total - 200, s + speed)
+                v.got(Fix(at: t.point(s), acc: 6, speed: speed, course: speed > 0 ? t.heading(s - 4, s + 4) : nil, time: Date().timeIntervalSinceReferenceDate)); await nap(1)
+            }
+            return nil
+        }
+        func end() async { v.stop(); _ = await until(30, "收尾") { k.phase == .idle && m.clean }; v.close(); await nap(2); m.rival = false; m.plug(false); m.answers = []; s = 0 }
+        /// front＝轉 ON 時我們的 App 在畫面上；lock＝同意後幾秒鎖手機；wake＝官方 App 幾秒才醒；most＝最多可以被搶走幾次
+        func once(_ n: String, front: Bool, lock: Double, wake: Double, most: Int) async {
+            m.plug(false); m.rival = true; m.wake = wake; m.front = front
+            v.start(r, goal, sim: false); _ = await ride(2) { false }
+            let n0 = m.stolen, a0 = m.asks, e0 = m.errors
+            m.plug(true)
+            let x = await ride(60) { k.phase == .running }
+            _ = await ride(lock) { false }
+            m.front = false
+            var down = 0
+            for _ in 0..<45 { _ = await ride(1.2, 9) { false }; if k.phase != .running { down += 1 } }
+            let ok = (x ?? 999) < 20 && m.stolen - n0 <= most && k.phase == .running && m.errors == e0
+            say("\(ok ? "◯" : "✗") \(n)：\(x.map { String(format: "%.0f 秒導航中", $0) } ?? "沒接上，\(k.phase.text)")，鎖手機以後被搶走 \(m.stolen - n0) 次、停了約 \(Int(Double(down) * 1.2)) 秒，現在\(k.phase.text)；一共詢問 \(m.asks - a0) 次、封包錯誤 \(m.errors - e0) 次")
+            if !ok { for l in k.book.lines.suffix(30) { say("　　" + l.prefix(100)) } }
+            await end()
+        }
+        await once("官方 App 也開著，手機鎖著轉 ON", front: false, lock: 1, wake: 0.1, most: 0)
+        await once("官方 App 也開著，App 在畫面上轉 ON、同意 2 秒後鎖手機", front: true, lock: 2, wake: 0.3, most: 0)
+        await once("官方 App 晚 4 秒才醒，同意 2 秒後鎖手機", front: true, lock: 2, wake: 4, most: 1)
+        // 騎車中沒空按同意：不要一直跳出來，停下來馬上再問
+        m.plug(false); m.answers = [10, 0]; v.start(r, goal, sim: false); _ = await ride(2) { false }
+        let a0 = m.asks; m.plug(true)
+        _ = await ride(30) { m.asks > a0 }; m.drive(true)
+        _ = await ride(45, 9) { false }
+        let during = m.asks - a0; m.drive(false)
+        let x = await ride(20) { k.phase == .running }
+        say("\(during == 1 && (x ?? 99) < 12 ? "◯" : "✗") 騎車中沒按同意：騎的 45 秒內問了 \(during) 次，停下來 \(x.map { String(format: "%.0f 秒接上", $0) } ?? "沒接上，\(k.phase.text)")")
+        await end()
+        m.plug(true); m.delay = 1; feeding = false; dark(false)
     }
 
     /// 導航頁開得起來、結束後關得掉，關掉以後回到首頁

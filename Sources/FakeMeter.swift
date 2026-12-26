@@ -60,6 +60,30 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
     var boot: [Double] = []                 // 剛轉 ON：開了通道以後幾秒就關掉（實車 12/24 連續 8 次）
     private(set) var link: Int? = 1, opens = 0
     private var mute = false
+    /// 官方 App 也在背景（照 12/24、12/26 實車紀錄）：儀表一連上它就開通道，3 秒後還開著就停手，不然 0.6 秒後再搶一次。front＝我們的 App 在畫面上，它搶不走，但也不會停
+    var rival = false, front = false, wake = 0.1
+    private(set) var stolen = 0
+    private var its = false, bout = 0
+    private func fight() {
+        bout += 1; its = false
+        guard rival else { return }
+        let n = bout, w = wake
+        Task { @MainActor [weak self] in
+            await SelfTest.nap(w)
+            while let self, self.rival, self.plugged, self.bout == n {
+                if self.side["sunray.control"] == nil || !self.front {
+                    if self.side["sunray.control"] != nil {
+                        self.stolen += 1
+                        self.shut("sunray.data"); self.shut("sunray.control"); self.live = false; self.files = [:]; self.shown = []; self.screen = 0; self.page = 0
+                    }
+                    self.its = true
+                }
+                await SelfTest.nap(3)
+                if self.its { return }
+                await SelfTest.nap(0.6)
+            }
+        }
+    }
     /// 藍牙悄悄斷掉：通道看起來還開著，什麼都不回，系統也沒通知
     func freeze() { mute = true }
     /// 悄悄斷線又連上，系統沒通知 App，只有連線編號換了
@@ -84,7 +108,7 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
         for x in [bi as Stream, bo as Stream] { x.delegate = self; x.schedule(in: .main, forMode: .common); x.open() }
         side[proto] = s
         if proto == "sunray.control" {
-            probed = false; opens += 1; mute = deaf > 0
+            probed = false; opens += 1; mute = deaf > 0; its = false
             if deaf > 0 { deaf -= 1 }
             if !boot.isEmpty { let t = boot.removeFirst(); DispatchQueue.main.asyncAfter(deadline: .now() + t) { [weak self, weak s] in MainActor.assumeIsolated { if let self, let s, self.side[proto] === s { self.shut(proto) } } } }
         }
@@ -104,6 +128,7 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
         if on { link = (link ?? 0) + 1 }
         if !on { shut("sunray.data"); shut("sunray.control"); pending = [:]; shown = []; if !sticky { live = false; files = [:] } }
         meter?.plugged(on)
+        if on { fight() } else { bout += 1 }
     }
     func flip(_ p: Int) { page = p; pageNote() }
     /// 忘記這趟導航：畫面還在，箭頭和距離照收，圖都不收
