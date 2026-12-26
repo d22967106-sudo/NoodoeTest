@@ -878,7 +878,7 @@ struct RouteHome: View {
                 }.padding(.vertical, 2)
                 stops
                 if d.noDraw {
-                    TeaNote(text: "再下載約 25 MB 的道路資料，儀表的路線圖才會畫出周邊道路。", icon: "arrow.down.circle")
+                    TeaNote(text: "轉彎圖換了新畫法，要再下載約 32 MB 的道路資料。不下載也能導航，只是用舊的圖。", icon: "arrow.down.circle")
                     Button("下載道路資料") { Task { await d.download() } }.buttonStyle(TeaLine())
                 }
                 if r.main { TeaNote(text: "有一段圖上的機車道沒接好，路線先畫在主線。騎到那裡請照標誌走機車道或慢車道。") }

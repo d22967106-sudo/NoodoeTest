@@ -1,4 +1,4 @@
-// 奶茶色的儀表圖。道路、水域、綠地讀 draw.sqlite（map/draw.py 產生）；沒有這個檔時只畫路線
+// 儀表圖（可可色）。道路、水域、綠地讀 draw2.sqlite（map/road.py 產生）；只有舊的 draw.sqlite 時轉彎圖用舊畫法，都沒有就只畫路線
 import UIKit
 import SQLite3
 import CoreLocation
@@ -10,12 +10,20 @@ final class DrawData: @unchecked Sendable {
     private var memo: [Int: [UInt8]] = [:], order: [Int] = []
     private let lock = NSLock()
     var ready: Bool { lock.lock(); defer { lock.unlock() }; return db != nil }
+    /// 道路帶著屬性（1.0.7 起的圖資），轉彎圖才畫得細
+    private var rich = false
+    var fine: Bool { lock.lock(); defer { lock.unlock() }; return db != nil && rich }
 
     func open(_ u: URL) {
         close()
         guard FileManager.default.fileExists(atPath: u.path) else { return }
         var d: OpaquePointer?
-        if sqlite3_open_v2(u.path, &d, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK { lock.lock(); db = d; lock.unlock() } else { sqlite3_close(d) }
+        if sqlite3_open_v2(u.path, &d, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK {
+            var st: OpaquePointer?
+            let r = sqlite3_prepare_v2(d, "SELECT data FROM road LIMIT 1", -1, &st, nil) == SQLITE_OK
+            sqlite3_finalize(st)
+            lock.lock(); db = d; rich = r; lock.unlock()
+        } else { sqlite3_close(d) }
     }
     func close() {
         lock.lock(); defer { lock.unlock() }
@@ -23,20 +31,59 @@ final class DrawData: @unchecked Sendable {
         db = nil; memo = [:]; order = []
     }
 
-    /// 一格的內容：[類別 u8｜點數 u16｜(x i16, y i16)…]，從格子西南角算，一格 8192 單位
+    private func blob(_ q: String) -> [UInt8] {
+        var st: OpaquePointer?
+        guard let db, sqlite3_prepare_v2(db, q, -1, &st, nil) == SQLITE_OK else { return [] }
+        defer { sqlite3_finalize(st) }
+        guard sqlite3_step(st) == SQLITE_ROW, let b = sqlite3_column_blob(st, 0),
+              let raw = try? (Data(bytes: b, count: Int(sqlite3_column_bytes(st, 0))) as NSData).decompressed(using: .zlib) else { return [] }
+        return [UInt8](raw as Data)
+    }
+    private func keep(_ k: Int, _ make: () -> [UInt8]) -> [UInt8] {
+        if let m = memo[k] { return m }
+        let r = make()
+        memo[k] = r; order.append(k)
+        if order.count > 160 { memo[order.removeFirst()] = nil }
+        return r
+    }
+    /// 帶屬性的道路，一格的原始內容（格式見 map/road.py）
+    func road(_ x: Int, _ y: Int) -> [UInt8] {
+        lock.lock(); defer { lock.unlock() }
+        return rich ? keep(-(y * 100_000 + x)) { blob("SELECT data FROM road WHERE id=\(y * 100_000 + x)") } : []
+    }
+    /// 水域、綠地（最細的那層），轉彎圖用
+    func area(_ x: Int, _ y: Int) -> [UInt8] {
+        lock.lock(); defer { lock.unlock() }
+        return rich ? keep(-(y * 100_000 + x) - 20_000_000_000) { blob("SELECT data FROM cell WHERE id=\(y * 100_000 + x)") } : []
+    }
+    /// 一格的內容：[類別 u8｜點數 u16｜(x i16, y i16)…]，從格子西南角算，一格 8192 單位。新圖資的道路另外存，最細的那層在這裡接回來
     func cell(_ z: Int, _ x: Int, _ y: Int) -> [UInt8] {
         lock.lock(); defer { lock.unlock() }
         let k = z * 10_000_000_000 + y * 100_000 + x
-        if let m = memo[k] { return m }
-        var st: OpaquePointer?
-        guard let db, sqlite3_prepare_v2(db, "SELECT data FROM cell WHERE id=\(k)", -1, &st, nil) == SQLITE_OK else { return [] }
-        defer { sqlite3_finalize(st) }
-        var r: [UInt8] = []
-        if sqlite3_step(st) == SQLITE_ROW, let b = sqlite3_column_blob(st, 0),
-           let raw = try? (Data(bytes: b, count: Int(sqlite3_column_bytes(st, 0))) as NSData).decompressed(using: .zlib) { r = [UInt8](raw as Data) }
-        memo[k] = r; order.append(k)
-        if order.count > 240 { memo[order.removeFirst()] = nil }
-        return r
+        return keep(k) {
+            let a = blob("SELECT data FROM cell WHERE id=\(k)")
+            return z == 0 && rich ? a + Self.plain(blob("SELECT data FROM road WHERE id=\(k)")) : a
+        }
+    }
+    /// 帶屬性的道路換成一般的格式；機車不能走的快速道路、高架算第 0 類
+    private static func plain(_ d: [UInt8]) -> [UInt8] {
+        var o: [UInt8] = []
+        o.reserveCapacity(d.count * 2)
+        d.withUnsafeBufferPointer { p in
+            var i = 0
+            func vi() -> Int { var v = 0, s = 0; while i < p.count { let b = Int(p[i]); i += 1; v |= (b & 127) << s; s += 7; if b < 128 { break } }; return v & 1 == 1 ? -((v + 1) >> 1) : v >> 1 }
+            func put(_ v: Int) { let u = UInt16(bitPattern: Int16(clamping: v)); o.append(UInt8(u & 255)); o.append(UInt8(u >> 8)) }
+            while i + 8 <= p.count {
+                let a = Int(p[i]); i += 3
+                var n = Int(p[i]); i += 1
+                if n > 127 { n = n & 127 | Int(p[i]) << 7; i += 1 }
+                guard i + 4 <= p.count else { return }
+                var x = Int(Int16(bitPattern: UInt16(p[i]) | UInt16(p[i + 1]) << 8)), y = Int(Int16(bitPattern: UInt16(p[i + 2]) | UInt16(p[i + 3]) << 8)); i += 4
+                o.append(UInt8(a & 8 == 0 ? 0 : a & 7)); o.append(UInt8(n & 255)); o.append(UInt8(n >> 8)); put(x); put(y)
+                for _ in 1..<max(1, n) { x += vi(); y += vi(); put(x); put(y) }
+            }
+        }
+        return o
     }
 }
 
@@ -46,13 +93,13 @@ extension UIColor {
 
 /// 白天奶茶色、晚上深咖啡色
 struct Skin {
-    let water, land, green, edge, road, fast, route, arrow, rim, pin, page, ink, sub, line, out, trim: UIColor      // pin＝目的地圖釘（奶茶色），trim＝它的邊
+    let water, land, green, edge, road, fast, route, arrow, rim, pin, page, ink, sub, line, out, trim, bar, word: UIColor      // pin＝目的地圖釘（奶茶色），trim＝它的邊；bar、word＝上條的底和字
     private init(_ v: [UInt32]) {
         let c = v.map { UIColor(hex: $0) }
-        water = c[0]; land = c[1]; green = c[2]; edge = c[3]; road = c[4]; fast = c[5]; route = c[6]; arrow = c[7]; rim = c[8]; pin = c[9]; page = c[10]; ink = c[11]; sub = c[12]; line = c[13]; out = c[14]; trim = c[15]
+        water = c[0]; land = c[1]; green = c[2]; edge = c[3]; road = c[4]; fast = c[5]; route = c[6]; arrow = c[7]; rim = c[8]; pin = c[9]; page = c[10]; ink = c[11]; sub = c[12]; line = c[13]; out = c[14]; trim = c[15]; bar = c[16]; word = c[17]
     }
-    static let day = Skin([0xC4D8DE, 0xEEDFCC, 0xDDDCB4, 0xD9C3A8, 0xFFFFFF, 0xE3CDB3, 0xE0A468, 0x6E3209, 0xFFFBF5, 0xC4935F, 0xFBF6EF, 0x3A2618, 0x7D6450, 0xE5D3BF, 0xFFFFFF, 0x6E3209])
-    static let night = Skin([0x1D2B30, 0x2B1D13, 0x2F2B18, 0x1A100A, 0x5A4230, 0x412E20, 0x9A5B28, 0xFFD08F, 0x1A100A, 0xEBC9A0, 0x1C110A, 0xEBC9A0, 0xC9AB8C, 0x4A3524, 0x000000, 0x1A100A])
+    static let day = Skin([0xAAC6CE, 0xE2D6C4, 0xD6C8B3, 0xB9A58C, 0xFFFFFF, 0xDDD0BD, 0x704230, 0xCE8460, 0x2C1812, 0xC4935F, 0xFBF6EF, 0x3A2618, 0x7D6450, 0xE5D3BF, 0xFFFFFF, 0x704230, 0x704230, 0xFFFBF5])
+    static let night = Skin([0x22323C, 0x261E18, 0x30261F, 0x110C09, 0x98826D, 0x2D241E, 0x7A4836, 0xE2A080, 0x1E100C, 0xEBC9A0, 0x1C110A, 0xEBC9A0, 0xC9AB8C, 0x4A3524, 0x000000, 0x1A100A, 0xE2A080, 0x1E100C])
 }
 
 /// 把經緯度換成圖上的點；up＝圖的上方是哪個方向（度），mpp＝一點幾公尺，o＝at 在圖上的位置
@@ -89,8 +136,67 @@ enum Painter {
         png(mid, mid) { c in c.addEllipse(in: CGRect(x: 0, y: 0, width: mid, height: mid)); c.clip(); draw(c) }
     }
 
-    /// 轉彎圖。stage 1＝遠（半徑 118 公尺）、2＝近（56 公尺，箭頭 38 點粗）；後面緊接著的彎會畫在同一張
-    static func turn(_ t: Track, _ i: Int, stage: Int, night: Bool) -> Data {
+    /// 轉彎圖：照原廠的比例斜看，一個路口一張；連著的彎畫在同一張。畫圖的核心是 C++（Sources/Draw/turn.cpp），電腦上跑同一份程式比對過
+    static func turn(_ t: Track, _ i: Int, night: Bool) -> Data {
+        if DrawData.shared.fine, let d = junction(t, i, night) { return d }
+        return flat(t, i, stage: 2, night: night)
+    }
+    /// 停在停止線看出去的方向（轉彎點前 95～40 公尺）；差太多就用最後一段
+    private static func facing(_ t: Track, _ i: Int) -> Double {
+        let s = t.turns[i].s, p = i > 0 ? t.turns[i - 1].last : -8, u = s > 8 ? t.heading(max(s - 32, min(p + 3, s - 7)), s - 2) : t.heading(s, s + 20), a = max(p + 8, s - 95)
+        if s - 40 - a < 25 { return u }
+        let b = t.heading(a, s - 40)
+        return abs(Router.diff(b, u)) < 50 ? b : u
+    }
+    private static func junction(_ t: Track, _ i: Int, _ night: Bool) -> Data? {
+        let a = t.turns[i], s = a.s, c = t.point(s), spot = a.end || a.via
+        var e = a.last, j = i, more: [Double] = [], route: [Double] = []
+        func add(_ d: Double) { let p = t.point(d); more += [p.latitude, p.longitude] }
+        if a.out != nil { for k in 1...8 { add(s + (e - s) * Double(k) / 8) } }
+        while !spot, j + 1 < t.turns.count, !t.turns[j + 1].end, !t.turns[j + 1].via, t.turns[j + 1].s - e <= 50 { j += 1; e = t.turns[j].last; add(e) }
+        for p in t.part(s - 400, max(s + 700, e + 400)) { route += [p.latitude, p.longitude] }
+        let r = nt_reach() + 150, dy = r / 110570, dx = r / (111320 * cos(c.latitude * .pi / 180))
+        var buf: [UInt8] = [0], at: [(Int, Int, Int, Int, Int, Int)] = []
+        for y in Int(((c.latitude - dy) * 100).rounded(.down))...Int(((c.latitude + dy) * 100).rounded(.down)) { for x in Int(((c.longitude - dx) * 100).rounded(.down))...Int(((c.longitude + dx) * 100).rounded(.down)) {
+            let w = DrawData.shared.road(x, y), z = DrawData.shared.area(x, y)
+            at.append((buf.count, w.count, buf.count + w.count, z.count, y, x)); buf += w; buf += z
+        } }
+        var px = [UInt8](repeating: 0, count: 265 * 265 * 4), place = [Double](repeating: 0, count: 6)
+        let ok = buf.withUnsafeBufferPointer { b in route.withUnsafeBufferPointer { rp in more.withUnsafeBufferPointer { mp in
+            let cells = at.map { nt_cell(road: b.baseAddress! + $0.0, road_n: Int32($0.1), area: b.baseAddress! + $0.2, area_n: Int32($0.3), row: Int32($0.4), col: Int32($0.5)) }
+            return cells.withUnsafeBufferPointer { cp in
+                var q = nt_turn(cells: cp.baseAddress, cell_n: Int32(cp.count), route: rp.baseAddress, route_n: Int32(rp.count / 2), lat: c.latitude, lon: c.longitude, more: mp.baseAddress, more_n: Int32(mp.count / 2),
+                                up: facing(t, i), ring: a.out == nil ? 0 : 1, night: night ? 1 : 0, arrow: spot ? 0 : 1, end: t.total - s)
+                return nt_draw(&q, &px, &place)
+            }
+        } } }
+        guard ok == 0 else { return nil }
+        let k = night ? Skin.night : Skin.day, here = CGPoint(x: place[0], y: place[1]), goal = CGPoint(x: place[4], y: place[5]), show = CGPoint(x: place[2], y: place[3])
+        if spot || (t.total - s < 700 && hypot(goal.x - 132.5, goal.y - 132.5) < 118 && hypot(goal.x - show.x, goal.y - show.y) > 44) {
+            over(&px) { c in
+                if !spot { pin(c, goal, k, 1.5); return }
+                let z = 3.1, no = a.via ? t.stopNo(s) : 0
+                pin(c, here, k, z, a.via ? k.arrow : nil, a.via ? 8.6 : 5)
+                if a.via { text("\(no)", here.x, here.y - 24 * z, no > 99 ? 23 : no > 9 ? 32 : 39, k.arrow, .heavy) }
+            }
+        }
+        var out = [UInt8](repeating: 0, count: small)
+        let n = nt_png(px, 265, 265, Int32(small), &out, Int32(small))
+        return n > 0 ? Data(out[0..<Int(n)]) : nil
+    }
+    /// 在 C++ 畫好的圖上再畫圖釘、數字
+    private static func over(_ px: inout [UInt8], _ draw: (CGContext) -> Void) {
+        let keep = px
+        px.withUnsafeMutableBytes { b in
+            guard let c = CGContext(data: b.baseAddress, width: 265, height: 265, bitsPerComponent: 8, bytesPerRow: 1060, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return }
+            c.translateBy(x: 0, y: 265); c.scaleBy(x: 1, y: -1)
+            UIGraphicsPushContext(c); draw(c); UIGraphicsPopContext()
+        }
+        for i in stride(from: 3, to: px.count, by: 4) { px[i] = keep[i] }
+    }
+
+    /// 舊畫法（只有舊圖資時用）。stage 1＝遠（半徑 118 公尺）、2＝近（56 公尺，箭頭 38 點粗）
+    private static func flat(_ t: Track, _ i: Int, stage: Int, night: Bool) -> Data {
         let n = mid, half = n / 2, k = night ? Skin.night : Skin.day, a = t.turns[i], s = a.s, round = a.type == 26
         let least = stage == 1 ? 118.0 : round ? 80 : 56, join = stage == 1 ? 220.0 : 75
         var last = s, j = i, count = 1
@@ -191,12 +297,12 @@ enum Painter {
     static func top(_ word: String, then: Int?, night: Bool) -> Data {
         let k = night ? Skin.night : Skin.day
         return png(265, 92) { c in
-            bar(c, CGRect(x: 18, y: 24, width: 229, height: 62), 31, k.arrow)
+            bar(c, CGRect(x: 18, y: 24, width: 229, height: 62), 31, k.bar)
             if let then, word.count < 5, let q = shape(then) {
-                text(word, 100, 54, 44, k.rim, .bold, 118)
-                bar(c, CGRect(x: 164, y: 33, width: 74, height: 44), 22, k.rim)
-                glyph(c, q, 201, 55, 0.27, k.arrow, 27)
-            } else { text(word, 132.5, 54, 48, k.rim, .bold, 205) }
+                text(word, 100, 54, 44, k.word, .bold, 118)
+                bar(c, CGRect(x: 164, y: 33, width: 74, height: 44), 22, k.word)
+                glyph(c, q, 201, 55, 0.27, k.bar, 27)
+            } else { text(word, 132.5, 54, 48, k.word, .bold, 205) }
         }
     }
     /// 下條 251×77：幾點到、還剩多少

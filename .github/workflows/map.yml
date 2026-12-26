@@ -15,7 +15,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: {python-version: '3.12'}
-      - run: pip install -q pyvalhalla==$VALHALLA osmium==4.4.0 shapely==2.2.0 numpy && sudo apt-get install -y -qq osmium-tool >/dev/null
+      - run: pip install -q pyvalhalla==$VALHALLA osmium==4.4.0 shapely==2.2.0 numpy mapbox-vector-tile==2.2.0 && sudo apt-get install -y -qq osmium-tool >/dev/null
       - uses: actions/cache/restore@v4
         with: {path: tw.osm.pbf, key: 'tw-pbf-${{ github.run_id }}', restore-keys: tw-pbf-}
       - name: 下載（下載站有時會擋 GitHub 的機器，抓不到就用上次存的）
@@ -34,7 +34,7 @@ jobs:
       - name: 檢查
         run: python map/check.py out
       - name: 畫圖資料
-        run: python map/draw.py tw.osm.pbf out --全台 && gzip -k6 out/draw.sqlite
+        run: python map/draw.py tw.osm.pbf out --全台 && gzip -k6 out/draw.sqlite && python map/road.py tw.osm.pbf out --全台 && gzip -k6 out/draw2.sqlite
       - uses: actions/upload-artifact@v4
         with:
           name: tw-map
@@ -44,6 +44,6 @@ jobs:
       - name: 上架給 App 下載
         env: {GH_TOKEN: '${{ github.token }}'}
         run: |
-          python map/meta.py out
+          python map/meta.py out && python map/meta2.py out
           gh release view map >/dev/null 2>&1 || gh release create map --latest=false --title "台灣離線圖檔" --notes "NoodoeTest 的離線路線圖和地點資料，由 GitHub Actions 自動產生。資料 © OpenStreetMap contributors，ODbL 1.0。"
-          gh release upload map out/tiles.tar.gz out/search.sqlite.gz out/draw.sqlite.gz out/map.json --clobber
+          gh release upload map out/tiles.tar.gz out/search.sqlite.gz out/draw.sqlite.gz out/draw2.sqlite.gz out/map.json out/map2.json --clobber

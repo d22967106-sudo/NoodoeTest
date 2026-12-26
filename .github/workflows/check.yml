@@ -52,4 +52,4 @@ jobs:
           for t in ('sunray.control','sunray.data','My Scooter','假儀表','NT_DIR'): print('短字串',t,'有' if has(t) else '沒有')
           print('valhalla.json',len(json.load(open(A+'valhalla.json'))),'段；執行檔',len(d)//1024//1024,'MB')
           P
-          for f in map.json tiles.tar.gz search.sqlite.gz draw.sqlite.gz; do curl -sIL -o /dev/null -w "圖檔 $f %{http_code} %header{content-length}\n" "https://github.com/$GITHUB_REPOSITORY/releases/download/map/$f"; done
+          for f in map2.json tiles.tar.gz search.sqlite.gz draw2.sqlite.gz; do curl -sIL -o /dev/null -w "圖檔 $f %{http_code} %header{content-length}\n" "https://github.com/$GITHUB_REPOSITORY/releases/download/map/$f"; done

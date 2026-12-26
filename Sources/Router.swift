@@ -10,6 +10,7 @@ struct Turn: Identifiable {
     let at: CLLocationCoordinate2D
     let main: Bool                       // 圖上機車道沒接好，暫時沿主線算
     let hook: Bool                       // 禁止直接左轉的路口，要兩段式左轉
+    var out: Int? = nil                  // 圓環：在路線的第幾點離開
     var isTurn: Bool { ![0, 1, 2, 3, 4, 5, 6, 7, 8, 22, Self.via].contains(type) }
     static let via = 99                  // 中繼點
 }
@@ -75,7 +76,7 @@ final class Router: @unchecked Sendable {
         if let h { from["heading"] = (Int(h.rounded()) + 720) % 360; from["heading_tolerance"] = 60 }   // 騎車中重算：順著車頭方向
         var rq: [String: Any] = [
             "locations": [from, ["lat": b.latitude, "lon": b.longitude, "radius": reach]],
-            "costing": "motorcycle", "costing_options": Self.options, "directions_type": "maneuvers", "units": "kilometers", "roundabout_exits": false]
+            "costing": "motorcycle", "costing_options": Self.options, "directions_type": "maneuvers", "units": "kilometers", "roundabout_exits": true]
         if !avoid.isEmpty { rq["exclude_locations"] = avoid.map { ["lat": $0.latitude, "lon": $0.longitude] } }
         let raw: String
         do { raw = try engine().route(rawRequest: try json(rq)) } catch let e as Err { throw e } catch {
@@ -106,9 +107,19 @@ final class Router: @unchecked Sendable {
     private static let side: [Int: Int] = [9: 1, 10: 1, 11: 1, 18: 1, 20: 1, 23: 1, 14: -1, 15: -1, 16: -1, 19: -1, 21: -1, 24: -1]
     private static let fork: Set<Int> = [18, 19, 20, 21, 23, 24]
 
-    private struct Step { var type: Int, km: Double, b: Int, names: [String], main: Bool, exit: Int? }
+    private struct Step { var type: Int, km: Double, b: Int, names: [String], main: Bool, exit: Int?, out: Int? = nil }
     private static func steps(_ m: [Resp.Man]) -> [Step] {
-        m.map { Step(type: $0.type, km: $0.length, b: $0.begin_shape_index, names: ($0.begin_street_names ?? []) + ($0.street_names ?? []), main: $0.toll ?? false, exit: $0.roundabout_exit_count) }
+        var o: [Step] = [], ring: [String] = []
+        for x in m {
+            let a = x.begin_street_names ?? [], z = x.street_names ?? []
+            if x.type == 27, let p = o.last, p.type == 26 {      // 出圓環併回進圓環（跟關掉出口提示時一樣），只多記住從哪裡出去
+                o[o.count - 1] = Step(type: 26, km: p.km + x.length, b: p.b, names: ring + z, main: p.main || x.toll ?? false, exit: p.exit, out: x.begin_shape_index)
+                continue
+            }
+            if x.type == 26 { ring = a }
+            o.append(Step(type: x.type, km: x.length, b: x.begin_shape_index, names: a + z, main: x.toll ?? false, exit: x.roundabout_exit_count))
+        }
+        return o
     }
     /// 兩個彎同方向、隔不到 60 公尺，又回到同一條路＝其實是迴轉
     private static func back(_ p: Step, _ m: Step, _ z: Step, _ l: [CLLocationCoordinate2D]) -> Bool {
@@ -242,7 +253,7 @@ final class Router: @unchecked Sendable {
                     hook = hooks.contains { kmBetween(p.latitude, p.longitude, $0.lat, $0.lon) < 0.045 && ($0.dir < 0 || abs(Self.diff(h, $0.dir)) < 40) }
                 }
                 let (w, icon) = Self.words(m.type, m.exit)
-                turns.append(Turn(id: turns.count, type: m.type, b: off + m.b, text: w, road: Self.road(m.names), symbol: icon, km: m.km, at: p, main: m.main, hook: hook))
+                turns.append(Turn(id: turns.count, type: m.type, b: off + m.b, text: w, road: Self.road(m.names), symbol: icon, km: m.km, at: p, main: m.main, hook: hook, out: m.out.map { off + $0 }))
             }
             if n < via.count { vias.append(Via(place: via[n], b: line.count - 1, gap: Self.km(to, last))) }
             km += t.summary.length; sec += t.summary.time; shapes.append(g.shape)

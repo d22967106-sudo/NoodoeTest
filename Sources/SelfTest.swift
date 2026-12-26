@@ -163,10 +163,10 @@ enum SelfTest {
     @MainActor static func pictures() async {
         let l = [track(25.0149, 121.5343, 25.0631, 121.5519), track(22.9971, 120.2126, 22.9920, 120.2030), track(24.1370, 120.6868, 24.1530, 120.6660), track(22.6390, 120.3020, 22.6200, 120.3120), track(25.0422, 121.5080, 25.0555, 121.5103)].compactMap { $0 }
         var all: [(Data, Bool)] = [], ms: [Double] = [], kb: [Int] = []
-        for (n, t) in l.enumerated() { for i in t.turns.indices.prefix(5) { for g in [1, 2] {
-            let a = Date(), night = (n + i) % 3 == 2, d = Painter.turn(t, i, stage: g, night: night)
+        for (n, t) in l.enumerated() { for i in t.turns.indices.prefix(8) {
+            let a = Date(), night = (n + i) % 3 == 2, d = Painter.turn(t, i, night: night)
             ms.append(-a.timeIntervalSinceNow * 1000); kb.append(d.count / 1024); all.append((d, night))
-        } } }
+        } }
         say(String(format: "轉彎圖 %d 張，平均 %.0f 毫秒、最慢 %.0f 毫秒，平均 %d KB、最大 %d KB", ms.count, ms.reduce(0, +) / Double(max(1, ms.count)), ms.max() ?? 0, kb.reduce(0, +) / max(1, kb.count), kb.max() ?? 0))
         func sheet(_ v: [(Data, Bool)], _ w: CGFloat, _ cols: Int) -> Data {
             let f = UIGraphicsImageRendererFormat(); f.scale = 1
@@ -211,11 +211,11 @@ enum SelfTest {
                     for d in two { n += 1; sum += d.count; if d.count > most { most = d.count; worst = d } }
                 }
             }
-            for i in t.turns.indices { for g in [1, 2] { autoreleasepool {
-                let night = i % 2 == 1, d = Painter.turn(t, i, stage: g, night: night)
+            for i in t.turns.indices { autoreleasepool {
+                let night = i % 2 == 1, d = Painter.turn(t, i, night: night)
                 turns += 1; small = max(small, d.count)
                 if d.count > 26_000, dense.count < 12 { dense.append((d, night)) }
-            } } }
+            } }
         }
         save("worst", worst)
         save("dense", sheet(dense, 265, 6))
@@ -360,7 +360,7 @@ enum SelfTest {
         v.rate = 4
         _ = await until(60, "過彎") { v.place.pos > begin + 5 }
         let t1 = Date()
-        _ = await until(20, "一過彎就傳下一個彎的圖") { k.has.contains { $0.hasSuffix("彎\(i)-1") } && k.has.contains { $0.hasSuffix("彎\(i)-2") } }
+        _ = await until(20, "一過彎就傳下一個彎的圖") { k.has.contains { $0.hasSuffix("彎\(i)") } }
         check(end - v.place.pos > 3000, String(format: "過彎後 %.1f 秒，下一個彎的兩張圖都在儀表裡，那時離彎還有 %.0f 公尺", -t1.timeIntervalSinceNow, end - v.place.pos))
         // 2. 騎到一半儀表忘了導航 → 停車時自動重新詢問，圖接回來
         _ = await until(60, "往前騎一點") { v.place.pos > p.t.total * 0.2 }
@@ -979,7 +979,7 @@ enum SelfTest {
         await heap("g1")
         await loop("附近圖，一路往前", 2000) { i in _ = await near(Double(i) * 15) }
         await loop("轉彎圖和上下條", 600) { i in
-            _ = await Task.detached { (Painter.turn(t, i % t.turns.count, stage: 1 + i % 2, night: false), Painter.top("右轉", then: nil, night: false), Painter.low("18:20", "12 公里", night: false)) }.value
+            _ = await Task.detached { (Painter.turn(t, i % t.turns.count, night: false), Painter.top("右轉", then: nil, night: false), Painter.low("18:20", "12 公里", night: false)) }.value
         }
         await loop("重算路線", 200) { i in
             let d = Double(i) * 900, p = t.point(d), h = t.heading(d, d + 20)

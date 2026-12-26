@@ -10,6 +10,8 @@ struct NavTurn {
     let type: Int                      // Valhalla 的動作代碼，4＝目的地
     let text: String, road: String, symbol: String
     let hook: Bool
+    var out: Double? = nil             // 圓環：從起點算幾公尺的地方離開
+    var last: Double { out ?? s }
     var end: Bool { type == 4 }
     var via: Bool { type == Turn.via }
     var left: Bool { (12...16).contains(type) }
@@ -72,7 +74,7 @@ final class Track: @unchecked Sendable {
         for i in 1..<l.count { a.append(a[i - 1] + Router.km(l[i - 1], l[i]) * 1000) }
         line = l; s = a; seconds = r.seconds
         vias = r.vias.map { ($0.place, a[min($0.b, a.count - 1)]) }
-        var t = r.turns.filter { !Self.skip.contains($0.type) && $0.b < a.count }.map { NavTurn(s: a[$0.b], type: $0.type, text: $0.text, road: $0.road, symbol: $0.symbol, hook: $0.hook) }
+        var t = r.turns.filter { !Self.skip.contains($0.type) && $0.b < a.count }.map { NavTurn(s: a[$0.b], type: $0.type, text: $0.text, road: $0.road, symbol: $0.symbol, hook: $0.hook, out: $0.out.map { a[min($0, a.count - 1)] }) }
         t.append(NavTurn(s: a[a.count - 1], type: 4, text: "目的地", road: "", symbol: "flag.checkered", hook: false))
         turns = t
         func way(_ x: Double, _ y: Double) -> Double {      // 這時候還不能用自己的方法
@@ -109,6 +111,8 @@ final class Track: @unchecked Sendable {
     }
     /// 在 d 公尺之後的第一個彎
     func next(_ d: Double) -> Int { turns.firstIndex { $0.s > d } ?? turns.count - 1 }
+    /// 畫面上要提示的彎：圓環要離開了才換下一個
+    func shown(_ d: Double) -> Int { turns.firstIndex { $0.last > d } ?? turns.count - 1 }
 }
 
 /// 沿著路線走到哪裡、有沒有走錯。做法和參數用 247 條真的路線加上定位誤差試過（2,639 公里誤判 0 次）：

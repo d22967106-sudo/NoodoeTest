@@ -392,7 +392,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         if tickAt > 0, parkAt != nil || now - (stillAt ?? now) > 120 { rest += parkAt != nil ? now - tickAt : min(5, now - tickAt) }
         tickAt = now
         guard on, !done, let track, let f, let to else { return }
-        let pos = f.now(now), i = track.next(pos - 4), t = track.turns[i], d = max(0, t.s - pos), left = max(0, track.total - pos)
+        let pos = f.now(now), i = track.shown(pos - 4), t = track.turns[i], d = max(0, (pos > t.s + 4 ? t.last : t.s) - pos), left = max(0, track.total - pos)
         if strays > 0, i > 0 || pos > 400 { strays = 0 }      // 照走了
 
         let move = drive.map { $0.moving && !still } ?? meter.moving ?? (f.speed > 1)
@@ -421,18 +421,18 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         guard !rerouting else { if now - rerouteAt > 1 { meter.busyRoute() }; return }
 
         // 要放在儀表裡的圖，最急的排前面。照官方：一過彎就把後面的圖先傳好，不管還有多遠，要換畫面時圖早就在儀表裡
-        let far = Self.early, v = max(f.speed, 5), book = album, stage = d <= 150 ? 2 : 1, near = d <= far, soon = d <= far + v * 8
+        let far = Self.early, v = max(f.speed, 5), book = album, near = d <= far, soon = d <= far + v * 8
         func tone(_ n: Bool) -> String { n ? "夜" : "日" }
         func img(_ k: String, _ make: @escaping @Sendable () -> Data) -> Meter.Pic { Meter.Pic(key: k) { book.get(k) { autoreleasepool { make() } } } }
-        func turn(_ t: Track, _ i: Int, _ stage: Int, _ n: Bool) -> Meter.Pic { img("\(t.no)\(tone(n))-彎\(i)-\(stage)") { Painter.turn(t, i, stage: stage, night: n) } }
+        func turn(_ t: Track, _ i: Int, _ n: Bool) -> Meter.Pic { img("\(t.no)\(tone(n))-彎\(i)") { Painter.turn(t, i, night: n) } }
         func ahead(_ t: Track, _ i: Int, _ n: Bool) -> Meter.Pic { let x = t.turns[i]; return img("直走-\(x.type)\(tone(n))") { Painter.straight(x, night: n) } }
         func bar(_ s: String, _ then: Int?, _ n: Bool) -> Meter.Pic { img("上-\(s)-\(then ?? 0)\(tone(n))") { Painter.top(s, then: then, night: n) } }
         func word(_ t: Track, _ i: Int, _ n: Bool) -> Meter.Pic {      // 150 公尺內馬上又有彎，上條多畫一個小箭頭
             let a = t.turns[i], b = i + 1 < t.turns.count ? t.turns[i + 1] : nil
-            return bar(a.word, b.flatMap { !a.end && !a.via && !$0.end && !$0.via && $0.s - a.s < 150 ? $0.type : nil }, n)
+            return bar(a.word, b.flatMap { !a.end && !a.via && !$0.end && !$0.via && $0.s - a.last < 150 ? $0.type : nil }, n)
         }
         /// 第 1 頁中間的圖和上條
-        func face(_ t: Track, _ i: Int, _ d: Double, _ n: Bool) -> [Meter.Pic] { d <= far ? [turn(t, i, d <= 150 ? 2 : 1, n), word(t, i, n)] : [ahead(t, i, n), bar("直走", nil, n)] }
+        func face(_ t: Track, _ i: Int, _ d: Double, _ n: Bool) -> [Meter.Pic] { d <= far ? [turn(t, i, n), word(t, i, n)] : [ahead(t, i, n), bar("直走", nil, n)] }
         let eta = show.eta, rest = Self.short(left)      // 下條：字變了才換，最快 6 秒換一次
         if low != (eta, rest), now - lowAt > 6 { low = (eta, rest); lowAt = now }
         let l = low
@@ -451,9 +451,9 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         var want = face(track, i, d, nt), fr = Frame()
         fr.dist = Int(d.rounded())
         fr.icon = d > 1000 ? 34 : d > 500 ? t.icon.0 : t.icon.1
-        fr.pics = near ? [want[0].key, "\(key)-彎\(i)-\(3 - stage)"] : [want[0].key]
+        fr.pics = [want[0].key]
         fr.id = near ? "\(key)-彎\(i)" : "\(key)-直\(i)"; fr.top = want[1].key
-        if soon, !near { want += [turn(track, i, stage, nt), word(track, i, nt)] }
+        if soon, !near { want += [turn(track, i, nt), word(track, i, nt)] }
         want.append(under(nt))
         fr.low = meter.newest([want[want.count - 1].key], like: "下-", end: tone(nt))
         want += other
@@ -468,22 +468,20 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
             want.append(img(k + "資訊") { Painter.info(name, eta: s.eta, left: s.left, km: s.km, battery: bat < 0 ? -1 : Int((bat * 100).rounded()), via: s.via, night: nt) })
             fr.near = k + "附近"; fr.nearAt = n.px(me); fr.all = k + "全程"; fr.allAt = w.px(me); fr.info = k + "資訊"
         }
-        if !soon { want += [turn(track, i, stage, nt), word(track, i, nt)] }
-        if stage == 1 { want.append(turn(track, i, 2, nt)) }
+        if !soon { want += [turn(track, i, nt), word(track, i, nt)] }
         if let s = spare, s.of == track.no, s.turn == i, d < max(300, v * 20) { let j = s.track.next(3); want += face(s.track, j, s.track.turns[j].s, nt) }
         want.append(img(Meter.swap(nt)) { Painter.card(done: false, night: nt) })
         for j in i + 1 ..< max(i + 1, min(i + 3, track.turns.count)) where j == i + 1 || track.turns[j].s - t.s < 600 {   // 後面兩個彎
-            let g = track.turns[j].s - track.turns[j - 1].s
+            let g = track.turns[j].s - track.turns[j - 1].last
             if g > far { want += [ahead(track, j, nt), bar("直走", nil, nt)] }
-            if g > 150, j == i + 1 { want.append(turn(track, j, 1, nt)) }      // 離前一個彎不到 150 公尺的只會用到近的那張
-            want += [turn(track, j, 2, nt), word(track, j, nt)]
+            want += [turn(track, j, nt), word(track, j, nt)]
         }
         if left < 1500 { want.append(img(Meter.done(nt)) { Painter.card(done: true, night: nt) }) }
         var seen = Set<String>()
         want = want.filter { seen.insert($0.key).inserted }
         meter.want = want
         meter.show(fr)
-        paint(track, pos, near ? turn(track, i, stage, nt) : nil, key)
+        paint(track, pos, near ? turn(track, i, nt) : nil, key)
         prepare(track, i, d, f.speed)
 
         if now - noteAt > (parkAt == nil ? 15 : 300) {

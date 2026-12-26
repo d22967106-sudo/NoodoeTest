@@ -33,5 +33,5 @@ jobs:
         name: 上架給 App 下載
         env: {GH_TOKEN: '${{ github.token }}'}
         run: |
-          python map/meta2.py out
+          gh release download map -p map.json -D out && python map/meta2.py out
           gh release upload map out/draw2.sqlite.gz out/map2.json --clobber

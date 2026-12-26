@@ -31,7 +31,8 @@ final class MapData: ObservableObject {
     }
     nonisolated static var tar: URL { dir.appendingPathComponent("tiles.tar") }
     nonisolated static var db: URL { dir.appendingPathComponent("search.sqlite") }
-    nonisolated static var draw: URL { dir.appendingPathComponent("draw.sqlite") }
+    nonisolated static var draw: URL { dir.appendingPathComponent("draw2.sqlite") }
+    nonisolated static var oldDraw: URL { dir.appendingPathComponent("draw.sqlite") }      // 1.0.6 以前的
     private static var metaURL: URL { dir.appendingPathComponent("map.json") }
 
     /// 更新失敗時，舊圖檔還能用
@@ -47,20 +48,20 @@ final class MapData: ObservableObject {
         guard let d = try? Data(contentsOf: Self.metaURL), let m = try? JSONDecoder().decode(MapMeta.self, from: d) else { state = .none; return }
         for f in m.files where Self.size(Self.dir.appendingPathComponent(f.name)) != f.size { state = .none; return }
         OfflineSearch.shared = OfflineSearch(Self.db)
-        DrawData.shared.open(Self.draw)
-        noDraw = !DrawData.shared.ready
+        DrawData.shared.open(FileManager.default.fileExists(atPath: Self.draw.path) ? Self.draw : Self.oldDraw)
+        noDraw = !DrawData.shared.fine
         state = .ready(m.built)
     }
-    /// 從 0.9 升級上來的，還沒有畫儀表路線圖用的道路資料
+    /// 還沒有新的道路資料（1.0.6 以前升級上來的）：可以導航，轉彎圖是舊畫法
     @Published private(set) var noDraw = false
 
     #if targetEnvironment(simulator)
     /// 測試用：裝成從 0.9 升級上來，只有路線和搜尋資料
     func pretend09() {
         DrawData.shared.close()
-        try? FileManager.default.removeItem(at: Self.draw)
+        for u in [Self.draw, Self.oldDraw] { try? FileManager.default.removeItem(at: u) }
         if let x = try? Data(contentsOf: Self.metaURL), var j = try? JSONSerialization.jsonObject(with: x) as? [String: Any], let f = j["files"] as? [[String: Any]] {
-            j["files"] = f.filter { $0["name"] as? String != "draw.sqlite" }
+            j["files"] = f.filter { !(($0["name"] as? String) ?? "").hasPrefix("draw") }
             try? JSONSerialization.data(withJSONObject: j).write(to: Self.metaURL)
         }
         load()
@@ -78,7 +79,7 @@ final class MapData: ObservableObject {
         defer { UIApplication.shared.isIdleTimerDisabled = false; UIApplication.shared.endBackgroundTask(bg) }
         state = .working("連線中", 0)
         do {
-            var rq = URLRequest(url: Self.base.appendingPathComponent("map.json"))
+            var rq = URLRequest(url: Self.base.appendingPathComponent("map2.json"))
             rq.cachePolicy = .reloadIgnoringLocalCacheData
             let (d, r) = try await URLSession.shared.data(for: rq)
             guard (r as? HTTPURLResponse)?.statusCode == 200 else { throw Err("找不到圖檔清單，請稍後再試") }
@@ -117,6 +118,7 @@ final class MapData: ObservableObject {
                 try? to.setResourceValues(v)
             }
             try d.write(to: Self.metaURL)
+            if !meta.files.contains(where: { $0.name == "draw.sqlite" }) { try? FileManager.default.removeItem(at: Self.oldDraw) }      // 舊的道路資料用不到了
             load()
             if !ready { throw Err("圖檔不完整，請再下載一次") }
         } catch {
