@@ -1,0 +1,34 @@
+# 帶屬性的道路（draw2.sqlite，轉彎圖用）：拿現成的路線圖檔重做。publish=1 才上架給 App 下載（資料 © OpenStreetMap contributors）
+name: road
+on:
+  workflow_dispatch:
+    inputs:
+      publish: {description: '1＝上架', default: ''}
+permissions:
+  contents: write
+jobs:
+  road:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: pip install -q osmium==4.4.0 pyvalhalla==3.9.3 mapbox-vector-tile==2.2.0
+      - uses: actions/cache/restore@v4
+        id: c
+        with: {path: tw.osm.pbf, key: 'tw-pbf-${{ github.run_id }}', restore-keys: tw-pbf-}
+      - if: steps.c.outputs.cache-matched-key == ''
+        run: curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o tw.osm.pbf https://download.geofabrik.de/asia/taiwan-latest.osm.pbf
+      - name: 拿現成的圖檔
+        env: {GH_TOKEN: '${{ github.token }}'}
+        run: mkdir -p out && gh release download map -p tiles.tar.gz -p draw.sqlite.gz -D out && gunzip out/*.gz && ls -l out
+      - run: python map/road.py tw.osm.pbf out --全台 && gzip -k6 out/draw2.sqlite && ls -l out
+      - uses: actions/upload-artifact@v4
+        with: {name: draw2, path: out/draw2.sqlite.gz}
+      - if: inputs.publish == '1'
+        name: 上架給 App 下載
+        env: {GH_TOKEN: '${{ github.token }}'}
+        run: |
+          python map/meta2.py out
+          gh release upload map out/draw2.sqlite.gz out/map2.json --clobber
