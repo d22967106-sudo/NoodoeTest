@@ -27,7 +27,7 @@ jobs:
   upgrade:
     needs: app
     runs-on: macos-15-intel
-    timeout-minutes: 80
+    timeout-minutes: 130
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
