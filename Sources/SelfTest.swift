@@ -919,7 +919,7 @@ enum SelfTest {
         check(ok && m.errors == e0 && m.pageNew - n0 == 42 && m.clockFiles.count == 42 && c.on && !c.half && c.km == 24049 && c.jump == 1, "第一次裝：\(String(format: "%.0f", -t0.timeIntervalSinceNow)) 秒，傳 \(m.pageNew - n0) 個檔、\(m.clockFiles.values.reduce(0) { $0 + $1.count } / 1024) KB，里程 \(c.km)，自己跳到時鐘頁 \(c.jump == 1)")
         let first = ["2026-12-26T21:36:00+08:00", "2027-02-05T10:09:00+08:00"].compactMap { m.clockPicture(iso.date(from: $0)!) }
         // 換里程：只要傳底圖和設定檔
-        m.odo = 24187; reset(); m.pageJump = false; m.screen = 0
+        m.odo = 24187; m.pageJump = false; m.screen = 0; m.flip(0); await nap(0.5); reset()
         ok = await k.installClock("測試")
         check(ok && m.errors == e0 && m.pageNew - n0 == 2 && m.pageHad - h0 == 40 && c.km == 24187 && c.jump == 2, "換里程：\(String(format: "%.0f", -t0.timeIntervalSinceNow)) 秒，只傳 \(m.pageNew - n0) 個檔，其他 \(m.pageHad - h0) 個儀表說有了；這次儀表沒有自己跳頁，記成 \(c.jump)")
         m.pageJump = true
@@ -940,7 +940,7 @@ enum SelfTest {
         reset(); m.pageBad = 1; ok = await k.installClock("測試")
         check(ok && m.errors == e0 && !c.half, "底圖有一段儀表說不行：收掉、拿掉舊的、重裝成功")
         // 儀表 4 秒就自己收掉任務（別人的儀表 10 到 15 秒）：接著裝，已經進去的不用重傳
-        await k.removeClock(); reset(); m.pageWindow = 4; let d0 = m.pageDrops; ok = await k.installClock("測試"); m.pageWindow = 999
+        await k.removeClock(); reset(); m.pageWindow = 4; m.rate = 20_000; let d0 = m.pageDrops; ok = await k.installClock("測試"); m.pageWindow = 999; m.rate = 60_000
         check(ok && m.errors == e0 && m.pageDrops > d0 && !m.broken, "儀表 4 秒就收掉任務：接著裝 \(m.pageDrops - d0) 次才裝完，共 \(String(format: "%.0f", -t0.timeIntervalSinceNow)) 秒、傳 \(m.pageNew - n0) 個檔")
         // 一直說不行：最後把沒裝完的拿掉，不要留一頁壞的
         reset(); m.pageSay = [2, 2, 2]; ok = await k.installClock("測試")
@@ -996,7 +996,7 @@ enum SelfTest {
         // 畫面
         if let root = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow?.rootViewController }).first {
             for (n, x) in [("33meter", AnyView(MeterTab(m: k))), ("34clock", AnyView(ClockSheet(m: k, c: c)))] {
-                let h = UIHostingController(rootView: x); h.modalPresentationStyle = .fullScreen
+                let h = UIHostingController(rootView: x); h.modalPresentationStyle = .overFullScreen      // 用 fullScreen 的話，後面的首頁會重新出現、又跑一次測試
                 root.present(h, animated: false); await nap(2.5); await shot(n)
                 if n == "34clock" { m.pageSlow = 6; Task { await k.installClock("測試") }; await nap(2.2); await shot("35busy"); _ = await until(40, "裝完") { !k.paging }; m.pageSlow = 1.5; m.turnKey(false); await nap(1); _ = await k.installClock("測試"); await nap(1); await shot("36bad"); m.turnKey(true); await nap(1) }
                 h.dismiss(animated: false); await nap(1)
