@@ -71,13 +71,14 @@ def vi(v):
     return o + bytes([v])
 def put(e, p):
     m = p[len(p) // 2] if len(p) > 2 else ((p[0][0] + p[1][0]) // 2, (p[0][1] + p[1][1]) // 2); X, Y = m[0] // 8192, m[1] // 8192; c, use, mc, br = e[2], e[3], e[4], e[5]
-    ride = mc or not (c == 0 or use in (1, 2) or br and L[root(p[0])] > 60)
+    ride = mc or not (c == 0 or use in (1, 2) or e[7])
     a = c | ride << 3 | mc << 4 | br << 5 | (use == 2) << 6 | (e[6] < 2) << 7; q = [(x - X * 8192, y - Y * 8192) for x, y in p]
     if any(abs(v) > 32000 for z in q for v in z): n['太長'] += 1; return
     o = struct.pack('<BH', a, name.get(e[1], 0)); k = len(q); o += (bytes([k]) if k < 128 else bytes([k & 127 | 128, k >> 7])) + struct.pack('<hh', *q[0])
     for u, v in zip(q, q[1:]): o += vi(v[0] - u[0]) + vi(v[1] - u[1])
     cell[Y * 100000 + X].append((c, q[0], o)); n['段'] += 1; n['點'] += k; n['白路' if ride else '細線'] += 1
 for e, p in S:
+    e.append(e[5] and not e[4] and L[root(p[0])] > 60)      # 高架
     q, d = [p[0]], 0
     for a, b in zip(p, p[1:]):      # 太長的切開，在原來的點上切，畫的時候接得回去；一直線太長的補點
         m = met((a, b)); k = max(1, math.ceil(m / 260))
