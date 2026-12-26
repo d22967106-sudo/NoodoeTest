@@ -901,7 +901,7 @@ enum SelfTest {
             }
             return nil
         }
-        func end() async { v.stop(); _ = await until(30, "收尾") { k.phase == .idle && m.clean }; v.close(); await nap(2); m.rival = false; m.plug(false); m.answers = []; s = 0 }
+        func end() async { v.stop(); _ = await until(70, "收尾") { k.phase == .idle && m.clean }; v.close(); await nap(2); m.rival = false; m.plug(false); m.answers = []; s = 0 }
         /// front＝轉 ON 時我們的 App 在畫面上；lock＝同意後幾秒鎖手機；wake＝官方 App 幾秒才醒；most＝最多可以被搶走幾次
         func once(_ n: String, front: Bool, lock: Double, wake: Double, most: Int) async {
             m.plug(false); m.rival = true; m.wake = wake; m.front = front

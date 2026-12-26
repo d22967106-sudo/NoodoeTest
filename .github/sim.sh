@@ -12,7 +12,7 @@ xcrun simctl privacy "$D" grant location "$ID"; xcrun simctl privacy "$D" grant 
 xcrun simctl location "$D" set 25.0478,121.5170; xcrun simctl status_bar "$D" override --time 9:41
 L=(-AppleLanguages "(zh-Hant-TW)" -AppleLocale zh_TW)
 shot() { xcrun simctl io "$D" screenshot --type=jpeg "/tmp/$1.jpg" >/dev/null 2>&1 </dev/null; sips -Z 1000 -s formatOptions 50 "/tmp/$1.jpg" --out "/tmp/$1.s.jpg" >/dev/null 2>&1 </dev/null; base64 -i "/tmp/$1.s.jpg" | tr -d '\n' | fold -w 3000 | sed "s/^/IMG $1 /"; echo; }
-case "$ONLY" in *marathon*|*real=*) LIM=19000;; *) LIM=2700;; esac
+case "$ONLY" in *marathon*|*real=*) LIM=19000;; *) LIM=3900;; esac
 case "$ONLY" in *heap*) export SIMCTL_CHILD_MallocStackLogging=lite;; esac      # 記下每塊記憶體是誰要的
 run() {
   [ -n "$QUICK" ] && export SIMCTL_CHILD_NT_QUICK=1

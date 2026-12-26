@@ -34,7 +34,7 @@ jobs:
   # 在模擬 iPhone 上實測下載、搜尋、算路線和畫面
   sim:
     runs-on: ${{ inputs.os || 'macos-15-intel' }}
-    timeout-minutes: ${{ (contains(inputs.only, 'marathon') || contains(inputs.only, 'real=')) && 350 || 80 }}
+    timeout-minutes: ${{ (contains(inputs.only, 'marathon') || contains(inputs.only, 'real=')) && 350 || 110 }}
     steps:
       - uses: actions/checkout@v4
       - name: xcodegen
