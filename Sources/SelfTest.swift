@@ -916,6 +916,7 @@ enum SelfTest {
             let ok = (x ?? 999) < 20 && m.stolen - n0 <= most && k.phase == .running && m.errors == e0
             say("\(ok ? "◯" : "✗") \(n)：\(x.map { String(format: "%.0f 秒導航中", $0) } ?? "沒接上，\(k.phase.text)")，鎖手機以後被搶走 \(m.stolen - n0) 次、停了約 \(Int(Double(down) * 1.2)) 秒，現在\(k.phase.text)；一共詢問 \(m.asks - a0) 次、封包錯誤 \(m.errors - e0) 次")
             if !ok { for l in k.book.lines.suffix(30) { say("　　" + l.prefix(100)) } }
+            if k.robbed > 0 { dark(false); await nap(3); await shot("32rival"); dark(true) }      // 被搶過：導航頁要看得到「把官方 App 往上滑掉」
             await end()
         }
         await once("官方 App 也開著，手機鎖著轉 ON", front: false, lock: 1, wake: 0.1, most: 0)
