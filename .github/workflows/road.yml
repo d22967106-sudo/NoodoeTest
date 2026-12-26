@@ -24,8 +24,11 @@ jobs:
         env: {GH_TOKEN: '${{ github.token }}'}
         run: mkdir -p out && gh release download map -p tiles.tar.gz -p draw.sqlite.gz -D out && gunzip out/*.gz && ls -l out
       - run: python map/road.py tw.osm.pbf out --全台 && gzip -k6 out/draw2.sqlite && ls -l out
-      - uses: actions/upload-artifact@v4
-        with: {name: draw2, path: out/draw2.sqlite.gz}
+      - name: 先放在測試用的 Release，App 不會抓這裡
+        env: {GH_TOKEN: '${{ github.token }}'}
+        run: |
+          gh release view road-test >/dev/null 2>&1 || gh release create road-test --prerelease --latest=false --title "測試用道路資料" --notes "還沒給 App 用。資料 © OpenStreetMap contributors，ODbL 1.0。"
+          gh release upload road-test out/draw2.sqlite.gz --clobber
       - if: inputs.publish == '1'
         name: 上架給 App 下載
         env: {GH_TOKEN: '${{ github.token }}'}

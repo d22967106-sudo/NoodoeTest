@@ -3,7 +3,7 @@ name: map
 on:
   workflow_dispatch:
   push:
-    paths: ['map/**', '!map/draw.py', '!map/meta.py', '.github/workflows/map.yml']
+    paths: ['map/**', '!map/draw.py', '!map/meta.py', '!map/road.py', '!map/meta2.py', '.github/workflows/map.yml']
 permissions:
   contents: write
 jobs:
