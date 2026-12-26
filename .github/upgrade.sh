@@ -18,6 +18,7 @@ run() {      # 最多幾秒
     case "$l" in
       "T| SHOT "*) n=${l#T| SHOT }; shot "$n"; touch "map/nt_$n.ok";;
       "T|"*) echo "$l" | tee -a /tmp/t.txt | cut -c1-700;;
+      [0-9]*" 0x0"*) echo "$l" | cut -c1-200;;      # 卡住或閃退時的位置
       ?*) echo "$l" | cut -c1-300 >> /tmp/other.txt;;
     esac
   done
