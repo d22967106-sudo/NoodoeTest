@@ -4,11 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       old: {description: 手機上現在那一版的 commit，例如 05ce745（1.0.2）, required: true}
+      os: {description: 機器，例如 macos-15（比較快，但不一定排得到）, required: false}
 permissions: {contents: read}
 jobs:
   app:
     strategy: {matrix: {which: [old, new]}}
-    runs-on: macos-15-intel
+    runs-on: ${{ inputs.os || 'macos-15-intel' }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
@@ -26,7 +27,7 @@ jobs:
         with: {name: "app-${{ matrix.which }}", path: "app-${{ matrix.which }}.tgz", retention-days: 3}
   upgrade:
     needs: app
-    runs-on: macos-15-intel
+    runs-on: ${{ inputs.os || 'macos-15-intel' }}
     timeout-minutes: 130
     steps:
       - uses: actions/checkout@v4
