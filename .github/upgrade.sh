@@ -34,7 +34,8 @@ look() {     # 手機裡現在有什麼
 echo "=== 舊版用 8 分鐘，導航到一半關掉"; run 480; xcrun simctl terminate "$D" $ID; sleep 3; look
 echo "=== 直接蓋上新版"; xcrun simctl install "$D" "$NEW" || exit 1; look
 mv /tmp/t.txt /tmp/old.txt; : > /tmp/t.txt
-echo "=== 新版第一次打開"; export SIMCTL_CHILD_NT_ONLY=over; run 300; look
+echo "=== 新版第一次打開"; export SIMCTL_CHILD_NT_FLAT=1 SIMCTL_CHILD_NT_ONLY=over;      # NT_FLAT：不畫首頁地圖，模擬器的繪圖服務會自己死掉
+ run 300; look
 echo "=== 新版用舊版留下的資料跑"; export SIMCTL_CHILD_NT_OVER=1 SIMCTL_CHILD_NT_ONLY=home,drive,miss,park; run 2400
 echo "=== 導航中被關掉，再打開"; unset SIMCTL_CHILD_NT_OVER SIMCTL_CHILD_NT_ONLY; run 300; look
 sleep 15

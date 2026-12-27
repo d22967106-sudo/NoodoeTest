@@ -154,7 +154,7 @@ enum SelfTest {
     }
 
     // MARK: 第 3 步：畫圖、跟路線、假儀表
-    static var feeding = false, calm = false, noMap = env["NT_FAKE"] != nil
+    static var feeding = false, calm = env["NT_FLAT"] != nil, noMap = env["NT_FAKE"] != nil || env["NT_FLAT"] != nil
     static func save(_ n: String, _ d: Data) { try? d.write(to: URL(fileURLWithPath: (env["NT_DIR"] ?? "/tmp") + "/out_\(n).jpg")) }
     static func track(_ a: Double, _ b: Double, _ c: Double, _ d: Double) -> Track? {
         (try? Router.shared.route(.init(latitude: a, longitude: b), .init(latitude: c, longitude: d))).map { Track($0) }
