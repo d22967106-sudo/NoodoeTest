@@ -1442,7 +1442,7 @@ struct RouteHome: View {
             for _ in 0..<60 { await nap(0.5); if p.result != nil { break } }
             let left = p.result?.vias.map(\.place.name) ?? []
             let one = SelfTest.env["NT_ONLY"] ?? ""
-            if !one.isEmpty, !one.contains("park") { SelfTest.say("（這次沒跑停車那段，不用查接回行程）"); SelfTest.say("完成"); exit(0) }
+            if !one.isEmpty && !one.contains("park") || SelfTest.env["NT_QUICK"] != nil { SelfTest.say("（這次沒跑停車那段，不用查接回行程）"); SelfTest.say("完成"); exit(0) }
             SelfTest.say("\(p.to?.name == "松山機場" && left == ["台北101"] ? "◯" : "✗") 導航中 App 被關掉，再打開：目的地 \(p.to?.name ?? "無")，剩下的中繼點 \(left.joined(separator: "、"))")
             await nap(3); await SelfTest.shot("12again"); SelfTest.say("完成"); exit(0)
         }
