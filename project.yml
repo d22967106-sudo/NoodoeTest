@@ -29,6 +29,9 @@ targets:
         UIBackgroundModes: [external-accessory, location]
         NSLocationWhenInUseUsageDescription: 用目前位置當路線起點；導航時鎖螢幕也能繼續送資料給儀表
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        NSAppTransportSecurity:      # 警廣的網站從國外連不到，沒辦法先測：加密方式舊一點也照連
+          NSExceptionDomains:
+            pbs.gov.tw: {NSIncludesSubdomains: true, NSExceptionMinimumTLSVersion: TLSv1.0, NSExceptionRequiresForwardSecrecy: false}
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.d22967106.noodoetest
