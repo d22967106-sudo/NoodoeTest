@@ -57,7 +57,7 @@ enum SelfTest {
     static func stall(_ s: Double) { let t = Date(); while -t.timeIntervalSinceNow < s { usleep(50_000) } }
     /// 長時間測試不需要畫面：把視窗藏起來。Intel 模擬器的畫面服務會當掉，App 就整個停住（12/25 遇過）
     @MainActor static func dark(_ on: Bool) {
-        noMap = on
+        noMap = on || calm
         for s in UIApplication.shared.connectedScenes { (s as? UIWindowScene)?.windows.forEach { $0.isHidden = on } }
     }
     static var query: String?
@@ -154,7 +154,7 @@ enum SelfTest {
     }
 
     // MARK: 第 3 步：畫圖、跟路線、假儀表
-    static var feeding = false, noMap = env["NT_FAKE"] != nil
+    static var feeding = false, calm = false, noMap = env["NT_FAKE"] != nil
     static func save(_ n: String, _ d: Data) { try? d.write(to: URL(fileURLWithPath: (env["NT_DIR"] ?? "/tmp") + "/out_\(n).jpg")) }
     static func track(_ a: Double, _ b: Double, _ c: Double, _ d: Double) -> Track? {
         (try? Router.shared.route(.init(latitude: a, longitude: b), .init(latitude: c, longitude: d))).map { Track($0) }
@@ -358,7 +358,7 @@ enum SelfTest {
         let goal = Place(name: "長程終點", detail: "", lat: p.r.line.last!.latitude, lon: p.r.line.last!.longitude)
         Meter.top = 24; k.number(from: 20)      // 編號很快就用完，看重用有沒有問題
         v.start(p.r, goal, sim: true)
-        guard await until(90, "開始", { k.phase == .running }) else { return }
+        guard await until(200, "開始", { k.phase == .running }) else { await quit(v); return }
         v.rate = 4
         _ = await until(60, "過彎") { v.place.pos > begin + 5 }
         let t1 = Date()
@@ -475,6 +475,8 @@ enum SelfTest {
     }
 
     /// 模擬騎一趟有兩個中繼點的：第一個經過後自動接下一段，第二個跳過
+    /// 機器卡太久、沒開始成：收乾淨再換下一段，不要害後面的測試跟著錯
+    @MainActor static func quit(_ v: Navigator) async { v.paused = false; v.stop(); _ = await until(60, "收尾") { v.meter.phase == .idle }; v.close(); await nap(2) }
     @MainActor static func viaRide(_ v: Navigator) async {
         let m = FakeMeter.shared, k = v.meter
         func check(_ ok: Bool, _ s: String) { say("\(ok ? "◯" : "✗") \(s)") }
@@ -483,7 +485,7 @@ enum SelfTest {
         m.answers = []; m.key = true
         v.start(r, z, sim: true)
         v.paused = true
-        guard await until(90, "開始", { k.phase == .running && m.infoPic != nil && m.wholePic != nil }) else { return }
+        guard await until(200, "開始", { k.phase == .running && m.infoPic != nil && m.wholePic != nil }) else { await quit(v); return }
         await both("29via"); v.paused = false; v.rate = 4
         _ = await until(120, "快到第一個中繼點") { (v.road?.vias.first?.s ?? 0) - v.place.pos < 140 && m.turnPic != nil }
         v.paused = true; await nap(1.5); await both("30viapin")
@@ -1141,7 +1143,7 @@ enum SelfTest {
         let keep = Rain.stub
         Rain.stub = { one }; Rain.shared.forget()
         v.start(r, goal, sim: true); v.rate = 4
-        guard await until(90, "開始", { k.phase == .running && m.lowPic != nil }) else { return }
+        guard await until(200, "開始", { k.phase == .running && m.lowPic != nil }) else { await quit(v); return }
         check(v.show.sky == nil, "離雨還很遠：照常顯示剩幾公里（\(v.show.km)）")
         let hit = await until(420, "快到雨區") { v.show.sky == 0 }, min0 = v.show.rain, far = v.show.rainFar
         await nap(8); let strip = k.has.contains { $0.hasPrefix("下-") && $0.contains("-0-") }
@@ -1289,7 +1291,7 @@ enum SelfTest {
         m.meter = k; m.answers = []; m.key = true; m.plugged = true; feeding = true; v.forceNight = false
         Rain.stub = { storm() }; Rain.shared.forget()
         v.start(r, goal, sim: false)
-        guard await until(90, "開始", { v.on && v.road != nil }), var t = v.road else { return }
+        guard await until(200, "開始", { v.on && v.road != nil }), var t = v.road else { await quit(v); return }
         say(String(format: "長程開始：%.0f 公里、%d 個彎、%d 個中繼點，預計騎 %.1f 小時", t.total / 1000, t.turns.count, via.count, hours))
         var z = Rnd(), s = 0.0, sp = 0.0, went = 0.0, re = 0, plan = 0, false1 = 0, slow: [Double] = [], mem0 = 0, noteAt = 15.0 * x
         v.trace = { _ in re += 1 }

@@ -1395,7 +1395,7 @@ struct RouteHome: View {
         nav.edit(true); await nap(3)
         say(over && !covered() && !hidden && editing && p.to?.name == "松山機場" && p.via.map(\.name) == ["西門"] && p.from == nil, "導航中按改路線：回到選路線那頁，帶入\(p.via.map(\.name).joined(separator: "、"))、\(p.to?.name ?? "")")
         _ = await until(20) { p.result != nil }; await nap(3); await SelfTest.shot("44change")
-        SelfTest.noMap = true; defer { SelfTest.noMap = false }      // 模擬器一直重畫地圖，繪圖服務會自己死掉
+        SelfTest.noMap = true; defer { SelfTest.noMap = SelfTest.calm }      // 模擬器一直重畫地圖，繪圖服務會自己死掉
         p.addVia(park); _ = await until(20) { p.result?.vias.count == 2 }
         let two = p.result?.vias.count == 2, navs = m.navs
         await nap(3); let alive = m.navs > navs + 2
@@ -1500,6 +1500,7 @@ struct RouteHome: View {
         if part("rain") { await SelfTest.rain(nav) }
         if part("change") { await change(nap) }
         if part("pic") { await SelfTest.pictures() }
+        SelfTest.calm = true; SelfTest.noMap = true      // 後面都是導航，不用畫首頁地圖：Intel 模擬器畫一次會卡一分多鐘
         if part("follow") { SelfTest.follow() }
         if part("drive") { await SelfTest.drive(nav) }
         if part("long") { await SelfTest.long(nav) }
