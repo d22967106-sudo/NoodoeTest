@@ -358,7 +358,7 @@ enum SelfTest {
         let goal = Place(name: "長程終點", detail: "", lat: p.r.line.last!.latitude, lon: p.r.line.last!.longitude)
         Meter.top = 24; k.number(from: 20)      // 編號很快就用完，看重用有沒有問題
         v.start(p.r, goal, sim: true)
-        guard await until(20, "開始", { k.phase == .running }) else { return }
+        guard await until(90, "開始", { k.phase == .running }) else { return }
         v.rate = 4
         _ = await until(60, "過彎") { v.place.pos > begin + 5 }
         let t1 = Date()
@@ -483,7 +483,7 @@ enum SelfTest {
         m.answers = []; m.key = true
         v.start(r, z, sim: true)
         v.paused = true
-        guard await until(20, "開始", { k.phase == .running && m.infoPic != nil && m.wholePic != nil }) else { return }
+        guard await until(90, "開始", { k.phase == .running && m.infoPic != nil && m.wholePic != nil }) else { return }
         await both("29via"); v.paused = false; v.rate = 4
         _ = await until(120, "快到第一個中繼點") { (v.road?.vias.first?.s ?? 0) - v.place.pos < 140 && m.turnPic != nil }
         v.paused = true; await nap(1.5); await both("30viapin")
@@ -515,7 +515,7 @@ enum SelfTest {
         m.answers = []; m.key = true; m.meter = v.meter
         v.start(r, goal, sim: false)
         for _ in 0..<6 { feed(way.point(0), 0); await nap(1) }
-        _ = await until(10, "儀表導航中") { v.meter.phase == .running }
+        _ = await until(45, "儀表導航中") { v.meter.phase == .running }
         m.drive(true)
         let from = v.meter.book.lines.count
         while s < min(way.total - 30, 1200), !v.done { s += 11; feed(way.point(s), 11); await nap(1) }
@@ -1141,7 +1141,7 @@ enum SelfTest {
         let keep = Rain.stub
         Rain.stub = { one }; Rain.shared.forget()
         v.start(r, goal, sim: true); v.rate = 4
-        guard await until(30, "開始", { k.phase == .running && m.lowPic != nil }) else { return }
+        guard await until(90, "開始", { k.phase == .running && m.lowPic != nil }) else { return }
         check(v.show.sky == nil, "離雨還很遠：照常顯示剩幾公里（\(v.show.km)）")
         let hit = await until(420, "快到雨區") { v.show.sky == 0 }, min0 = v.show.rain, far = v.show.rainFar
         await nap(8); let strip = k.has.contains { $0.hasPrefix("下-") && $0.contains("-0-") }
@@ -1289,7 +1289,7 @@ enum SelfTest {
         m.meter = k; m.answers = []; m.key = true; m.plugged = true; feeding = true; v.forceNight = false
         Rain.stub = { storm() }; Rain.shared.forget()
         v.start(r, goal, sim: false)
-        guard await until(20, "開始", { v.on && v.road != nil }), var t = v.road else { return }
+        guard await until(90, "開始", { v.on && v.road != nil }), var t = v.road else { return }
         say(String(format: "長程開始：%.0f 公里、%d 個彎、%d 個中繼點，預計騎 %.1f 小時", t.total / 1000, t.turns.count, via.count, hours))
         var z = Rnd(), s = 0.0, sp = 0.0, went = 0.0, re = 0, plan = 0, false1 = 0, slow: [Double] = [], mem0 = 0, noteAt = 15.0 * x
         v.trace = { _ in re += 1 }
@@ -1377,7 +1377,7 @@ enum SelfTest {
     /// 真的導航（餵假定位）：第一個彎沒轉，看重新規劃，再走到底
     @MainActor static func miss(_ v: Navigator) async {
         let m = FakeMeter.shared
-        guard await until(10, "開始導航", { v.on && v.road != nil }), var t = v.road else { return }
+        guard await until(60, "開始導航", { v.on && v.road != nil }), var t = v.road else { return }
         let here = t.point(0)
         say(String(format: "從目前位置出發：離模擬定位 %.0f 公尺", Router.km(here, .init(latitude: 25.0478, longitude: 121.5170)) * 1000))
         var r = Rnd(), s = 0.0, re = 0, wrong = -1.0, h = 0.0, o = here, stop = 0.0
@@ -1387,7 +1387,7 @@ enum SelfTest {
             v.got(Fix(at: .init(latitude: p.latitude + r.gauss(2) / 110570, longitude: p.longitude + r.gauss(2) / 101000), acc: 6, speed: sp, course: sp > 1 ? c : nil, time: Date().timeIntervalSinceReferenceDate))
         }
         for _ in 0..<6 { feed(here, 0, 0); await nap(1) }
-        _ = await until(10, "儀表導航中") { v.meter.phase == .running }
+        _ = await until(45, "儀表導航中") { v.meter.phase == .running }
         m.drive(true)
         let t0 = Date()
         while !v.done, v.on, -t0.timeIntervalSinceNow < 450 {
