@@ -8,8 +8,12 @@ jobs:
     timeout-minutes: 10
     steps:
       - run: |
-          for i in 1 2 3; do curl -sSL -m 120 -A 'Mozilla/5.0' -o k.csv -w '%{http_code} %{size_download} %{time_total} %{remote_ip}\n' 'https://www.thb.gov.tw/Common/ThbOpenDataService.ashx?SN=484&format=4&rel=156905' && break; sleep 5; done
-          ls -l k.csv; file k.csv; head -c 1500 k.csv; echo; wc -l k.csv
-      - if: always()
-        uses: actions/upload-artifact@v4
-        with: {name: k, path: k.csv, if-no-files-found: ignore}
+          for i in 1 2 3; do curl -sSL -m 120 -A 'Mozilla/5.0' -o k.csv -w '%{http_code} %{size_download} %{time_total}\n' 'https://www.thb.gov.tw/Common/ThbOpenDataService.ashx?SN=484&format=4&rel=156905' && break; sleep 5; done
+          python3 - <<'P'
+          import csv,gzip,base64
+          R=list(csv.reader(open('k.csv',encoding='cp950',errors='replace')))
+          H=R[0]; print('欄位',list(enumerate(H)))
+          t='\n'.join('\t'.join(c.strip() for c in r[:25]) for r in R[1:])
+          z=base64.b64encode(gzip.compress(t.encode(),9)).decode()
+          for i in range(0,len(z),3000): print('K64 '+z[i:i+3000])
+          P
