@@ -1321,7 +1321,7 @@ enum SelfTest {
             if let f = rests.first, e >= f, wrong == nil, cut == nil, tube == nil { rests.removeFirst(); rest = now + max(75, 240 * x); m.turnKey(false) }
             if let f = cuts.first, e >= f, wrong == nil, rest == nil, tube == nil { cuts.removeFirst(); cut = now + max(120, 300 * x); m.plug(false); want = true; wantAt = now; say(String(format: "　%.0f 分：藍牙斷線，繼續騎", e)) }
             let i = t.next(s + 1), gapTo = t.turns[i].s - s
-            if let f = tubes.first, e >= f, wrong == nil, rest == nil, cut == nil, gapTo > 1500 { tubes.removeFirst(); tube = now + 60; say(String(format: "　%.0f 分：進隧道，沒有定位", e)) }
+            if let f = tubes.first, e >= f, wrong == nil, rest == nil, cut == nil, red == nil, sp > 8, gapTo > 1500 { tubes.removeFirst(); tube = now + 60; say(String(format: "　%.0f 分：進隧道，沒有定位", e)) }
             if let c = cut, now > c, wrong == nil {
                 check(v.fine, "斷線 \(Int(max(120, 300 * x))) 秒還在騎：定位維持最準，儀表 \(k.phase.text)")
                 cut = nil; m.plug(true)
