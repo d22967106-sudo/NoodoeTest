@@ -18,6 +18,8 @@ enum Tea {
     static let ink = Color(hex: 0x3A2618)
     static let sub = Color(hex: 0x7D6450)
     static let brick = Color(hex: 0xAE5A4D)     // 錯誤
+    static let rose = Color(hex: 0xFAECE6)      // 封閉的卡片
+    static let roseLine = Color(hex: 0xE2BEB4)
     static let tint = Color(hex: 0xFBEEDD)      // 蓋在 Apple 地圖上，讓底圖變奶茶色
 
     static func apply() {
@@ -50,6 +52,13 @@ struct TeaFill: ButtonStyle {
         configuration.label.font(.headline).foregroundStyle(.white)
             .padding(.horizontal, 24).padding(.vertical, 14).frame(maxWidth: wide ? .infinity : nil)
             .background(Tea.accent.opacity(configuration.isPressed ? 0.75 : 1), in: RoundedRectangle(cornerRadius: wide ? 16 : 26))
+    }
+}
+/// 小的焦糖色膠囊
+struct TeaChip: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.font(.subheadline.weight(.semibold)).foregroundStyle(.white).lineLimit(1)
+            .padding(.horizontal, 18).padding(.vertical, 9).background(Tea.accent.opacity(configuration.isPressed ? 0.75 : 1), in: Capsule())
     }
 }
 /// 白底框線膠囊

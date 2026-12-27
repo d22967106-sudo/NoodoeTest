@@ -27,6 +27,7 @@ struct RouteResult: Identifiable {
     let vias: [Via]
     let main: Bool, ferry: Bool
     let gapA: Double, gapB: Double       // 起點、終點離最近的路多遠（公里）
+    var avoid: [CLLocationCoordinate2D] = []      // 算的時候避開的地方（封路）；騎車中重算也要帶著
     var turnCount: Int { turns.filter(\.isTurn).count }
 }
 
@@ -77,7 +78,7 @@ final class Router: @unchecked Sendable {
         var rq: [String: Any] = [
             "locations": [from, ["lat": b.latitude, "lon": b.longitude, "radius": reach]],
             "costing": "motorcycle", "costing_options": Self.options, "directions_type": "maneuvers", "units": "kilometers", "roundabout_exits": true]
-        if !avoid.isEmpty { rq["exclude_locations"] = avoid.map { ["lat": $0.latitude, "lon": $0.longitude] } }
+        if !avoid.isEmpty { rq["exclude_locations"] = avoid.prefix(50).map { ["lat": $0.latitude, "lon": $0.longitude] } }
         let raw: String
         do { raw = try engine().route(rawRequest: try json(rq)) } catch let e as Err { throw e } catch {
             let s = String(describing: error)
@@ -148,8 +149,8 @@ final class Router: @unchecked Sendable {
     }
 
     /// 有迴轉時避開迴轉點重算，多走不遠就用新的
-    private func best(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D, _ h: Double?) throws -> (Resp.Trip, [CLLocationCoordinate2D]) {
-        let t = try ask(a, b, h)
+    private func best(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D, _ h: Double?, _ shut: [CLLocationCoordinate2D]) throws -> (Resp.Trip, [CLLocationCoordinate2D]) {
+        let t = try ask(a, b, h, shut)
         guard let g = t.legs.first else { throw Err("算路線失敗：沒有結果") }
         let l = Self.decode(g.shape)
         guard let end = l.last else { throw Err("算路線失敗：沒有結果") }
@@ -159,7 +160,7 @@ final class Router: @unchecked Sendable {
         var top = (n: u.count, time: 0.0, trip: t, line: l), avoid: [CLLocationCoordinate2D] = []
         for _ in 0..<4 {
             avoid += u
-            guard let x = try? ask(a, b, h, avoid), let xg = x.legs.first else { break }
+            guard let x = try? ask(a, b, h, shut + avoid), let xg = x.legs.first else { break }
             let m = Self.decode(xg.shape)
             guard let e = m.last else { break }
             u = Self.uturns(Self.steps(xg.maneuvers), m)
@@ -210,15 +211,15 @@ final class Router: @unchecked Sendable {
     }
     // ---- 以上照 map/plan.py ----
 
-    /// heading＝騎車中重算時的車頭方向；via＝依序經過的中繼點
-    func route(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D, heading: Double? = nil, via: [Place] = []) throws -> RouteResult {
+    /// heading＝騎車中重算時的車頭方向；via＝依序經過的中繼點；avoid＝不能走的地方（最多 40 點，留一些給避開迴轉用）
+    func route(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D, heading: Double? = nil, via: [Place] = [], avoid: [CLLocationCoordinate2D] = []) throws -> RouteResult {
         let t0 = Date(), hooks = OfflineSearch.shared?.hooks ?? []
         var line: [CLLocationCoordinate2D] = [], turns: [Turn] = [], shapes: [String] = [], vias: [Via] = []
         var km = 0.0, sec = 0.0, main = false, ferry = false, from = a, head = heading
         for (n, to) in (via.map(\.at) + [b]).enumerated() {
             var part: (Resp.Trip, [CLLocationCoordinate2D])
             do {
-                part = n > 0 ? try leg(from, to, head) : try best(from, to, head)
+                part = n > 0 ? try leg(from, to, head, avoid) : try best(from, to, head, avoid)
             } catch {
                 if via.isEmpty { throw error }
                 throw Err("往「\(n < via.count ? via[n].name : "目的地")」：\(error.localizedDescription)")
@@ -264,17 +265,17 @@ final class Router: @unchecked Sendable {
         }
         return RouteResult(km: km, minutes: max(1, Int((sec / 60).rounded())), seconds: sec, ms: Int(Date().timeIntervalSince(t0) * 1000),
                            turns: turns, line: line, shapes: shapes, vias: vias, main: main, ferry: ferry,
-                           gapA: line.first.map { Self.km(a, $0) } ?? 0, gapB: line.last.map { Self.km(b, $0) } ?? 0)
+                           gapA: line.first.map { Self.km(a, $0) } ?? 0, gapB: line.last.map { Self.km(b, $0) } ?? 0, avoid: avoid)
     }
 
     /// 中繼點之後的一段：照原方向往前走；要繞很遠才掉頭的話，就直接從中繼點往回走
-    private func leg(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D, _ h: Double?) throws -> (Resp.Trip, [CLLocationCoordinate2D]) {
+    private func leg(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D, _ h: Double?, _ shut: [CLLocationCoordinate2D]) throws -> (Resp.Trip, [CLLocationCoordinate2D]) {
         let way = h.map { Int(($0 + 720).truncatingRemainder(dividingBy: 360) / 10) } ?? -1
-        let k = String(format: "%.5f,%.5f,%.5f,%.5f,%d", a.latitude, a.longitude, b.latitude, b.longitude, way)
+        let k = String(format: "%.5f,%.5f,%.5f,%.5f,%d", a.latitude, a.longitude, b.latitude, b.longitude, way) + shut.map { String(format: "|%.5f,%.5f", $0.latitude, $0.longitude) }.joined()
         lock.lock(); let old = memo[k]; lock.unlock()
         if let old { return old }
-        var p = try best(a, b, h)
-        if let x = try? best(a, b, nil), p.0.summary.time > x.0.summary.time + 90 { p = x }
+        var p = try best(a, b, h, shut)
+        if let x = try? best(a, b, nil, shut), p.0.summary.time > x.0.summary.time + 90 { p = x }
         lock.lock(); if memo.count > 400 { memo = [:] }; memo[k] = p; lock.unlock()
         return p
     }
@@ -287,9 +288,9 @@ final class Router: @unchecked Sendable {
 
     /// 騎車中重算。沒照走的次數越多，越順著車主走：
     /// 來不及轉的彎不叫他轉，直走過去再說；第二次起離目的地 1.5 公里內就不管哪一側，周圍 110 公尺內挑最快到的
-    func again(_ x: CLLocationCoordinate2D, _ to: CLLocationCoordinate2D, heading h: Double?, speed v: Double, strays: Int, via: [Place]) throws -> RouteResult {
+    func again(_ x: CLLocationCoordinate2D, _ to: CLLocationCoordinate2D, heading h: Double?, speed v: Double, strays: Int, via: [Place], avoid: [CLLocationCoordinate2D] = []) throws -> RouteResult {
         let t0 = Date(), b = to
-        var r = try route(x, b, heading: h, via: via)
+        var r = try route(x, b, heading: h, via: via, avoid: avoid)
         guard h != nil, v > 4 else { return r }
         let need = max(v * 4 + 10, strays > 2 ? 250 : strays > 1 ? 120 : 0) / 1000, most = r.seconds + 150
         var pre: [CLLocationCoordinate2D] = [], gone = 0.0, spent = 0.0
@@ -299,7 +300,7 @@ final class Router: @unchecked Sendable {
             for i in 1...t.b { d += Self.km(r.line[i - 1], r.line[i]) }
             guard gone + d < need else { break }
             let hin = Self.bearing(Self.along(r.line, t.b, -1), r.line[t.b]), q = Self.move(r.line[t.b], hin, 25)      // 直走過這個路口
-            guard let n = try? route(q, b, heading: hin, via: via), n.line.count > 1, Self.km(q, n.line[0]) < 0.015,
+            guard let n = try? route(q, b, heading: hin, via: via, avoid: avoid), n.line.count > 1, Self.km(q, n.line[0]) < 0.015,
                   abs(Self.diff(Self.bearing(n.line[0], Self.along(n.line, 0, 1)), hin)) < 50 else { break }
             let used = r.seconds * d / max(0.001, r.km) + 3
             guard spent + used + n.seconds < most else { break }
@@ -309,19 +310,19 @@ final class Router: @unchecked Sendable {
         let k = pre.count
         return RouteResult(km: r.km + gone, minutes: max(1, Int(((r.seconds + spent) / 60).rounded())), seconds: r.seconds + spent, ms: Int(Date().timeIntervalSince(t0) * 1000),
                            turns: r.turns.enumerated().map { i, t in Turn(id: t.id, type: t.type, b: i == 0 ? 0 : t.b + k, text: t.text, road: t.road, symbol: t.symbol, km: i == 0 ? t.km + gone : t.km, at: i == 0 ? pre[0] : t.at, main: t.main, hook: t.hook) },
-                           line: pre + r.line, shapes: r.shapes, vias: r.vias.map { Via(place: $0.place, b: $0.b + k, gap: $0.gap) }, main: r.main, ferry: r.ferry, gapA: Self.km(x, pre[0]), gapB: r.gapB)
+                           line: pre + r.line, shapes: r.shapes, vias: r.vias.map { Via(place: $0.place, b: $0.b + k, gap: $0.gap) }, main: r.main, ferry: r.ferry, gapA: Self.km(x, pre[0]), gapB: r.gapB, avoid: avoid)
     }
 
     /// 目的地的另一側是不是比較快到；沒有比較好回 nil。要試算 17 次，所以先換上 again 算好的，再在背景慢慢試
-    func closer(_ x: CLLocationCoordinate2D, _ to: CLLocationCoordinate2D, heading h: Double?, speed v: Double, strays: Int) -> RouteResult? {
-        let b = side(x, to, h)
-        return Self.km(b, to) < 0.005 ? nil : try? again(x, b, heading: h, speed: v, strays: strays, via: [])
+    func closer(_ x: CLLocationCoordinate2D, _ to: CLLocationCoordinate2D, heading h: Double?, speed v: Double, strays: Int, avoid: [CLLocationCoordinate2D] = []) -> RouteResult? {
+        let b = side(x, to, h, avoid)
+        return Self.km(b, to) < 0.005 ? nil : try? again(x, b, heading: h, speed: v, strays: strays, via: [], avoid: avoid)
     }
 
     /// 目的地周圍 60、110 公尺各取 8 個點試算，挑「騎車秒數＋走路」最少的；差不到 15 秒就不換
-    private func side(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D, _ h: Double?) -> CLLocationCoordinate2D {
+    private func side(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D, _ h: Double?, _ shut: [CLLocationCoordinate2D]) -> CLLocationCoordinate2D {
         func cost(_ q: CLLocationCoordinate2D, _ reach: Int) -> (Double, CLLocationCoordinate2D)? {
-            guard let t = try? ask(a, q, h, reach: reach), let g = t.legs.first, let e = Self.decode(g.shape).last else { return nil }
+            guard let t = try? ask(a, q, h, shut, reach: reach), let g = t.legs.first, let e = Self.decode(g.shape).last else { return nil }
             let gap = Self.km(b, e) * 1000
             return reach == 40 || gap < 130 ? (t.summary.time + gap * 0.8, e) : nil
         }
@@ -343,6 +344,25 @@ final class Router: @unchecked Sendable {
         }
         return o.prefix(400).map(String.init).joined(separator: ",")
     }
+
+    /// 路線每一小段的路名（省道是「3」「14甲」這種號碼），a、b＝在路線的第幾點
+    func names(_ r: RouteResult) -> [(a: Int, b: Int, names: [String])] {
+        var o: [(a: Int, b: Int, names: [String])] = [], off = 0
+        for shape in r.shapes {
+            let rq: [String: Any] = ["encoded_polyline": shape, "shape_match": "edge_walk", "costing": "motorcycle", "costing_options": Self.options,
+                                     "filters": ["attributes": ["edge.names", "edge.begin_shape_index", "edge.end_shape_index"], "action": "include"]]
+            if let s = try? engine().traceAttributes(rawRequest: try json(rq)), let j = try? JSONSerialization.jsonObject(with: Data(s.utf8)) as? [String: Any], let es = j["edges"] as? [[String: Any]] {
+                for e in es {
+                    guard let a = (e["begin_shape_index"] as? NSNumber)?.intValue, let b = (e["end_shape_index"] as? NSNumber)?.intValue else { continue }
+                    o.append((a + off, b + off, e["names"] as? [String] ?? []))
+                }
+            }
+            off += max(0, Self.decode(shape).count - 1)
+        }
+        return o
+    }
+    /// 路線上的封閉和管制
+    func hits(_ r: RouteResult, _ all: [Shut]) -> [Hit] { all.isEmpty ? [] : Roads.hits(r.line, names(r), all) }
 
     static func road(_ n: [String]) -> String {
         let han: (String) -> Bool = { $0.unicodeScalars.contains { (0x4e00...0x9fff).contains($0.value) } }

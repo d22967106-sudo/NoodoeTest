@@ -185,8 +185,9 @@ enum SelfTest {
         var cards: [(Data, Bool)] = [], bars: [(Data, Bool)] = [], bad = 0
         for (i, y) in [15, 10, 9, 14, 13, 26, 24, 4, Turn.via].enumerated() {
             let night = i % 3 == 2, t = NavTurn(s: 0, type: y, text: y == 26 ? "進圓環，第 2 個出口出去" : "", road: "", symbol: "", hook: i == 0)
-            cards.append((Painter.straight(t, night: night), night)); bars.append((Painter.top(t.word, then: i % 2 == 1 ? 15 : nil, night: night), night))
+            cards.append((Painter.straight(t, night: night), night)); bars.append((Painter.top(t.word, then: i % 2 == 1 ? 15 : nil, now: ["8:05", "18:31", "23:28"][i % 3], night: night), night))
             bars.append((Painter.low(["8:39", "19:51"][i % 2], ["525 公里", "2.7 公里", "300 公尺"][i % 3], night: night), night))
+            if i < 4 { bars.append((Painter.low(["8:39", "19:51"][i % 2], ["7 分", "12 分"][i / 2], sky: i / 2, night: i % 2 == 1), i % 2 == 1)) }
         }
         for night in [false, true] { cards += [(Painter.card(done: false, night: night), night), (Painter.card(done: true, night: night), night)] }
         for d in cards + bars where d.0.count > Painter.small { bad += 1 }
@@ -677,6 +678,7 @@ enum SelfTest {
         let C: [(String, Double, Double)] = [("新莊", 25.036, 121.45), ("新莊", 25.036, 121.45), ("新莊", 25.036, 121.45), ("板橋", 25.012, 121.462), ("三重", 25.062, 121.488), ("台北", 25.045, 121.525), ("內湖", 25.078, 121.575), ("桃園", 24.99, 121.31), ("台中", 24.15, 120.67), ("虎尾", 23.708, 120.432), ("台南", 22.995, 120.205), ("高雄", 22.63, 120.31)]
         var trips = 0, good = 0, km = 0.0, wrong = 0, late: [Double] = [], gapS: [Double] = [], back: [Double] = [], cuts = 0, bare = 0, base = 0, errs = 0
         m.meter = k; feeding = true; dark(true)
+        let calm = Rain.stub; Rain.stub = { storm() }; Rain.shared.forget()      // 會移動的雨：下條一直換也不能影響導航
         var did: [String: Int] = [:], stood: [Double] = [], state = ""
         while -t0.timeIntervalSinceNow < hours * 3600 {
             let c = C[Int(z.next() * Double(C.count) * 0.999)], a = Router.move(.init(latitude: c.1, longitude: c.2), u(0, 360), u(100, 2500)), b = Router.move(a, u(0, 360), u(1200, 4000))
@@ -788,7 +790,8 @@ enum SelfTest {
         say("\(bare == 0 ? "◯" : "✗") 原廠畫面 \(bare) 次；\(base == 0 ? "◯" : "✗") 日夜混圖 \(base) 次；\(errs == 0 ? "◯" : "✗") 封包錯誤 \(errs) 次")
         say("　停好到判定「到了」：中位 \(Int(stood.isEmpty ? 0 : stood[stood.count / 2]))、最慢 \(Int(stood.last ?? 0)) 秒")
         say("　做過的事：\(did.sorted { $0.value > $1.value }.map { "\($0.key) \($0.value)" }.joined(separator: "、"))")
-        m.plugged = true; m.delay = 1; m.rate = 60000; feeding = false; dark(false)
+        say("　下雨提醒出現 \(k.book.lines.filter { $0.contains("🌧 前面有雨") }.count) 次、在雨裡 \(k.book.lines.filter { $0.contains("🌧 在雨裡") }.count) 次")
+        m.plugged = true; m.delay = 1; m.rate = 60000; feeding = false; dark(false); Rain.stub = calm; Rain.shared.forget()
     }
 
     /// 連線不正常：剛轉 ON 一直斷、開了通道沒資料、悄悄斷線、重連沒通知、沒按同意
@@ -890,7 +893,7 @@ enum SelfTest {
     @MainActor static func clock(_ v: Navigator) async {
         let m = FakeMeter.shared, k = v.meter, c = k.clock, iso = ISO8601DateFormatter()
         func check(_ ok: Bool, _ s: String) { say("\(ok ? "◯" : "✗") \(s)"); if !ok { for l in k.book.lines.suffix(24) { say("　　" + l.prefix(140)) } } }
-        m.meter = k; m.answers = []; m.boot = []; m.key = true; m.delay = 1; m.odo = 24049; m.pageJump = true; m.pageSlow = 1.5
+        m.meter = k; m.answers = []; m.boot = []; m.key = true; m.delay = 1; m.odo = 24049; m.pageJump = true; m.pageSlow = 1.5; m.pageOffSay = nil
         c.auto = true; c.dayFirst = false; c.gone()
         // 預覽：不同里程、天空、日期
         var pics: [UIImage] = [], slow = 0.0, most = 0
@@ -983,25 +986,57 @@ enum SelfTest {
         v.close(); await nap(0.3); v.start(r, goal, sim: false)
         let go = await ride(60) { k.phase == .running && k.navCount > 5 }
         check(ok && on && go && m.errors == e0 && c.km == 24195 && !c.half, "換到一半又開始導航：先換完，再接著導航")
-        // 熄火以後才結束：這次不換
-        m.turnKey(false); await nap(2); m.odo = 24200; let a2 = m.pageTries; v.stop(); _ = await until(20, "收尾") { k.phase == .idle }; await nap(1)
-        check(m.pageTries == a2 && c.km == 24195, "熄火以後才結束：不換，等下次")
-        v.close(); m.turnKey(true); await nap(1); await k.sync(); await k.refreshClock("校時")
-        check(c.km == 24200 && m.errors == e0, "發動後按校時：補換成 \(c.km)")
+        // 熄火以後才結束：儀表收的話照換；不收（回 5）或不理人，就維持舊的，不能把頁面弄壞
+        m.turnKey(false); await nap(2); m.odo = 24200; let o1 = m.pageOffs, g1 = m.pageGone; v.stop(); _ = await until(40, "收尾") { k.phase == .idle && !k.paging && c.km == 24200 }
+        check(m.pageOffs == o1 + 1 && c.km == 24200 && m.pageGone == g1 && m.errors == e0, "熄火以後才結束，儀表收的話：照換成 \(c.km)")
+        v.close(); m.turnKey(true); await nap(1)
+        for (say1, n) in [(5, "回 5"), (-1, "不理人")] {
+            v.start(r, goal, sim: false); _ = await ride(40) { k.phase == .running && k.navCount > 3 }
+            m.turnKey(false); await nap(2); m.odo += 5; m.pageOffSay = say1; let id = m.clockID, was = c.km, g2 = m.pageGone; t0 = Date()
+            v.stop(); await nap(2); _ = await until(40, "收尾") { k.phase == .idle && !k.paging }
+            check(m.clockID == id && c.km == was && m.pageGone == g2 && !c.half && c.bad.isEmpty && m.errors == e0, "熄火以後儀表\(n)：\(Int(-t0.timeIntervalSinceNow)) 秒後放棄，原本那一頁還在，畫面上不跳錯誤")
+            v.close(); m.pageOffSay = nil; m.turnKey(true); await nap(1)
+        }
+        await k.sync(); await k.refreshClock("校時")
+        check(c.km == m.odo && m.errors == e0, "發動後按校時：補換成 \(c.km)")
+        // 騎到一半熄火幾秒：先換好；換到一半又發動，換完馬上問同意；之後結束導航不用再換一次
+        Meter.offWait = 3; m.pageSlow = 4; m.odo += 7
+        v.start(r, goal, sim: false); _ = await ride(40) { k.phase == .running && k.navCount > 3 }
+        let a4 = m.asks, o4 = m.pageOffs; m.turnKey(false)
+        let began = await until(12, "熄火後開始換") { k.paging }; await nap(1.5); m.turnKey(true); t0 = Date()
+        let back = await ride(40) { k.phase == .running && k.navCount > 3 }
+        check(began && back && m.pageOffs == o4 + 1 && c.km == m.odo && !c.half && m.asks == a4 + 1 && m.errors == e0, "騎到一半熄火：先換好里程 \(c.km)，換到一半又發動，\(Int(-t0.timeIntervalSinceNow)) 秒後接回導航")
+        Meter.offWait = 15; m.pageSlow = 1.5; let a5 = m.pageTries
+        v.stop(); _ = await until(20, "收尾") { k.phase == .idle }; await nap(1); v.close()
+        check(m.pageTries == a5, "里程沒再變，結束導航就不用再換一次")
+        // 剛轉 ON 的頭幾秒里程是 0：等到有數字，不能畫成 0
+        m.plug(false); await nap(1); m.odo += 3; m.odoLate = 4; m.plug(true); await nap(1); ok = await k.installClock("手動")
+        check(ok && c.km == m.odo && m.errors == e0, "剛轉 ON 儀表先回 0 公里：等到有數字才換成 \(c.km)")
+        // 換到一半起步：不要整頁拿掉，停下來自己接著裝
+        m.odo += 4; m.pageRoll = 2; let g5 = m.pageGone; reset(); ok = await k.installClock("測試")
+        let kept = !ok && c.half && m.pageGone == g5 && c.bad.contains("停下來"); await nap(6); let calmly = m.pageGone == g5 && c.half; m.drive(false)
+        _ = await until(40, "停下來接著裝") { !c.half && !k.paging }
+        check(kept && calmly && c.km == m.odo && m.pageGone == g5 && m.errors == e0, "換到一半起步：說「車子動了」，沒有拿掉；停下來自己接著裝好 \(c.km)")
+        // 到了以後按「結束導航」：只關畫面，不要再收尾、再換一次
+        m.odo += 6; v.start(r, goal, sim: false); _ = await ride(40) { k.phase == .running && k.navCount > 3 }
+        let z = t.total
+        for _ in 0..<12 where !v.done { v.got(Fix(at: t.point(z), acc: 6, speed: 0, course: nil, time: Date().timeIntervalSinceReferenceDate)); await nap(1) }
+        if v.done { _ = await until(40, "到達後換好") { c.km == m.odo && !k.paging && k.phase == .idle }; let a6 = m.pageTries; v.stop(); await nap(3); check(m.pageTries == a6 && !v.on, "到達以後再按結束：只關畫面，沒有再換一次") } else { say("（這段沒有走到到達，跳過）"); v.stop(); _ = await until(40, "收尾") { k.phase == .idle && !k.paging } }
+        v.close(); await nap(1)
         // 關掉自動；裝到一半按開始導航
-        c.auto = false; m.odo = 24210; v.start(r, goal, sim: false); _ = await ride(40) { k.phase == .running && k.navCount > 3 }; let a3 = m.pageTries
+        c.auto = false; m.odo = 24310; v.start(r, goal, sim: false); _ = await ride(40) { k.phase == .running && k.navCount > 3 }; let a3 = m.pageTries
         v.stop(); _ = await until(20, "收尾") { k.phase == .idle }; await nap(1); v.close()
         check(m.pageTries == a3, "關掉自動更新：導航結束不換"); c.auto = true
         reset(); Task { await k.installClock("測試") }; _ = await until(10, "開始裝") { k.paging }; await nap(0.5)
         v.start(r, goal, sim: false); let seen = await ride(20) { k.phase == .page }, run = await ride(60) { k.phase == .running && k.navCount > 3 }
-        check(seen && run && c.km == 24210 && m.errors == e0, "裝到一半按開始導航：先說「\(Meter.Phase.page.text)」，裝完才導航")
+        check(seen && run && c.km == 24310 && m.errors == e0, "裝到一半按開始導航：先說「\(Meter.Phase.page.text)」，裝完才導航")
         v.stop(); _ = await until(40, "收尾") { k.phase == .idle && !k.paging }; v.close(); await nap(1)
         // 畫面
         if let root = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow?.rootViewController }).first {
             for (n, x) in [("33meter", AnyView(MeterTab(m: k))), ("34clock", AnyView(ClockSheet(m: k, c: c)))] {
                 let h = UIHostingController(rootView: x); h.modalPresentationStyle = .overFullScreen      // 用 fullScreen 的話，後面的首頁會重新出現、又跑一次測試
                 root.present(h, animated: false); await nap(2.5); await shot(n)
-                if n == "34clock" { m.pageSlow = 6; Task { await k.installClock("測試") }; await nap(2.2); await shot("35busy"); _ = await until(40, "裝完") { !k.paging }; m.pageSlow = 1.5; m.turnKey(false); await nap(1); _ = await k.installClock("測試"); await nap(1); await shot("36bad"); m.turnKey(true); await nap(1) }
+                if n == "34clock" { m.pageSlow = 6; Task { await k.installClock("測試") }; await nap(2.2); await shot("35busy"); _ = await until(40, "裝完") { !k.paging }; m.pageSlow = 1.5; m.turnKey(false); await nap(1); _ = await k.installClock("手動"); await nap(1); await shot("36bad"); m.turnKey(true); await nap(1) }
                 h.dismiss(animated: false); await nap(1)
             }
         }
@@ -1009,6 +1044,97 @@ enum SelfTest {
         check(!c.on && !c.half && m.clockID == nil && m.pageGone == g0 + 1 && m.errors == e0, "從儀表拿掉")
         say("時鐘頁的紀錄：" + k.book.lines.filter { $0.contains("🕰") || $0.contains("時鐘頁") }.suffix(14).joined(separator: "⏎"))
         m.report("時鐘頁"); m.odo = 24049; c.jump = 0; feeding = false
+    }
+
+    // MARK: 封閉、下雨、改路線
+    /// 會移動的雨：十幾團，半徑 3 到 12 公里，每 10 分鐘一張
+    static func storm(_ now: Double = Date().timeIntervalSince1970) -> [Rain.Frame] {
+        let t = (now / 600).rounded(.down) * 600 - 120
+        return [t, t - 600].map { x -> Rain.Frame in
+            var z = Rnd(s: 0x5DEECE66D ^ UInt64(now / 86400)), w = [Bool](repeating: false, count: Rain.side * Rain.side)
+            for _ in 0..<20 { _ = z.next() }
+            for _ in 0..<16 {
+                let la = 22.3 + 2.9 * z.next(), lo = 120.1 + 1.6 * z.next(), r = 3 + 9 * z.next(), h = (x.truncatingRemainder(dividingBy: 86400)) / 3600
+                blob(&w, la + 0.12 * sin(h + r), lo + 0.10 * h.truncatingRemainder(dividingBy: 4) - 0.2, r)
+            }
+            return Rain.Frame(at: x, wet: w)
+        }
+    }
+    /// 在雷達圖上畫一團雨，r 公里
+    static func blob(_ w: inout [Bool], _ la: Double, _ lo: Double, _ r: Double) {
+        let n = 65536.0, a = sin(la * .pi / 180), x = (lo + 180) / 360 * n - 106 * 512, y = (0.5 - log((1 + a) / (1 - a)) / (4 * .pi)) * n - 54 * 512, k = r / (0.611 * cos(la * .pi / 180))
+        for j in Int(y - k)...Int(y + k) where j >= 0 && j < Rain.side { for i in Int(x - k)...Int(x + k) where i >= 0 && i < Rain.side && hypot(Double(i) - x, Double(j) - y) <= k { w[j * Rain.side + i] = true } }
+    }
+    static func sample() -> Data? { try? Data(contentsOf: URL(fileURLWithPath: (env["NT_DIR"] ?? "") + "/pbs.json")) }
+
+    /// 警廣的真實內容（12/28 凌晨抓的）判斷得對不對；真的網站連不連得到
+    @MainActor static func roads() async {
+        func check(_ ok: Bool, _ s: String) { say("\(ok ? "◯" : "✗") \(s)") }
+        guard let d = sample(), let now = ISO8601DateFormatter().date(from: "2026-12-28T01:20:00+08:00"), let l = Shut.parse(d, now: now) else { say("✗ 沒有路況樣本"); return }
+        let got = l.filter { $0.level == 2 }.map { "\($0.road) \($0.kind)" }.sorted(), slow = l.filter { $0.level == 1 }.map { "\($0.road) \(Int($0.a ?? 0))" }.sorted()
+        let ok = got.count == 7 && ["3 全線封閉", "8 夜間封閉", "7 夜間封閉", "17 全線封閉", "1甲 夜間封閉", "20 部分日子不開放"].allSatisfy { got.contains($0) } && got.contains { $0.hasPrefix("14甲") } && slow == ["20 160", "21 132", "7 49", "7 92", "8 141"]
+        check(ok, "30 筆真實路況：封閉 \(got.joined(separator: "、"))；要等放行 \(slow.joined(separator: "、"))；其他（過期、只封車道、快速公路、市區）都不列")
+        if let x = l.first(where: { $0.road == "3" }) { check(x.title == "台3線 98.9 公里處全線封閉" && x.end == "到 2027 年 6 月 29 日" || x.end == "到 6 月 29 日", "寫成「\(x.title)」「\(x.end)」「\(x.text.prefix(30))…」") }
+        check(Shut.parse(Data("<html>維護中</html>".utf8)) == nil && Shut.parse(Data("{\"result\":[]}".utf8))?.isEmpty == true, "網站回別的東西、或空的，都不會出錯")
+        // 路線比對：離封閉點多遠、避開多走多少、避開以後有沒有真的繞過去
+        func at(_ a: Double, _ b: Double) -> CLLocationCoordinate2D { .init(latitude: a, longitude: b) }
+        for (n, a, b, road, way) in [("北埔→獅潭", at(24.6985, 121.0560), at(24.5410, 120.9180), "3", true), ("東石→布袋", at(23.4590, 120.1530), at(23.3780, 120.1660), "17", true), ("天祥→太魯閣", at(24.1820, 121.4950), at(24.1590, 121.6220), "8", false)] {
+            guard let r = try? Router.shared.route(a, b) else { say("✗ \(n) 算不出來"); continue }
+            let t = Date(), h = Router.shared.hits(r, l.filter { $0.level == 2 }), ms = -t.timeIntervalSinceNow * 1000
+            guard let x = h.first(where: { $0.shut.road == road }) else { check(false, "\(n)：沒比對到台\(road)線的封閉"); continue }
+            let z = try? Router.shared.route(a, b, avoid: x.cut), still = z.map { Router.shared.hits($0, [x.shut]).count } ?? -1
+            check(way ? still == 0 : still != 0, String(format: "%@：在第 %.1f 公里碰到%@（比對 %.0f 毫秒）；避開後 %@", n, x.s / 1000, x.shut.title, ms, z == nil ? "沒有路" : String(format: "多 %.1f 公里、%.0f 秒，還碰到 %d 處", z!.km - r.km, z!.seconds - r.seconds, still)))
+        }
+        // 真的上網抓一次（GitHub 的機器在國外，連不到不算錯）
+        let old = Roads.stub, wet = Rain.stub
+        Roads.stub = nil; Rain.stub = nil; Roads.shared.forget(); Rain.shared.forget()
+        await Roads.shared.load(most: 25); await Rain.shared.load(most: 20, gap: 0)
+        say("真的網站：警廣 \(Roads.shared.fail.isEmpty ? "抓到 \(Roads.shared.list.count) 處" : "沒抓到（\(Roads.shared.fail)）")；雷達圖 \(Rain.shared.fail.isEmpty ? "\(Rain.shared.frames.count) 張，有雨的點 \(Rain.shared.frames.map { f in f.wet.filter { $0 }.count })" : "沒抓到（\(Rain.shared.fail)）")")
+        Roads.stub = old; Rain.stub = wet; Roads.shared.forget(); Rain.shared.forget()
+    }
+
+    /// 前面有沒有雨：判斷、顯示、消失
+    @MainActor static func rain(_ v: Navigator) async {
+        func check(_ ok: Bool, _ s: String) { say("\(ok ? "◯" : "✗") \(s)") }
+        // 配色：雷達圖的顏色對不對
+        let f = UIGraphicsImageRendererFormat(); f.scale = 1; f.opaque = false; f.preferredRange = .standard
+        let cols: [(UInt32, CGFloat, Bool)] = [(0x88DDEE, 1, false), (0x36BAE5, 1, true), (0x005588, 1, true), (0xFFEE00, 1, true), (0xFF4400, 1, true), (0xC10000, 1, true), (0xFFAAFF, 1, true), (0xCEC087, 0.59, false)]
+        let pic = UIGraphicsImageRenderer(size: CGSize(width: 512, height: 512), format: f).pngData { c in for (i, x) in cols.enumerated() { UIColor(hex: x.0).withAlphaComponent(x.1).setFill(); c.cgContext.fill(CGRect(x: 0, y: i * 50, width: 512, height: 50)) } }
+        let q = Rain.tile(pic) ?? [], read = cols.indices.map { q.count == 512 * 512 && q[($0 * 50 + 25) * 512 + 100] }
+        check(read == cols.map { $0.2 } && q.last == false, "雷達圖的顏色：淺藍和半透明是毛毛雨不算，藍、黃、紅、粉紅都算")
+        // 一條 20 多公里的路，雨在中間
+        guard let r = try? Router.shared.route(.init(latitude: 25.036, longitude: 121.45), .init(latitude: 24.8045, longitude: 120.9655)) else { say("✗ 算不出路線"); return }
+        let t = Track(r), now = Date().timeIntervalSince1970
+        func frame(_ l: [(Double, Double)], _ ago: Double = 120) -> Rain.Frame { var w = [Bool](repeating: false, count: Rain.side * Rain.side); for x in l { let p = t.point(x.0); blob(&w, p.latitude, p.longitude, x.1) }; return Rain.Frame(at: now - ago, wet: w) }
+        let one = [frame([(20_000, 3)]), frame([(20_500, 3)], 720)], a = Rain.ahead(t, 5000, 30_000, one), b = Rain.ahead(t, 20_000, 30_000, one)
+        check(a?.inside == false && abs((a?.s ?? 0) - 12_000) < 2600, String(format: "雨在 20 公里處（半徑 3 公里），人在第 5 公里：前面 %.1f 公里有雨", (a?.s ?? 0) / 1000))
+        check(b?.inside == true && (b?.s ?? 0) > 1500 && (b?.s ?? 0) < 9000, String(format: "人在雨裡：再 %.1f 公里離開", (b?.s ?? 0) / 1000))
+        check(Rain.ahead(t, 5000, 30_000, [frame([(20_000, 3)]), frame([], 720)]) == nil, "只有一張圖有雨：當作雜訊，不提醒")
+        check(Rain.ahead(t, 5000, 9000, one) == nil && Rain.ahead(t, 5000, 30_000, [frame([(20_000, 0.3)]), frame([(20_000, 3)], 720)]) == nil, "還太遠、或只有一小點：不提醒")
+        // 導航中：下條換成雨和幾分鐘，雨沒了換回來
+        let m = FakeMeter.shared, k = v.meter, goal = Place(name: "新竹", detail: "", lat: 24.8045, lon: 120.9655)
+        m.meter = k; m.answers = []; m.key = true; m.plugged = true; m.delay = 1
+        let keep = Rain.stub
+        Rain.stub = { one }; Rain.shared.forget()
+        v.start(r, goal, sim: true); v.rate = 4
+        guard await until(30, "開始", { k.phase == .running && m.lowPic != nil }) else { return }
+        check(v.show.sky == nil, "離雨還很遠：照常顯示剩幾公里（\(v.show.km)）")
+        let hit = await until(420, "快到雨區") { v.show.sky == 0 }, min0 = v.show.rain, far = v.show.rainFar
+        await nap(8); let strip = k.has.contains { $0.hasPrefix("下-") && $0.contains("-0-") }
+        check(hit && strip && (Int(min0.prefix { $0.isNumber }) ?? 99) <= 10, "約 10 分鐘前開始提醒：手機「\(min0)鐘後有雨」「\(far)」，儀表下條有換")
+        v.paused = true; await nap(1.5); await both("37rain")
+        Rain.stub = { [Rain.Frame(at: Date().timeIntervalSince1970 - 60, wet: [Bool](repeating: false, count: Rain.side * Rain.side))] }; Rain.shared.forget()
+        _ = await until(20, "雨沒了換回來") { v.show.sky == nil }; await nap(8)
+        check(v.show.sky == nil && m.lowPic != nil, "新的雷達圖沒有雨：換回剩幾公里（\(v.show.km)）")
+        Rain.stub = { nil }; Rain.shared.forget(); await nap(8)
+        check(v.show.sky == nil && k.phase == .running, "抓不到雷達圖：導航照常")
+        // 換分鐘的時候上條不能空一下
+        v.paused = false; v.rate = 1
+        var blank = 0, all = 0; let s0 = Date()
+        while -s0.timeIntervalSinceNow < 75 { await nap(0.1); all += 1; if m.turnPic != nil, m.topPic == nil { blank += 1 } }
+        check(blank < 30 && k.has.contains { $0.contains(Navigator.hm(Date())) }, "騎 75 秒、跨過整分鐘：上條的時間有換，\(all) 次裡空著 \(blank) 次")
+        v.stop(); _ = await until(30, "收尾") { m.clean && k.phase == .idle }
+        m.report("下雨"); v.close(); await nap(1); Rain.stub = keep; Rain.shared.forget()
     }
 
     /// 官方 Noodoe App 也開著、在背景搶通道（12/26 實車：按同意以後一鎖手機，儀表就跳回原始頁）；騎車中不要一直跳出詢問
@@ -1105,7 +1231,7 @@ enum SelfTest {
         await heap("g1")
         await loop("附近圖，一路往前", 2000) { i in _ = await near(Double(i) * 15) }
         await loop("轉彎圖和上下條", 600) { i in
-            _ = await Task.detached { (Painter.turn(t, i % t.turns.count, night: false), Painter.top("右轉", then: nil, night: false), Painter.low("18:20", "12 公里", night: false)) }.value
+            _ = await Task.detached { (Painter.turn(t, i % t.turns.count, night: false), Painter.top("右轉", then: nil, now: "\(i % 24):\(10 + i % 50)", night: false), Painter.low("18:20", "12 公里", night: false)) }.value
         }
         await loop("重算路線", 200) { i in
             let d = Double(i) * 900, p = t.point(d), h = t.heading(d, d + 20)
@@ -1137,6 +1263,7 @@ enum SelfTest {
         let via = list.map { Place(name: $0.0, detail: "", lat: $0.1, lon: $0.2, pass: $0.3 ? true : nil) }, goal = Place(name: "虎尾", detail: "", lat: 23.7080, lon: 120.4320)
         guard let r = try? Router.shared.route(home, goal.at, via: via) else { say("✗ 長程路線算不出來"); return }
         m.meter = k; m.answers = []; m.key = true; m.plugged = true; feeding = true; v.forceNight = false
+        Rain.stub = { storm() }; Rain.shared.forget()
         v.start(r, goal, sim: false)
         guard await until(20, "開始", { v.on && v.road != nil }), var t = v.road else { return }
         say(String(format: "長程開始：%.0f 公里、%d 個彎、%d 個中繼點，預計騎 %.1f 小時", t.total / 1000, t.turns.count, via.count, hours))

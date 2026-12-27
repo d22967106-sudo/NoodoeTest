@@ -256,19 +256,44 @@ enum Painter {
         return d
     }
 
-    /// 離下一個彎還很遠：大大的直走，下面寫接著怎麼轉
+    /// 離下一個彎還很遠：直走。跟轉彎圖同一個視角、同一種線，箭頭放大（使用者 12/27 選的 A，樣張尺寸直接搬過來）；下面寫接著怎麼轉
     static func straight(_ next: NavTurn, night: Bool) -> Data {
-        let k = night ? Skin.night : Skin.day, h = mid / 2
+        let k = night ? Skin.night : Skin.day, z = 4.3
+        func at(_ x: Double, _ y: Double) -> CGPoint { let u = 1 + 0.0022 * z * y; return CGPoint(x: 132.5 + 1.45 * z * x / u, y: 158 - 0.73 * z * y / u) }
         return disc { c in
+            func shape(_ v: [(Double, Double)], _ col: UIColor, _ rim: UIColor?) {
+                c.addLines(between: v.map { at($0.0, $0.1) }); c.closePath(); c.setFillColor(col.cgColor)
+                guard let rim else { c.fillPath(); return }
+                c.setStrokeColor(rim.cgColor); c.setLineWidth(1.6); c.setLineJoin(.miter); c.drawPath(using: .fillStroke)
+            }
             k.land.setFill(); c.fill(CGRect(x: 0, y: 0, width: mid, height: mid))
-            stroke(c, [CGPoint(x: h, y: 300), CGPoint(x: h, y: -30)], 92, k.road, .butt)
-            arrow(c, [CGPoint(x: h, y: 196), CGPoint(x: h, y: 24)], k, 46)
-            k.ink.setFill(); c.fill(CGRect(x: 0, y: mid - 66, width: mid, height: 66))
-            if let q = shape(next.type) {
-                text("接著", h - 25, mid - 39, 28, k.page, .bold)
-                glyph(c, q, h + 34, mid - 38, 0.42, k.page)
-            } else { text("接著" + (next.end || next.via ? "到" : "") + (next.type == 26 ? "圓環" : next.word), h, mid - 39, 27, k.page, .bold, 170) }
+            let w = 4.15, s = 3.125, h = 8.848, neck = 44.6
+            shape([(-w, -60), (-w, 150), (w, 150), (w, -60)], k.route, nil)
+            shape([(-s, -9), (-s, neck), (-h, neck), (0, 60), (h, neck), (s, neck), (s, -9)], k.arrow, k.rim)
+            k.route.setFill(); c.fill(CGRect(x: 0, y: 203, width: mid, height: 62))
+            let ink = night ? k.ink : k.word
+            if let q = nib(next.type) {
+                text("接著", 92, 229, 30, ink, .bold)
+                thin(c, q.map { CGPoint(x: 168 + $0.x, y: 229 + $0.y) }, next.type == 10 || next.type == 15 ? 12 : 11, k.arrow)
+            } else { text("接著" + (next.end || next.via ? "到" : "") + (next.type == 26 ? "圓環" : next.word), 132.5, 225, 25, ink, .bold, 156) }
         }
+    }
+    /// 「接著」後面的小箭頭：右、左、靠右、靠左。其他的縮到這麼小會糊成一團，用寫的
+    private static func nib(_ type: Int) -> [CGPoint]? {
+        switch type {
+        case 10, 15: return [(-17.0, 18.0), (-17, -5), (25, -5)].map { CGPoint(x: type == 15 ? -$0.0 : $0.0, y: $0.1) }
+        case 9, 18, 20, 23, 16, 19, 21, 24: return [(-13.0, 21.0), (-13, 6), (15, -22)].map { CGPoint(x: [16, 19, 21, 24].contains(type) ? -$0.0 : $0.0, y: $0.1) }
+        default: return nil
+        }
+    }
+    /// 跟轉彎圖同一種線的小箭頭：直角、平頭、不描邊
+    private static func thin(_ c: CGContext, _ q: [CGPoint], _ w: Double, _ col: UIColor) {
+        let t = q[q.count - 1], b = q[q.count - 2], m = hypot(t.x - b.x, t.y - b.y), ux = (t.x - b.x) / m, uy = (t.y - b.y) / m, h = w * 1.35
+        let e = CGPoint(x: t.x - ux * w * 2.3, y: t.y - uy * w * 2.3)
+        c.setStrokeColor(col.cgColor); c.setLineWidth(w); c.setLineCap(.butt); c.setLineJoin(.miter)
+        c.addLines(between: Array(q.dropLast()) + [CGPoint(x: e.x + ux, y: e.y + uy)]); c.strokePath()
+        c.addLines(between: [t, CGPoint(x: e.x - uy * h, y: e.y + ux * h), CGPoint(x: e.x + uy * h, y: e.y - ux * h)]); c.closePath()
+        c.setFillColor(col.cgColor); c.fillPath()
     }
     /// 換路線超過 1 秒、到達時的圖
     static func card(done: Bool, night: Bool) -> Data {
@@ -293,27 +318,44 @@ enum Painter {
     }
 
     // MARK: 第 1 頁上下兩條（原廠放路名的位置）
-    /// 上條 265×92：動作，大字；then＝馬上接著的彎
-    static func top(_ word: String, then: Int?, night: Bool) -> Data {
+    /// 上條 265×92：最上面是現在幾點（使用者 12/28 選的位置），下面是動作，大字；then＝馬上接著的彎
+    static func top(_ word: String, then: Int?, now: String, night: Bool) -> Data {
         let k = night ? Skin.night : Skin.day
         return png(265, 92) { c in
-            bar(c, CGRect(x: 18, y: 24, width: 229, height: 62), 31, k.bar)
+            text(now, 132.5, 16, 31, k.ink, .bold)
+            bar(c, CGRect(x: 18, y: 38, width: 229, height: 53), 26.5, k.bar)
             if let then, word.count < 5, let q = shape(then) {
-                text(word, 100, 54, 44, k.word, .bold, 118)
-                bar(c, CGRect(x: 164, y: 33, width: 74, height: 44), 22, k.word)
-                glyph(c, q, 201, 55, 0.27, k.bar, 27)
-            } else { text(word, 132.5, 54, 48, k.word, .bold, 205) }
+                text(word, 100, 64, 38, k.word, .bold, 118)
+                bar(c, CGRect(x: 168, y: 45, width: 68, height: 39), 19.5, k.word)
+                glyph(c, q, 202, 64.5, 0.24, k.bar, 26)
+            } else { text(word, 132.5, 64, 42, k.word, .bold, 205) }
         }
     }
-    /// 下條 251×77：幾點到、還剩多少
-    static func low(_ eta: String, _ left: String, night: Bool) -> Data {
+    /// 下條 251×77：幾點到、還剩多少。sky＝前面有雨（0，right 是幾分鐘後）或還在雨裡（1，right 是幾分鐘後出去）
+    static func low(_ eta: String, _ right: String, sky: Int? = nil, night: Bool) -> Data {
         let k = night ? Skin.night : Skin.day
         return png(251, 77) { c in
             bar(c, CGRect(x: 0, y: 4, width: 251, height: 70), 23, k.line); bar(c, CGRect(x: 2, y: 6, width: 247, height: 66), 21, k.page)
             // 縮小的倍數取整齊的數字：每一種字體大小系統都會留一份快取（約 0.15 MB），大小一直變會越騎越吃記憶體
-            let a = eta + " 到", x = wide(a, 33), y = wide(left, 29), z = min(1, floor(206 / (x + y) * 40) / 40), x0 = 125.5 - ((x + y) * z + 22) / 2
-            text(a, x0 + x * z / 2, 39, 33 * z, k.ink, .bold); text(left, x0 + x * z + 22 + y * z / 2, 39, 29 * z, k.ink, .bold)
+            let a = eta + " 到", icon = sky == nil ? 0.0 : 49.0, big = sky == nil ? 29.0 : 31.0, x = wide(a, 33), y = wide(right, big), all = x + y + icon
+            let z = sky == nil ? min(1, floor(206 / all * 40) / 40) : 0.85, x0 = 125.5 - (all * z + 22) / 2, q = x0 + x * z + 22      // 天氣那種固定大小，分鐘變了不會忽大忽小
+            text(a, x0 + x * z / 2, 39, 33 * z, k.ink, .bold); text(right, q + (icon + y / 2) * z, 39, big * z, k.ink, .bold)
             k.sub.setFill(); c.fill(CGRect(x: x0 + x * z + 10, y: 26, width: 2, height: 27))
+            if let sky { weather(c, sky, q + 22 * z, sky == 0 ? 39 : 39.5, 44 * z, k.arrow) }
+        }
+    }
+    /// 天氣圖示，寬約 s：0 雲和雨、1 太陽
+    private static func weather(_ c: CGContext, _ sky: Int, _ x: Double, _ y: Double, _ s: Double, _ col: UIColor) {
+        let u = s / 100
+        c.setFillColor(col.cgColor); c.setStrokeColor(col.cgColor); c.setLineWidth(9 * u); c.setLineCap(.round)
+        func ball(_ a: Double, _ b: Double, _ r: Double) { c.fillEllipse(in: CGRect(x: x + (a - r) * u, y: y + (b - r) * u, width: 2 * r * u, height: 2 * r * u)) }
+        func line(_ a: Double, _ b: Double, _ d: Double, _ e: Double) { c.move(to: CGPoint(x: x + a * u, y: y + b * u)); c.addLine(to: CGPoint(x: x + d * u, y: y + e * u)); c.strokePath() }
+        if sky == 0 {
+            ball(-6, -22, 27); ball(20, -15, 21); bar(c, CGRect(x: x - 45 * u, y: y - 23 * u, width: 90 * u, height: 38 * u), 19 * u, col)
+            for a in [-24.0, 2, 28] { line(a, 27, a - 9, 46) }
+        } else {
+            ball(0, 0, 23)
+            for i in 0..<8 { let a = Double(i) * .pi / 4; line(34 * cos(a), 34 * sin(a), 45 * cos(a), 45 * sin(a)) }
         }
     }
     private static func bar(_ c: CGContext, _ r: CGRect, _ e: CGFloat, _ col: UIColor) {

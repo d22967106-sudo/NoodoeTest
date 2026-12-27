@@ -11,6 +11,7 @@ struct NavView: View {
         VStack(spacing: 14) {
             status
             if nav.done { arrived } else {
+                if let x = nav.news { closed(x) }
                 turn
                 disc
                 trip
@@ -41,7 +42,7 @@ struct NavView: View {
         return HStack(spacing: 10) {
             Image(systemName: meter.phase == .running ? "checkmark.circle.fill" : big ? "hand.tap.fill" : "speedometer").font(.system(size: big ? 24 : 16, weight: .semibold))
             VStack(alignment: .leading, spacing: 3) {
-                Text(nav.done && meter.paging ? "正在把新里程換到時鐘頁，鑰匙先別關" : nav.done && meter.phase == .idle ? "儀表已結束導航" : meter.phase.text).font(big ? .headline : .footnote.weight(.semibold))
+                Text((nav.done || meter.phase == .keyOff) && meter.paging ? "正在把新里程換到時鐘頁，可以熄火，手機先別離開車子" : nav.done && meter.phase == .idle ? "儀表已結束導航" : meter.phase.text).font(big ? .headline : .footnote.weight(.semibold))
                 if meter.robbed > 0, meter.phase != .idle { Text("官方 Noodoe App 也在搶連線，把它往上滑掉比較穩").font(.caption) }
             }
             .fixedSize(horizontal: false, vertical: true)
@@ -92,6 +93,15 @@ struct NavView: View {
             HStack {
                 item("到達", nav.show.eta); Spacer(); item("還有", nav.show.left); Spacer(); item("距離", nav.show.km); Spacer(); item("時速", "\(nav.show.speed)")
             }
+            if let k = nav.show.sky {
+                Rectangle().fill(Tea.line).frame(height: 1)
+                HStack(spacing: 8) {
+                    Image(systemName: k == 0 ? "cloud.rain.fill" : "sun.max.fill").foregroundStyle(Tea.accent)
+                    Text(k == 0 ? "\(nav.show.rain)鐘後有雨" : "\(nav.show.rain)鐘後離開雨區").foregroundStyle(Tea.ink)
+                    Spacer(minLength: 0)
+                    Text(nav.show.rainFar).foregroundStyle(Tea.sub)
+                }.font(.footnote.weight(.semibold)).monospacedDigit()
+            }
             if !nav.show.note.isEmpty { Text(nav.show.note).font(.footnote.weight(.medium)).foregroundStyle(Tea.accent) }
             if !nav.show.via.isEmpty {
                 HStack(spacing: 8) {
@@ -121,8 +131,31 @@ struct NavView: View {
                     }
                 }.buttonStyle(TeaLine())
             }
-            Button("結束導航") { ask = true }.buttonStyle(TeaFill(wide: true))
+            HStack(spacing: 10) {
+                Button { nav.edit(true) } label: {
+                    Text("改路線").font(.headline).foregroundStyle(Tea.accent).padding(.vertical, 14).frame(maxWidth: .infinity)
+                        .background(Tea.paper, in: RoundedRectangle(cornerRadius: 16)).overlay(RoundedRectangle(cornerRadius: 16).stroke(Tea.accent, lineWidth: 1.5))
+                }
+                Button("結束導航") { ask = true }.buttonStyle(TeaFill(wide: true))
+            }
         }
+    }
+    /// 休息後再查到的封閉
+    private func closed(_ x: Hit) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "minus.circle.fill").font(.title3).foregroundStyle(.white, Tea.brick)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text((x.sure ? "前面" : "前面可能經過") + x.shut.title).font(.subheadline.weight(.semibold)).foregroundStyle(Tea.ink)
+                    Text(x.shut.end + "。" + x.shut.text).font(.caption).foregroundStyle(Tea.sub).lineLimit(3)
+                }
+                Spacer(minLength: 0)
+            }
+            HStack(spacing: 8) {
+                Button("避開") { nav.answer(true) }.buttonStyle(TeaChip())
+                Button("照原路走") { nav.answer(false) }.buttonStyle(TeaLine())
+            }
+        }.padding(12).background(Tea.rose, in: RoundedRectangle(cornerRadius: 16)).overlay(RoundedRectangle(cornerRadius: 16).stroke(Tea.roseLine, lineWidth: 1))
     }
 
     private var arrived: some View {

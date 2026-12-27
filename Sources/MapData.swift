@@ -54,6 +54,26 @@ final class MapData: ObservableObject {
     }
     /// 還沒有新的道路資料（1.0.6 以前升級上來的）：可以導航，轉彎圖是舊畫法
     @Published private(set) var noDraw = false
+    /// 要下載多少，例如「約 33 MB」；空的＝還不知道
+    @Published private(set) var weight = ""
+    private var peeked = false
+    var note: ((String) -> Void)?      // 寫進紀錄
+    /// 清單上的檔，手機裡已經有一樣的就不用再下載
+    private func need(_ m: MapMeta) -> [MapMeta.File] {
+        let have = (try? JSONDecoder().decode(MapMeta.self, from: Data(contentsOf: Self.metaURL)))?.files ?? []
+        return m.files.filter { f in !have.contains { $0.name == f.name && $0.sha256 == f.sha256 } || Self.size(Self.dir.appendingPathComponent(f.name)) != f.size }
+    }
+    private static func mb(_ l: [MapMeta.File]) -> Int { Int((Double(l.reduce(Int64(0)) { $0 + $1.gz_size }) / 1_000_000).rounded()) }
+    /// 先看清單，算出實際要抓多少
+    func peek() async {
+        guard noDraw, !peeked else { return }
+        peeked = true
+        var rq = URLRequest(url: Self.base.appendingPathComponent("map2.json"))
+        rq.cachePolicy = .reloadIgnoringLocalCacheData; rq.timeoutInterval = 10
+        guard let (d, r) = try? await URLSession.shared.data(for: rq), (r as? HTTPURLResponse)?.statusCode == 200, let m = try? JSONDecoder().decode(MapMeta.self, from: d) else { peeked = false; return }
+        let n = Self.mb(need(m))
+        weight = "約 \(n) MB" + (n > 100 ? "（圖檔也有更新，建議接 Wi-Fi）" : "")
+    }
 
     #if targetEnvironment(simulator)
     /// 測試用：裝成從 0.9 升級上來，只有路線和搜尋資料
@@ -84,9 +104,8 @@ final class MapData: ObservableObject {
             let (d, r) = try await URLSession.shared.data(for: rq)
             guard (r as? HTTPURLResponse)?.statusCode == 200 else { throw Err("找不到圖檔清單，請稍後再試") }
             let meta = try JSONDecoder().decode(MapMeta.self, from: d)
-            // 手機裡已經有一樣的就不用再下載
-            let have = (try? JSONDecoder().decode(MapMeta.self, from: Data(contentsOf: Self.metaURL)))?.files ?? []
-            let todo = meta.files.filter { f in !have.contains { $0.name == f.name && $0.sha256 == f.sha256 } || Self.size(Self.dir.appendingPathComponent(f.name)) != f.size }
+            let todo = need(meta), began = Date()
+            note?("⬇️ 下載圖檔：\(todo.map(\.name).joined(separator: "、"))，約 \(Self.mb(todo)) MB")
             let need = todo.reduce(Int64(0)) { $0 + $1.size + $1.gz_size }
             if let free = try? Self.dir.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage, free < need + 100_000_000 {
                 throw Err("手機空間不夠，需要約 \((need + 100_000_000) / 1_000_000) MB")
@@ -121,11 +140,13 @@ final class MapData: ObservableObject {
             if !meta.files.contains(where: { $0.name == "draw.sqlite" }) { try? FileManager.default.removeItem(at: Self.oldDraw) }      // 舊的道路資料用不到了
             load()
             if !ready { throw Err("圖檔不完整，請再下載一次") }
+            note?("⬇️ 下載好了，花 \(Int(-began.timeIntervalSinceNow)) 秒，轉彎圖用\(noDraw ? "舊" : "新")畫法")
         } catch {
             for n in (try? FileManager.default.contentsOfDirectory(atPath: Self.dir.path)) ?? [] where n.hasSuffix(".new") || n.hasSuffix(".gz") {
                 try? FileManager.default.removeItem(at: Self.dir.appendingPathComponent(n))   // 沒完成的暫存檔
             }
             state = .failed(error.localizedDescription)
+            note?("❌ 下載圖檔失敗：\(error.localizedDescription)")
         }
     }
 }

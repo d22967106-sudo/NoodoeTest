@@ -214,7 +214,7 @@ struct ClockSheet: View {
                     VStack(spacing: 8) {
                         ProgressView(value: c.part).tint(Tea.accent)
                         Text(c.step).font(.footnote.weight(.medium)).foregroundStyle(Tea.ink)
-                        Text("鑰匙先別關，手機不要離開車子").font(.footnote).foregroundStyle(Tea.sub)
+                        Text("可以熄火，手機先別離開車子").font(.footnote).foregroundStyle(Tea.sub)
                     }
                 } else {
                     if !c.bad.isEmpty { TeaNote(text: c.bad, color: Tea.brick) }
@@ -224,7 +224,7 @@ struct ClockSheet: View {
                 VStack(spacing: 0) {
                     Toggle(isOn: $c.auto) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("導航結束自動換新里程").foregroundStyle(Tea.ink)
+                            Text("導航結束、熄火時自動換新里程").foregroundStyle(Tea.ink)
                             Text("天空也會換一張").font(.caption).foregroundStyle(Tea.sub)
                         }
                     }.tint(Tea.accent).padding(14)

@@ -22,6 +22,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
     struct Show {                          // 手機畫面上的字
         var symbol = "location.fill", dist = "", text = "", road = "", hook = false
         var eta = "", left = "", km = "", note = "", via = ""
+        var sky: Int?, rain = "", rainFar = ""      // 0＝前面有雨、1＝在雨裡；幾分鐘、多遠
         var speed = 0
     }
     @Published private(set) var on = false
@@ -32,7 +33,11 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
     @Published private(set) var sim = false
     @Published var paused = false
     @Published var rate = 1.0
+    @Published private(set) var editing = false     // 車主正在改路線：導航照走，手機先回到選路線那頁
+    @Published private(set) var news: Hit?          // 休息以後才查到的封閉，等車主選
     let meter: Meter
+    var goal: Place? { to }
+    var at: CLLocationCoordinate2D? { lastFix?.at ?? track?.point(0) }
     /// 路線圖從幾公尺前開始顯示
     static var early: Double { let v = UserDefaults.standard.double(forKey: "early"); return v > 0 ? v : 500 }
 
@@ -56,7 +61,11 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
     private var lit = false, sky = false, skyAt = 0.0, turning = false     // sky＝現在該用白天還是晚上；turning＝快換了，先傳另一套圖
     private var base: (at: CLLocationCoordinate2D, time: Double)?, awake = 0.0, goneAt: Double?      // 斷線時判斷是停車還是在騎
     private var picKey = "", painting = false
-    private var low = (eta: "", left: ""), lowAt = 0.0     // 儀表下條的字
+    private var low = (eta: "", right: "", sky: -1), lowAt = 0.0     // 儀表下條的字
+    private var plan = 0, editAt = 0.0                  // 目的地或中繼點換過幾次：算到一半又換了，算好的就不能用
+    private var shun: [CLLocationCoordinate2D] = []     // 不能走的地方（封路），整趟重算都要帶著
+    private var pace = 0.2                              // 照這趟的快慢（含停等），一公尺要幾秒
+    private var wet: (inside: Bool, s: Double)?, lookAt = 0.0      // 前面的雨：在路線的第幾公尺開始（或離開）
     private var ran = false, parkAt: Double?, off = false      // 儀表曾經在導航；什麼時候熄火或斷線；是不是熄火
     #if targetEnvironment(simulator)
     static var parkWait = 45.0
@@ -100,6 +109,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         paused = false; rate = 1; done = false; picture = nil; picKey = ""
         lastFix = nil; fixes = 0; rerouting = false; nextReroute = 0; fails = 0; strays = 0; lowAt = 0; halt = nil; stillAt = nil; nightAt = 0; ran = false; parkAt = nil; off = false
         began = Date(); passed = 0; rest = 0; tickAt = 0; poked = clock()
+        shun = r.avoid; editing = false; news = nil; wet = nil; lookAt = 0; plan += 1
         todo = r.vias.map(\.place); stopsAll = skipped + todo.filter(\.stop).count; passedAt = 0; beside = false; redo = false
         spare = nil; spareFor = ""; lit = false; skyAt = 0; turning = false; base = nil; awake = 0; goneAt = nil
         f = nil      // 每趟重新開始：剛出發定位常偏幾十公尺，不能沿用上一趟學到的「很準」
@@ -108,7 +118,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         if !sim, let o = SelfTest.env["NT_OUT"] { try? r.line.map { "\($0.latitude),\($0.longitude)" }.joined(separator: "\n").appending("\n").write(toFile: o + "/line.txt", atomically: true, encoding: .utf8) }
         #endif
         drive = sim ? Drive(track!) : nil
-        meter.log("▶️ \(sim ? "模擬行駛" : "開始導航")：\(kmText(r.km))、\(r.turnCount) 個轉彎、中繼點 \(r.vias.count) 個、路線圖 \(Int(Self.early)) 公尺前顯示、畫圖資料 \(DrawData.shared.ready ? "有" : "沒有")")
+        meter.log("▶️ \(sim ? "模擬行駛" : "開始導航")：\(kmText(r.km))、\(r.turnCount) 個轉彎、中繼點 \(r.vias.count) 個、路線圖 \(Int(Self.early)) 公尺前顯示、轉彎圖\(DrawData.shared.fine ? "新畫法" : DrawData.shared.ready ? "舊畫法（還沒下載新的道路資料）" : "沒有資料")\(r.avoid.isEmpty ? "" : "、有避開封閉")")
         // 模擬時也開定位，鎖螢幕 App 才會繼續跑（0.8.2 實測）
         lm.desiredAccuracy = kCLLocationAccuracyBest
         if lm.authorizationStatus == .authorizedWhenInUse || lm.authorizationStatus == .authorizedAlways {
@@ -144,6 +154,50 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         meter.log("⏭ 跳過中繼點「\(p.name)」，還有 \(todo.count) 個")
         keep(true)
         reroute(x)
+    }
+    /// 導航中改路線：打開或關掉選路線那頁
+    func edit(_ open: Bool) {
+        guard on, !done, editing != open else { return }
+        editAt = clock(); editing = open
+        meter.log(open ? "✏️ 改路線" : "✏️ 沒有改，回到導航")
+    }
+    /// 正在改路線、或剛改好還沒算出新路線的時候，先不算到達（不然會照舊的目的地結束掉）；忘了關的話，10 分鐘後照常
+    private var hold: Bool { (editing && clock() - editAt < 600) || (redo && fails < 3) }
+    /// 換成新的目的地和中繼點：儀表上的導航不斷，不用再按「同意」（12/27 三趟換了 16 次路線，每趟都只問過一次）
+    func change(_ z: Place, _ via: [Place], skipped: Int, avoid: [CLLocationCoordinate2D]) {
+        guard on, !done else { return }
+        to = z; todo = via; stopsAll = skipped + via.filter(\.stop).count; shun = avoid
+        beside = false; strays = 0; passedAt = 0; news = nil; editing = false
+        meter.log("✏️ 改成到「\(z.name)」，中繼點 \(via.count) 個\(avoid.isEmpty ? "" : "，有避開封閉")")
+        renew()
+    }
+    /// 目的地、中繼點或不能走的地方變了：從現在的位置重算
+    private func renew() {
+        plan += 1; redo = true; nextReroute = 0; spare = nil; spareFor = ""
+        keep(true)
+        if let x = lastFix { reroute(x) }
+    }
+    /// 休息 5 分鐘以上再發動：再查一次省道封閉，有新的就在手機上問
+    private func recheck() {
+        guard Roads.on, !sim, let x = lastFix, let to else { return }
+        let via = todo, avoid = shun, my = plan
+        Task {
+            await Roads.shared.load(most: 25, fresh: 1200)
+            let all = Roads.shared.list.filter { $0.level == 2 && !Roads.shared.passed.contains($0.id) }
+            guard !all.isEmpty else { return }
+            let h = await Task.detached(priority: .utility) { (try? Router.shared.route(x.at, to.at, via: via, avoid: avoid)).map { Router.shared.hits($0, all) } ?? [] }.value
+            guard on, !done, my == plan, let one = h.first(where: \.sure) ?? h.first else { return }
+            news = one
+            meter.log("🚧 休息後再查：前面\(one.shut.title)")
+        }
+    }
+    /// 休息後查到的封閉：避開，或照原路走
+    func answer(_ around: Bool) {
+        guard let x = news else { return }
+        news = nil
+        Roads.shared.passed.insert(x.id)
+        meter.log("🚧 \(x.shut.title)：\(around ? "避開" : "照原路走")")
+        if around { shun = Array((shun + x.cut).suffix(40)); renew() }
     }
     /// 下一個中繼點。路線算好以後 todo 只會從前面減少，所以從後面數
     private func nextVia(_ t: Track) -> (place: Place, s: Double)? { todo.isEmpty || todo.count > t.vias.count ? nil : t.vias[t.vias.count - todo.count] }
@@ -189,14 +243,16 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
     /// 使用者按結束
     func stop() {
         guard on else { return }
+        if done { close(); return }      // 已經到了：只關畫面，不要再收尾一次（會多換一次時鐘頁）
         meter.log("⏹ 結束導航")
+        editing = false; news = nil
         keep(false)
         quiet()
         on = false
         ending = Task { await meter.finish([(104, 1)]) }
     }
     /// 到達後按完成
-    func close() { on = false; done = false }
+    func close() { on = false; done = false; editing = false; news = nil }
 
     private func quiet() {
         loop?.cancel()
@@ -212,7 +268,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
     private func arrive() {
         meter.log("🏁 到達")
         keep(false)
-        done = true
+        done = true; editing = false; news = nil
         show = Show(symbol: "flag.checkered", dist: "到了", text: to?.name ?? "目的地")
         UIApplication.shared.isIdleTimerDisabled = false
         ending = Task {
@@ -277,10 +333,10 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         let t = track.turns[i], mark = "\(track.no)-\(i)"
         guard drive == nil, !sparing, spareFor != mark, parkAt == nil, !redo, d < max(500, v * 30), !t.end, !t.via, track.bends[i].by >= 35, let to else { return }
         spareFor = mark; spare = nil; sparing = true
-        let h = track.bends[i].from, q = Router.move(track.point(t.s), h, 30), via = todo, k = strays + 1, n = track.no, b = before, speed = max(8, v)
+        let h = track.bends[i].from, q = Router.move(track.point(t.s), h, 30), via = todo, k = strays + 1, n = track.no, b = before, speed = max(8, v), avoid = shun
         Task {
             let r = await Task.detached(priority: .utility) { () -> Track? in
-                guard let r = try? Router.shared.again(q, to.at, heading: h, speed: speed, strays: k, via: via), r.line.count > 1, Router.km(r.line[0], q) < 0.035,
+                guard let r = try? Router.shared.again(q, to.at, heading: h, speed: speed, strays: k, via: via, avoid: avoid), r.line.count > 1, Router.km(r.line[0], q) < 0.035,
                       abs(Router.diff(Router.bearing(r.line[0], Router.along(r.line, 0, 1)), h)) < 50 else { return nil }      // 前面沒有路（丁字路口）就不用
                 return Track(r, before: b)
             }.value
@@ -320,11 +376,22 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         #if targetEnvironment(simulator)
         trace?("reroute")
         #endif
-        let via = todo, n = redo ? 0 : strays, b = before
+        let via = todo, n = redo ? 0 : strays, b = before, avoid = shun, my = plan
         Task {
             let t = Date()
-            let r = await Task.detached(priority: .userInitiated) { Result { Track(try Router.shared.again(x.at, to.at, heading: h, speed: x.speed, strays: n, via: via), before: b) } }.value
+            let (r, clear) = await Task.detached(priority: .userInitiated) { () -> (Result<Track, Error>, Bool) in
+                func make(_ a: [CLLocationCoordinate2D]) -> Result<Track, Error> { Result { Track(try Router.shared.again(x.at, to.at, heading: h, speed: x.speed, strays: n, via: via, avoid: a), before: b) } }
+                let r = make(avoid)
+                if case .failure = r, !avoid.isEmpty { return (make([]), false) }      // 避開封路就到不了：先不避開
+                return (r, true)
+            }.value
             guard on, !done else { rerouting = false; return }
+            if my != plan {      // 算到一半又改了目的地：算好的不能用，馬上照新的再算
+                rerouting = false; nextReroute = 0; redo = true
+                if let y = lastFix { reroute(y) }
+                return
+            }
+            if !clear { meter.log("⚠️ 避開封閉就沒有路，先照一般的走") }
             switch r {
             case .success(let r):
                 adopt(r, lastFix ?? x)
@@ -341,10 +408,10 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
     /// 已經換上最快算好的，再慢慢試目的地的其他側；比較快到、而且還沒騎到下一個彎才換
     private func closer(_ k: Int) {
         guard let to, let t = track, let x = lastFix else { return }
-        let h = x.speed > 2.5 ? x.course : nil
+        let h = x.speed > 2.5 ? x.course : nil, avoid = shun, my = plan
         Task {
-            let r = await Task.detached(priority: .utility) { Router.shared.closer(x.at, to.at, heading: h, speed: x.speed, strays: k).map { Track($0) } }.value
-            guard on, !done, !rerouting, let r, let y = lastFix, let g = f, track === t, t.turns[0].s - g.pos > 40 else { return }
+            let r = await Task.detached(priority: .utility) { Router.shared.closer(x.at, to.at, heading: h, speed: x.speed, strays: k, avoid: avoid).map { Track($0) } }.value
+            guard on, !done, !rerouting, my == plan, let r, let y = lastFix, let g = f, track === t, t.turns[0].s - g.pos > 40 else { return }
             var q = Follower(r, drift: g.drift)
             guard q.feed(y) != .off, q.gap < 25 else { return }
             meter.log("🔀 目的地的另一側比較快到，換過去")
@@ -385,8 +452,9 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
             if parkAt == nil { parkAt = now }
             if now - parkAt! > 180, lm.desiredAccuracy != kCLLocationAccuracyHundredMeters { lm.desiredAccuracy = kCLLocationAccuracyHundredMeters; meter.log("💤 停車超過 3 分鐘，定位調粗省電") }
             if now - parkAt! > 10800 { stop(); keep(true); return }      // 過夜：隔天打開還是同一趟
-        } else if parkAt != nil {
+        } else if let p = parkAt {
             parkAt = nil
+            if now - p > 300 { recheck() }
             if lm.desiredAccuracy != kCLLocationAccuracyBest { lm.desiredAccuracy = kCLLocationAccuracyBest; meter.log("定位調回最準") }
         }
         if tickAt > 0, parkAt != nil || now - (stillAt ?? now) > 120 { rest += parkAt != nil ? now - tickAt : min(5, now - tickAt) }
@@ -399,10 +467,10 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         if move || f.speed > 1.5 { stillAt = nil } else if stillAt == nil { stillAt = now }
         meter.still = !move
         passVia(track, pos, now)
-        if left < 22 || (left < 60 && now - (stillAt ?? now) > 6) { arrive(); return }
+        if !hold, left < 22 || (left < 60 && now - (stillAt ?? now) > 6) { arrive(); return }
         // 目的地在對面、停車場在旁邊：在附近熄火（或停了 3 分鐘）就算到了
         let goal = min(lastFix.map { $0.acc < 65 ? Router.km($0.at, to.at) * 1000 : 1e9 } ?? 1e9, away(track, track.total))
-        if todo.isEmpty, drive == nil, passed + pos > 100, goal < 250 && parked(now) || goal < 150 && now - (stillAt ?? now) > 180 {
+        if !hold, todo.isEmpty, drive == nil, passed + pos > 100, goal < 250 && parked(now) || goal < 150 && now - (stillAt ?? now) > 180 {
             meter.log(String(format: "🅿️ 停在離目的地（或路線終點）直線 %.0f 公尺的地方，當作到了", goal)); arrive(); return
         }
         if now >= nightAt {
@@ -426,17 +494,24 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         func img(_ k: String, _ make: @escaping @Sendable () -> Data) -> Meter.Pic { Meter.Pic(key: k) { book.get(k) { autoreleasepool { make() } } } }
         func turn(_ t: Track, _ i: Int, _ n: Bool) -> Meter.Pic { img("\(t.no)\(tone(n))-彎\(i)") { Painter.turn(t, i, night: n) } }
         func ahead(_ t: Track, _ i: Int, _ n: Bool) -> Meter.Pic { let x = t.turns[i]; return img("直走-\(x.type)\(tone(n))") { Painter.straight(x, night: n) } }
-        func bar(_ s: String, _ then: Int?, _ n: Bool) -> Meter.Pic { img("上-\(s)-\(then ?? 0)\(tone(n))") { Painter.top(s, then: then, night: n) } }
-        func word(_ t: Track, _ i: Int, _ n: Bool) -> Meter.Pic {      // 150 公尺內馬上又有彎，上條多畫一個小箭頭
+        // 上條最上面有現在幾點，所以每分鐘要換一張。快到下一分鐘時先傳好下一張，換的時候才不會空一下
+        let date = Date(), hm = Self.hm(date), next = Int(date.timeIntervalSince1970) % 60 > 39 ? Self.hm(date.addingTimeInterval(30)) : nil
+        /// old＝還不會馬上用到的：儀表裡有同一條就先用那張，不用每分鐘重傳
+        func bar(_ s: String, _ then: Int?, _ n: Bool, old: Bool = false, at: String? = nil) -> Meter.Pic {
+            let p = "上-\(s)-\(then ?? 0)-"
+            let have = old ? meter.newest([], like: p, end: tone(n)).map { String($0.dropFirst(p.count).dropLast()) } : nil, w = have ?? at ?? hm
+            return img(p + w + tone(n)) { Painter.top(s, then: then, now: w, night: n) }
+        }
+        func word(_ t: Track, _ i: Int, _ n: Bool, old: Bool = false, at: String? = nil) -> Meter.Pic {      // 150 公尺內馬上又有彎，上條多畫一個小箭頭
             let a = t.turns[i], b = i + 1 < t.turns.count ? t.turns[i + 1] : nil
-            return bar(a.word, b.flatMap { !a.end && !a.via && !$0.end && !$0.via && $0.s - a.last < 150 ? $0.type : nil }, n)
+            return bar(a.word, b.flatMap { !a.end && !a.via && !$0.end && !$0.via && $0.s - a.last < 150 ? $0.type : nil }, n, old: old, at: at)
         }
         /// 第 1 頁中間的圖和上條
         func face(_ t: Track, _ i: Int, _ d: Double, _ n: Bool) -> [Meter.Pic] { d <= far ? [turn(t, i, n), word(t, i, n)] : [ahead(t, i, n), bar("直走", nil, n)] }
-        let eta = show.eta, rest = Self.short(left)      // 下條：字變了才換，最快 6 秒換一次
-        if low != (eta, rest), now - lowAt > 6 { low = (eta, rest); lowAt = now }
+        let eta = show.eta, right = show.sky != nil ? show.rain : Self.short(left), cloud = show.sky ?? -1      // 下條：字變了才換，最快 6 秒換一次。快遇到雨（或還在雨裡）時，右邊從剩幾公里換成幾分鐘
+        if low != (eta, right, cloud), now - lowAt > 6 { low = (eta, right, cloud); lowAt = now }
         let l = low
-        func under(_ n: Bool) -> Meter.Pic { img("下-\(l.eta)-\(l.left)\(tone(n))") { Painter.low(l.eta, l.left, night: n) } }
+        func under(_ n: Bool) -> Meter.Pic { img("下-\(l.eta)-\(l.sky)-\(l.right)\(tone(n))") { Painter.low(l.eta, l.right, sky: l.sky < 0 ? nil : l.sky, night: n) } }
 
         // 換日夜：另一套圖先傳好，再一次換掉；快到路口時不換
         var other: [Meter.Pic] = []
@@ -452,7 +527,9 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         fr.dist = Int(d.rounded())
         fr.icon = d > 1000 ? 34 : d > 500 ? t.icon.0 : t.icon.1
         fr.pics = [want[0].key]
-        fr.id = near ? "\(key)-彎\(i)" : "\(key)-直\(i)"; fr.top = want[1].key
+        fr.id = near ? "\(key)-彎\(i)" : "\(key)-直\(i)"
+        fr.top = meter.newest([want[1].key], like: String(want[1].key.dropLast(hm.count + 1)), end: tone(nt)) ?? want[1].key      // 這一分鐘的還沒到，先用同一條、前一分鐘的
+        if let next { want.append(near ? word(track, i, nt, at: next) : bar("直走", nil, nt, at: next)) }
         if soon, !near { want += [turn(track, i, nt), word(track, i, nt)] }
         want.append(under(nt))
         fr.low = meter.newest([want[want.count - 1].key], like: "下-", end: tone(nt))
@@ -468,13 +545,14 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
             want.append(img(k + "資訊") { Painter.info(name, eta: s.eta, left: s.left, km: s.km, battery: bat < 0 ? -1 : Int((bat * 100).rounded()), via: s.via, night: nt) })
             fr.near = k + "附近"; fr.nearAt = n.px(me); fr.all = k + "全程"; fr.allAt = w.px(me); fr.info = k + "資訊"
         }
-        if !soon { want += [turn(track, i, nt), word(track, i, nt)] }
+        if !soon { want += [turn(track, i, nt), word(track, i, nt, old: true)] }
         if let s = spare, s.of == track.no, s.turn == i, d < max(300, v * 20) { let j = s.track.next(3); want += face(s.track, j, s.track.turns[j].s, nt) }
         want.append(img(Meter.swap(nt)) { Painter.card(done: false, night: nt) })
         for j in i + 1 ..< max(i + 1, min(i + 3, track.turns.count)) where j == i + 1 || track.turns[j].s - t.s < 600 {   // 後面兩個彎
             let g = track.turns[j].s - track.turns[j - 1].last
-            if g > far { want += [ahead(track, j, nt), bar("直走", nil, nt)] }
-            want += [turn(track, j, nt), word(track, j, nt)]
+            let old = j > i + 1 || d > 400      // 過這個彎就會看到的，快到彎時換成這一分鐘的
+            if g > far { want += [ahead(track, j, nt), bar("直走", nil, nt, old: old)] }
+            want += [turn(track, j, nt), word(track, j, nt, old: old)]
         }
         if left < 1500 { want.append(img(Meter.done(nt)) { Painter.card(done: true, night: nt) }) }
         var seen = Set<String>()
@@ -488,6 +566,28 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
             noteAt = now
             meter.log(String(format: "📍 %.0f/%.0f 公尺，%.0f km/h，離路線 %.0f，誤差 %.0f，%@ %d 公尺，離目的地直線 %.0f，定位 %d 筆，記憶體 %d MB%@", pos, track.total, f.speed * 3.6, f.gap, lastFix?.acc ?? -1.0, t.text, fr.dist, min(goal, 999_999), fixes, Self.mem(), lost ? "，沒訊號 \(Int(late)) 秒" : "") + (meter.wheel.map { now - $0.at < 12 ? "，儀表車速 \(Int(($0.v * 3.6).rounded()))" : "" } ?? "") + (ProcessInfo.processInfo.thermalState.rawValue > 1 ? "，手機過熱" : ""))
         }
+    }
+
+    /// 現在幾點
+    nonisolated static func hm(_ d: Date) -> String {
+        let c = Calendar(identifier: .gregorian).dateComponents([.hour, .minute], from: d)
+        return String(format: "%d:%02d", c.hour ?? 0, c.minute ?? 0)
+    }
+    /// 前面有沒有雨：每 6 秒照最新的雷達圖沿著路線看一次，約 10 分鐘前開始提醒。回傳（在不在雨裡、幾分鐘、幾公尺）
+    private func rain(_ track: Track, _ pos: Double, _ now: Double) -> (inside: Bool, min: Int, m: Double)? {
+        guard Rain.on, parkAt == nil else { wet = nil; return nil }
+        if -Rain.shared.tried.timeIntervalSinceNow > 150 { Task { await Rain.shared.load(most: 0, gap: 150) } }
+        if now - lookAt > 6 {
+            lookAt = now
+            let had = wet
+            wet = Rain.shared.fresh ? Rain.ahead(track, pos, min(60_000, 3600 / max(0.02, pace)), Rain.shared.frames).map { ($0.inside, pos + $0.s) } : nil
+            if had != nil, wet == nil, show.sky != nil { meter.log("🌤 前面的雨沒了") }
+        }
+        guard let w = wet, w.s > pos else { return nil }
+        let m = max(1, Int(((w.s - pos) * pace / 60).rounded()))
+        guard m <= (w.inside ? 60 : show.sky == 0 ? 13 : 10) else { return nil }
+        if show.sky != (w.inside ? 1 : 0) { meter.log(String(format: "🌧 %@：%.1f 公里、約 %d 分鐘", w.inside ? "在雨裡，離開雨區還有" : "前面有雨", (w.s - pos) / 1000, m)) }
+        return (w.inside, m, w.s - pos)
     }
 
     /// App 現在用了多少記憶體（MB）
@@ -512,6 +612,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         // 時間：原本估的不含紅燈，先多抓三成，再照這趟實際快慢調整
         let plan = track.seconds * left / max(1, track.total), gone = max(0, Date().timeIntervalSince(began) - rest), did = track.seconds * (passed + pos) / max(1, track.total)
         let k = sim ? 1.3 : min(2.2, max(1, (gone + 390) / (did + 300))), sec = plan * k, m = max(1, Int((sec / 60).rounded(.up)))
+        pace = track.seconds / max(1, track.total) * k
         var s = Show()
         s.symbol = t.symbol; s.text = t.text; s.road = t.road; s.hook = t.hook
         s.dist = d >= 995 ? String(format: "%.1f 公里", d / 1000) : "\(Int((d / 10).rounded()) * 10) 公尺"
@@ -527,6 +628,10 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         else if meter.forgotten { s.note = "儀表暫時不收圖，停車時會再請你按「同意」" }
         else if now - passedAt < 20 { s.note = "到中繼點「\(passedName)」了，接著往下一站" }
         else if !sim, ProcessInfo.processInfo.isLowPowerModeEnabled { s.note = "低耗電模式開著，定位可能變慢，建議先關掉" }
+        else if Rain.on, !Rain.shared.fresh, -began.timeIntervalSinceNow > 90 { s.note = "收不到雷達圖，不知道前面有沒有雨" }
+        if let r = rain(track, pos, now) {
+            s.sky = r.inside ? 1 : 0; s.rain = "\(r.min) 分"; s.rainFar = "約 \(kmText(r.m / 1000))後"
+        }
         if let n = nextStop(track) { s.via = "中繼點 \(kmText(max(0, n.s - pos) / 1000))・\(n.place.name)" }
         show = s
     }

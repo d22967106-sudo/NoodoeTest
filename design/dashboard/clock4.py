@@ -17,6 +17,7 @@ SKYLINE, SHORE = 300, 350                                 # 海平線、水邊�
 DATE_Y, DATE_X, WEEK_X, DATE_H, TIME_H = 140, 193, 320, 29, 90                       # 日期那行的中心、日期和星期的左右位置、字高；時間的字高（中心固定在 240）
 ODO_Y, ODO_H, ODO_W = 389, 28, 250                         # 里程的中心、字高、最寬（5 位數剛好不用縮；縮小的話凹痕會變淺）
 ODO_HALF, ODO_DEEP, ODO_CAST = 2.6, 1.7, .95                # 里程的筆畫粗細（一半）、凹痕多深、溝底的影子（使用者 12/26 22:19：里程凹痕也加深）
+CELL, FOUR_W = 84, 74                                       # 時間每個數字的寬度、4 收窄到多寬（本來比別的寬 8 點）。圖寬一律雙數：1.0.7 在車上用過的都是雙數
 RACE_Y, RACE_H = 441, 22                                   # RACINGS
 K3.HZ = SKYLINE; K3.shore = lambda x: SHORE - .05 * (x - 60) - 4 * np.sin((x - 30) / 66.) - 1.8 * np.sin(x / 21.)
 
@@ -38,6 +39,22 @@ def shrink(d, x0, x1, y0, y1):
     return np.dstack([np.where(a > 0, c, 0), a[..., 0] * 255]).round().astype(np.uint8)
 def save(n, a):
     b = io.BytesIO(); Image.fromarray(a, 'RGBA').save(b, 'PNG', optimize=True); open(f'{OUT}/{n}.png', 'wb').write(b.getvalue()); return len(b.getvalue())
+
+def ink(a): x = np.where((a[:, :, 3] > 90).any(0))[0]; return x.min(), x.max() + 1      # 看得到的筆畫（含深棕邊）從第幾點到第幾點
+def middle(a): y = np.where((a[:, :, 3] > 90).any(1))[0]; return (y.min() + y.max()) / 2
+def recrop(a, l, r, up=0):
+    """照看得到的筆畫重裁：左右各留 l、r 點；up＝往上移"""
+    x0, x1 = ink(a); o = np.zeros((a.shape[0], x1 - x0 + l + r, 4), np.uint8); s0, s1 = max(0, x0 - l), min(a.shape[1], x1 + r); o[:, s0 - (x0 - l):s1 - (x0 - l)] = a[:, s0:s1]
+    if up: o = np.roll(o, -up, 0); o[-up:] = 0
+    return o
+def narrow(c, to):
+    """太寬的字從大圖重畫窄一點，窄到 to 點以內"""
+    m, a, b = mask(TIME, c, TIME_H, 2.3); best = None
+    for z in np.arange(.80, 1.0, .01):
+        M = np.float32([[z, 0, N / 2 * (1 - z)], [0, 1, 0]]); t = shrink(sticker(cv2.warpAffine(m, M, (N, N), flags=cv2.INTER_AREA), 45, 6.0), int(a) - 5, int(math.ceil(b)) + 5, 240 - 66, 240 + 66); l, r = ink(t)
+        if r - l > to: break
+        best = t
+    return best
 
 def evenw(m, half):
     """筆畫調成手指的粗細"""
@@ -68,9 +85,12 @@ def scene4(sd):
     return shell(star(im, a, 430 + r.uniform(-3, 3), 8.5, r.uniform(0, 72), 7), b, 431 + r.uniform(-3, 3), 8.5, r.uniform(-28, 28), 9)
 def build():
     os.makedirs(OUT, exist_ok=True); info = {'odo': {}, 'odoY': ODO_Y, 'odoWide': ODO_W, 'odoGap': 6.5, 'kmGap': 12, 'dateX': DATE_X, 'weekX': WEEK_X, 'dateY': DATE_Y, 'skies': len(SEEDS)}; kb = {}
-    # 儀表用：時間 0–9、冒號（每張一樣高，儀表照寬度接著排）
-    for i, c in enumerate('0123456789:'):
-        m, a, b = mask(TIME, c, TIME_H, 2.3); pad = 5 if c != ':' else 4; kb['time'] = kb.get('time', 0) + save('time_' + (c if c != ':' else 'colon'), shrink(sticker(m, 41 + i, 6.0), int(a) - pad, int(math.ceil(b)) + pad, 240 - 66, 240 + 66))
+    # 儀表用：時間 0–9、冒號（每張一樣高，儀表照寬度接著排、整串置中）。數字全部做成一樣寬，冒號才會一直在錶面正中央（使用者 12/27 選的 B）
+    t = {}
+    for i, c in enumerate('0123456789:'): m, a, b = mask(TIME, c, TIME_H, 2.3); pad = 5 if c != ':' else 4; t[c] = shrink(sticker(m, 41 + i, 6.0), int(a) - pad, int(math.ceil(b)) + pad, 240 - 66, 240 + 66)
+    up = round(middle(t[':']) - np.mean([middle(t[c]) for c in '0123456789'])); t['4'] = narrow('4', FOUR_W); kb['time'] = 0
+    for c in t:
+        l, r = ink(t[c]); w = r - l; a = (CELL - w) // 2 if c != ':' else 8; kb['time'] += save('time_' + (c if c != ':' else 'colon'), recrop(t[c], a, CELL - w - a if c != ':' else 8 + w % 2, up if c == ':' else 0))
     for i in range(1, 13): m, a, b = mask(TIME, f'{i}/', DATE_H, 2.6); kb['date'] = kb.get('date', 0) + save(f'month_{i}', shrink(sticker(m, 60 + i, 4.4), int(a) - 3, int(math.ceil(b)) + 1, 240 - 22, 240 + 22))
     for i in range(10): m, a, b = mask(TIME, str(i), DATE_H, 2.6); kb['date'] += save(f'day_{i}', shrink(sticker(m, 80 + i, 4.4), int(a) - 2, int(math.ceil(b)) + 2, 240 - 22, 240 + 22))
     for i, w in enumerate(('Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec')): m, a, b = mask(WEEK, w, DATE_H, 1.5, 'S'); kb['date'] += save(f'mon_{i + 1}', shrink(sticker(m, 100 + i, 4.4), int(a) - 2, int(math.ceil(b)) + 4, 240 - 22, 240 + 22))      # 備用的排法：26 Dec

@@ -69,6 +69,10 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
     var pageJump = true                     // 裝好以後自己換到時鐘頁
     var pageStuck = 0                       // 斷線以後還記著的時鐘頁任務，沒先結束它就不讓新的進來
     var pageWindow = 999.0                  // 開始以後這麼多秒就自己收掉任務（別人的儀表 10 到 15 秒）
+    var pageOffSay: Int?                    // 鑰匙 OFF 時才來裝：nil＝照收、-1＝不理人、其他＝回這個代碼。真的儀表會怎樣還沒在車上試過，三種都測
+    var pageRoll = 0                        // 傳到第幾個檔時起步，之後的檔都回 25（車在移動）
+    var odoLate = 0                         // 接下來幾次讀騎乘狀態，里程回 0（剛轉 ON 時）
+    private(set) var pageOffs = 0           // 鑰匙 OFF 時裝了幾次
     private(set) var pageDrops = 0
     private var badID: Data?, wipedAt = Date.distantPast, begun = Date()
     private(set) var clockID: Data?, clockFiles: [String: Data] = [:], pageNew = 0, pageHad = 0, pageTries = 0, pageKeep = 0, pageGone = 0, broken = false
@@ -139,7 +143,8 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
 
     // 劇本動作
     func turnKey(_ on: Bool) { key = on; notify(195, Data([on ? 1 : 0])); if !on { drive(false) } }
-    func drive(_ on: Bool) { notify(194, Data([on ? 1 : 0])); if on, page != 1 { page = 1; pageNote() } }
+    private var riding = false
+    func drive(_ on: Bool) { riding = on; notify(194, Data([on ? 1 : 0])); if on, page != 1 { page = 1; pageNote() } }
     func plug(_ on: Bool) {
         plugged = on
         if on { link = (link ?? 0) + 1 }
@@ -211,7 +216,11 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
         case 2: size(12); reply(st(0)); if attr != 2 { fail("校時屬性 \(attr)") }
         case 4: size(20); reply(st(0))
         case 14: size(1); reply(st(5))
-        case 12: size(0); reads += 1; reply(Data([0, 0, key ? 1 : 0, UInt8(odo & 255), UInt8(odo >> 8 & 255), UInt8(odo >> 16 & 255), 0, 8, 0, 67, UInt8(min(255, max(0, speed * 3.6 * 1.11)))]))
+        case 12:
+            size(0); reads += 1
+            let o = odoLate > 0 ? 0 : odo
+            odoLate = max(0, odoLate - 1)
+            reply(Data([0, 0, key ? 1 : 0, UInt8(o & 255), UInt8(o >> 8 & 255), UInt8(o >> 16 & 255), 0, 8, 0, 67, UInt8(min(255, max(0, speed * 3.6 * 1.11)))]))
         case 10:
             size(27)
             let id = p.u16(0), a = Int(p[10])
@@ -252,7 +261,7 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
             gapMax = max(gapMax, -lastNav.timeIntervalSinceNow); lastNav = Date()
             dist = Int(Int32(bitPattern: UInt32(p.u16(0)) | UInt32(p.u16(2)) << 16)); icon = Int(p[6]); night = p[32] == 1
             if icons.last != icon { icons.append(icon) }
-            if (dist < 0) != (p.u16(4) == 0xffff) { fail("距離和路口數不一致") }
+            if p.u16(4) != (dist < 0 ? 0xffff : icon >= 100 ? 0 : 9) { fail("右側的數字 \(p.u16(4))，距離 \(dist)、圖示 \(icon)") }
             func img(_ i: Int, _ what: String, _ w: Int, _ h: Int = 0) -> UIImage? {
                 let k = p.u16(i)
                 if k == 0 { return nil }
@@ -355,7 +364,8 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
             if side["sunray.data"] == nil { fail("裝時鐘頁沒有先開傳圖通道") }
             if !pageSay.isEmpty { back(pageSay.removeFirst()); return }
             if pageStuck > 0 { back(13); return }
-            if !key { back(5); return }
+            if !key { pageOffs += 1; if let x = pageOffSay { if x >= 0 { back(x) }; return } }
+            if riding { back(25); return }
             if who == clockID || who == badID { back(21); return }      // 裝壞的那個編號也會說已經有了
             if n < 1000 || n > 400_000 { fail("時鐘頁大小不對 \(n)") }
             if -wipedAt.timeIntervalSinceNow < 2 { fail("拿掉以後太快又開始裝") }
@@ -393,6 +403,8 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
         if -j.at.timeIntervalSinceNow > 10 { fail("時鐘頁超過 10 秒沒有動作") }
         j.at = Date()
         if !name.hasPrefix(md.map { String(format: "%02x", $0) }.joined() + ".") { fail("檔名不是內容的 MD5：\(name)") }
+        if op == 1, no == pageRoll { pageRoll = 0; drive(true) }
+        if riding { back(25, 0); return }
         if op == 1 {
             if no != j.last + 1 { fail("檔案順序 \(no)，上一個是 \(j.last)") }
             j.last = no
@@ -517,7 +529,7 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
     }
 }
 
-/// 儀表大概的樣子。中間 265×265 置中，上條、下條緊貼（AK550 車主在同版儀表上量的）；左右的箭頭和距離是儀表自己畫，這裡用文字代替、位置是示意
+/// 儀表大概的樣子。中間 265×265 置中，上條、下條緊貼（AK550 車主在同版儀表上量的）；左右的距離和路口數是儀表自己畫，這裡用文字代替、位置是示意
 struct FakeMeterView: View {
     @ObservedObject var m = FakeMeter.shared
     var body: some View {
@@ -534,8 +546,8 @@ struct FakeMeterView: View {
                 if let t = m.turnPic { Image(uiImage: t).resizable().frame(width: 265 * z, height: 265 * z).position(x: 240 * z, y: 240 * z) }
                 if let t = m.topPic { Image(uiImage: t).resizable().frame(width: 265 * z, height: 92 * z).position(x: 240 * z, y: 61.5 * z) }
                 if let t = m.lowPic { Image(uiImage: t).resizable().frame(width: 251 * z, height: 77 * z).position(x: 240 * z, y: 411 * z) }
-                Text("圖示\n\(m.icon)").font(.caption2).multilineTextAlignment(.center).foregroundStyle(ink).position(x: 52 * z, y: 240 * z)
-                Text("\(m.dist)\nm").font(.footnote.bold()).multilineTextAlignment(.center).foregroundStyle(ink).position(x: 428 * z, y: 240 * z)
+                Text("\(m.dist)\nm").font(.footnote.bold()).multilineTextAlignment(.center).foregroundStyle(ink).position(x: 52 * z, y: 240 * z)      // 實車：左邊距離、右邊路口數（使用者 12/28 說的）
+                Text("9").font(.footnote.bold()).foregroundStyle(ink).position(x: 428 * z, y: 240 * z)
             } else if let i = p == 4 ? m.nearPic : p == 3 ? m.wholePic : m.infoPic {
                 Image(uiImage: i).resizable().clipShape(Circle())
                 if p > 2 { Circle().fill(.blue).overlay(Circle().stroke(.white, lineWidth: 2)).frame(width: 11, height: 11).position(x: (p == 4 ? m.nearAt : m.wholeAt).x * z, y: (p == 4 ? m.nearAt : m.wholeAt).y * z) }

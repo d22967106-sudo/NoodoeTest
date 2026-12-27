@@ -2,7 +2,7 @@
 import SwiftUI
 import UIKit
 
-let appVersion = "1.0.7"
+let appVersion = "1.0.8"
 
 @main
 struct NoodoeTestApp: App {
@@ -19,6 +19,8 @@ struct NoodoeTestApp: App {
         let port: MeterPort = RealPort()
         #endif
         nav = Navigator(port)
+        let m = nav.meter
+        Roads.shared.log = { m.log($0) }; Rain.shared.log = { m.log($0) }
     }
     var body: some Scene {
         WindowGroup {
@@ -27,7 +29,7 @@ struct NoodoeTestApp: App {
                 MeterTab(m: nav.meter).tabItem { Label("儀表", systemImage: "speedometer").environment(\.symbolVariants, .none) }.tag(1)
             }
             .tint(Tea.accent)
-            .onReceive(nav.$on) { x in if on != x { on = x } }
+            .onReceive(nav.$on.combineLatest(nav.$editing)) { a, e in let x = a && !e; if on != x { on = x } }      // 改路線時先收起導航頁
             .fullScreenCover(isPresented: Binding(get: { on }, set: { _ in })) { NavView(nav: nav, meter: nav.meter) }
         }
     }

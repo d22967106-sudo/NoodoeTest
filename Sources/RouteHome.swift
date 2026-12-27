@@ -32,6 +32,17 @@ final class Planner: NSObject, ObservableObject, CLLocationManagerDelegate {
     @Published var recent: [Place] { didSet { Self.write(recent, "recent") } }
     @Published var trips: [Trip] { didSet { UserDefaults.standard.set(try? JSONEncoder().encode(trips), forKey: "trips") } }
     @Published var tripID: UUID? { didSet { UserDefaults.standard.set(tripID?.uuidString, forKey: "tripID") } }
+    // 封閉和下雨
+    @Published var hits: [Hit] = []            // 這條路線會碰到的封閉、管制，照先後
+    @Published var ways: [String: Way] = [:]   // 每一處避開的話怎麼走
+    @Published var dodged: [Shut] = []         // 說好要避開的
+    @Published var soak: Soak?                 // 照現在出發，前 20 分鐘會不會遇到雨
+    @Published var unsure = ""                 // 沒查到的，要說出來，不能讓人以為沒事
+    /// 避開一處的走法。route 是 nil＝繞不開
+    struct Way { let route: RouteResult?, more: String }
+    struct Soak { let inside: Bool, min: Int, m: Double }
+    private(set) var avoid: [CLLocationCoordinate2D] = []      // 不能走的點
+    var ride: (() -> CLLocationCoordinate2D?)?      // 導航中改路線：從現在騎到的地方算起
     private let lm = CLLocationManager()
     private let net = NWPathMonitor()
     private var job = 0
@@ -64,6 +75,7 @@ final class Planner: NSObject, ObservableObject, CLLocationManagerDelegate {
     private static func write(_ v: [Place], _ k: String) { UserDefaults.standard.set(try? JSONEncoder().encode(v), forKey: k) }
 
     func start() {
+        if ride != nil { if to != nil, result == nil, !busy { go() }; return }      // 改路線時不用另外開定位
         lm.requestWhenInUseAuthorization()
         if here == nil, let x = lm.location { here = x.coordinate; stale = true }   // 室內沒網路時定位很慢，先用上次的位置
         lm.startUpdatingLocation()
@@ -97,7 +109,9 @@ final class Planner: NSObject, ObservableObject, CLLocationManagerDelegate {
         go()
     }
 
-    func clear() { from = nil; to = nil; via = []; tripID = nil; go() }
+    func clear() { from = nil; to = nil; via = []; tripID = nil; forget(); go() }
+    /// 換一趟：避開過的、選過照走的都重新來
+    private func forget() { avoid = []; dodged = []; Roads.shared.passed = [] }
 
     // MARK: 行程
     var trip: Trip? { trips.first { $0.id == tripID } }
@@ -120,6 +134,7 @@ final class Planner: NSObject, ObservableObject, CLLocationManagerDelegate {
     func load(_ t: Trip, from i: Int) {
         guard let z = t.stops.last else { return }
         tripID = t.id; from = nil; to = z; via = Array(t.stops.dropLast().dropFirst(i))
+        forget()
         go()
     }
     /// 騎到哪一站了：下次從那裡接著走。rest＝還沒到的點加目的地
@@ -136,6 +151,12 @@ final class Planner: NSObject, ObservableObject, CLLocationManagerDelegate {
     /// 第幾站（只經過的不算）
     static func number(_ l: [Place], _ i: Int) -> Int { l.prefix(i + 1).filter(\.stop).count }
     func finish() { if let i = trips.firstIndex(where: { $0.id == tripID }), trips[i].at != 0 { trips[i].at = 0 } }
+    /// 改路線沒有改成：換回原來的路線
+    func back(_ r: RouteResult?, _ old: [Shut]) {
+        job += 1
+        result = r; busy = false; waiting = false; error = nil; hits = []; ways = [:]
+        avoid = r?.avoid ?? []; dodged = old
+    }
     /// 騎到一半結束：留下還沒到的中繼點，從現在的位置重算
     func again(_ left: [Place]) {
         guard to != nil else { return }
@@ -179,23 +200,133 @@ final class Planner: NSObject, ObservableObject, CLLocationManagerDelegate {
         busy = false
         job += 1
         guard let to else { return }
-        guard let a = from?.at ?? here else {
+        hits = []; ways = [:]; soak = nil; unsure = ""
+        guard let a = ride?() ?? from?.at ?? here else {
             if denied { error = "App 沒有定位權限。請到「設定 → NoodoeTest → 位置」打開，或點上面的起點自己選。" } else { waiting = true }
             return
         }
         busy = true
-        let my = job, b = to.at, v = via
+        let my = job, b = to.at, v = via, shut = avoid
         Task.detached(priority: .userInitiated) {
-            let r: Result<RouteResult, Error> = Result { try Router.shared.route(a, b, via: v) }
+            var r: Result<RouteResult, Error> = Result { try Router.shared.route(a, b, via: v, avoid: shut) }
+            if case .failure = r, !shut.isEmpty { r = Result { try Router.shared.route(a, b, via: v) } }      // 避開就到不了：先不避開，下面會再列出來
             await self.finish(my, r)
         }
+    }
+
+    // MARK: 封閉、下雨
+    /// 路線算好以後在背景查，不擋畫面，查到就列出來
+    private func scout(_ my: Int) async {
+        let a = Task { await Roads.shared.load(most: 25) }, b = Task { await Rain.shared.load(most: 15, gap: 60) }
+        await a.value; await b.value
+        for n in 0..<4 {
+            guard my == job, let r = result else { return }
+            let h = await Self.find(r)
+            guard my == job, result?.id == r.id else { return }
+            // 說好要避開的又碰到了（例如加了中繼點，從另一頭經過）：再避一次
+            if n < 3, let x = h.first(where: { x in dodged.contains { $0.id == x.id } }), let z = await Self.around([x], r, self).route {
+                guard my == job, result?.id == r.id else { return }
+                avoid = z.avoid; result = z; continue
+            }
+            for x in h where dodged.contains(where: { $0.id == x.id }) {      // 繞不開了：老實列出來重新選
+                dodged.removeAll { $0.id == x.id }; Roads.shared.passed.remove(x.id); avoid = r.avoid
+            }
+            hits = h
+            soak = from == nil || ride != nil ? Self.rain(r) : nil
+            tell()
+            for x in h.filter({ $0.shut.level == 2 }).prefix(4) {      // 先算好避開要多走多少，車主才好選
+                let w = await Self.around([x], r, self)
+                guard my == job, result?.id == r.id else { return }
+                ways[x.id] = w
+            }
+            return
+        }
+    }
+    private func tell() {
+        var l: [String] = []
+        if Roads.on { if !Roads.shared.usable { l.append("查不到省道封閉") } else if let t = Roads.shared.at, -t.timeIntervalSinceNow > 3600 { l.append("省道封閉是 \(Int(-t.timeIntervalSinceNow / 3600)) 小時前的資料") } }
+        if Rain.on, !Rain.shared.fresh { l.append("收不到雷達圖，不知道有沒有雨") }
+        unsure = l.isEmpty ? "" : l.joined(separator: "；") + (online ? "。" : "（沒網路）。")
+    }
+    private static func find(_ r: RouteResult) async -> [Hit] {
+        guard Roads.on, Roads.shared.usable, !Roads.shared.list.isEmpty else { return [] }
+        let all = Roads.shared.list
+        return await Task.detached(priority: .userInitiated) { Router.shared.hits(r, all) }.value
+    }
+    /// 避開這幾處怎麼走：避了還會從別的地方碰到同一處，就把那裡也加進去，最多試 4 次
+    private static func around(_ l: [Hit], _ r: RouteResult, _ p: Planner) async -> Way {
+        guard let a = r.line.first, let b = p.to?.at else { return Way(route: nil, more: "") }
+        let v = p.via, old = r.avoid, bad = l.map(\.shut)
+        let z = await Task.detached(priority: .userInitiated) { () -> RouteResult? in
+            var no = old, now = l
+            for _ in 0..<4 {
+                no = Array((no + now.flatMap(\.cut)).suffix(40))
+                guard let x = try? Router.shared.route(a, b, via: v, avoid: no) else { return nil }
+                now = Router.shared.hits(x, bad)
+                if now.isEmpty { return x }
+            }
+            return nil
+        }.value
+        guard let z else { return Way(route: nil, more: "沒有別的路可以繞") }
+        let km = z.km - r.km, sec = z.seconds - r.seconds
+        let t = sec < 90 ? "\(Int(sec.rounded())) 秒" : minText(Int((sec / 60).rounded()))
+        if km < 0.1 { return Way(route: z, more: sec < 5 ? "避開的話時間差不多" : "避開的話只多 \(t)") }
+        return Way(route: z, more: "避開的話多 \(kmText(km))" + (sec < 5 ? "，時間差不多" : "、\(t)"))
+    }
+    /// 照現在出發，前 20 分鐘會不會遇到雨
+    private static func rain(_ r: RouteResult) -> Soak? {
+        guard Rain.on, Rain.shared.fresh else { return nil }
+        let t = Track(r), pace = r.seconds * 1.3 / max(1, t.total)
+        guard let x = Rain.ahead(t, 0, min(40_000, 1200 / max(0.02, pace)), Rain.shared.frames) else { return nil }
+        return Soak(inside: x.inside, min: max(1, Int((x.s * pace / 60).rounded())), m: x.s)
+    }
+    /// 避開：直接換上先算好的
+    func dodge(_ x: Hit) {
+        guard let z = ways[x.id]?.route else { return }
+        dodged.append(x.shut); Roads.shared.passed.insert(x.id)
+        take(z)
+    }
+    /// 照原路走
+    func keep(_ x: Hit) { Roads.shared.passed.insert(x.id); objectWillChange.send() }
+    /// 不避了，改回原來的路
+    func undo() { for x in dodged { Roads.shared.passed.remove(x.id) }; dodged = []; avoid = []; go() }
+    private func take(_ z: RouteResult) {
+        avoid = z.avoid; result = z; hits = []; ways = [:]
+        let my = job
+        Task { await scout(my) }
+    }
+
+    /// 出發前提醒。way＝避開全部封閉的走法
+    struct Warn { var shuts: [Hit] = [], way: Way?, soak: Soak?, battery = "" }
+    /// 按「開始導航」時再看一次：存好的行程可能是幾天前規劃的。最多等 3 秒，沒網路就不等；沒事回 nil
+    func check(_ r: RouteResult) async -> Warn? {
+        if online {
+            let a = Task { await Roads.shared.load(most: 3) }, b = Task { await Rain.shared.load(most: 3, gap: 150) }
+            await a.value; await b.value
+        }
+        var w = Warn()
+        w.shuts = await Self.find(r).filter { $0.shut.level == 2 && !Roads.shared.passed.contains($0.id) }
+        if !w.shuts.isEmpty { w.way = await Self.around(w.shuts, r, self) }
+        w.soak = Self.rain(r)
+        let b = UIDevice.current, v = Double(b.batteryLevel) * 100, h = r.seconds * 1.3 / 3600
+        if v >= 0, b.batteryState == .unplugged, v < h * 15 + 8 { w.battery = "手機電量 \(Int(v.rounded()))%，這趟約 \(minText(max(1, Int((h * 60).rounded()))))，可能不夠" }      // 背景導航抓每小時 15%
+        return w.shuts.isEmpty && w.soak == nil && w.battery.isEmpty ? nil : w
+    }
+    /// 出發前選了避開
+    func dodge(_ w: Warn) -> RouteResult? {
+        guard let z = w.way?.route else { return nil }
+        for x in w.shuts { dodged.append(x.shut); Roads.shared.passed.insert(x.id) }
+        avoid = z.avoid; result = z; hits = []; ways = [:]
+        return z
     }
 
     private func finish(_ my: Int, _ r: Result<RouteResult, Error>) {
         guard my == job else { return }
         busy = false
         switch r {
-        case .success(let x): result = x
+        case .success(let x):
+            result = x
+            Task { await scout(my) }
         case .failure(let e): error = e.localizedDescription
         }
     }
@@ -478,7 +609,12 @@ struct AboutView: View {
     @ObservedObject var d: MapData
     @Environment(\.dismiss) private var dismiss
     @AppStorage("early") private var early = 500.0
+    @AppStorage("rainOff") private var rainOff = false
+    @AppStorage("roadsOff") private var roadsOff = false
     var body: some View {
+        ScrollView { all }.scrollIndicators(.hidden).background(Tea.page).presentationCornerRadius(24)
+    }
+    private var all: some View {
         VStack(alignment: .leading, spacing: 16) {
             ZStack {
                 Text("設定").font(.headline).foregroundStyle(Tea.ink).frame(maxWidth: .infinity)
@@ -496,6 +632,10 @@ struct AboutView: View {
                 }.font(.subheadline)
             }
             card {
+                flip("下雨提醒", "約 10 分鐘前顯示在儀表下方", $rainOff)
+                flip("省道封閉提醒", "規劃路線和出發時查一次", $roadsOff)
+            }
+            card {
                 item("版本", "NoodoeTest \(appVersion)")
                 if case .ready(let s) = d.state { item("圖檔日期", s) }
                 if let n = Signed.days { item("簽名到期", "\(Signed.date)（剩 \(max(0, Int(n))) 天）") }
@@ -507,13 +647,23 @@ struct AboutView: View {
                 Link(destination: URL(string: "https://www.openstreetmap.org/copyright")!) {
                     HStack { Text("路線和地點").foregroundStyle(Tea.sub); Spacer(); Text("© OpenStreetMap contributors").foregroundStyle(Tea.accent) }.font(.subheadline)
                 }
+                Link(destination: URL(string: "https://www.rainviewer.com/")!) {
+                    HStack { Text("雷達圖").foregroundStyle(Tea.sub); Spacer(); Text("Weather data by RainViewer").foregroundStyle(Tea.accent) }.font(.subheadline)
+                }
+                Link(destination: URL(string: "https://data.gov.tw/dataset/15221")!) {
+                    HStack { Text("省道封閉").foregroundStyle(Tea.sub); Spacer(); Text("警察廣播電臺，政府資料開放授權").foregroundStyle(Tea.accent) }.font(.subheadline)
+                }
             }
-            Spacer()
         }
-        .padding(20).background(Tea.page).presentationCornerRadius(24)
+        .padding(20)
     }
     private func item(_ a: String, _ b: String) -> some View {
         HStack { Text(a).foregroundStyle(Tea.sub); Spacer(); Text(b).foregroundStyle(Tea.ink) }.font(.subheadline)
+    }
+    private func flip(_ a: String, _ b: String, _ off: Binding<Bool>) -> some View {
+        Toggle(isOn: Binding(get: { !off.wrappedValue }, set: { off.wrappedValue = !$0 })) {
+            VStack(alignment: .leading, spacing: 2) { Text(a).font(.subheadline).foregroundStyle(Tea.ink); Text(b).font(.caption).foregroundStyle(Tea.sub) }
+        }.tint(Tea.accent)
     }
     private func card<V: View>(@ViewBuilder _ v: () -> V) -> some View {
         VStack(spacing: 14) { v() }.padding(16).background(Tea.paper, in: RoundedRectangle(cornerRadius: 20)).overlay(RoundedRectangle(cornerRadius: 20).stroke(Tea.line, lineWidth: 1))
@@ -641,6 +791,15 @@ struct RouteHome: View {
     @State private var naming = false
     @State private var name = ""
     @State private var pickAt: (() -> CLLocationCoordinate2D?)?
+    @State private var editing = false         // 導航中改路線
+    @State private var applied = false         // 按了「改走這條」
+    @State private var before: Before?         // 改之前的樣子，按「回到導航」時還原
+    @State private var left: [Place] = []      // 改的時候還沒到的中繼點
+    @State private var leaving = false         // 出發前正在看封閉和雨
+    @State private var warn: Planner.Warn?     // 出發前提醒
+    @State private var waits = false           // 展開「要等放行」的內容
+    @State private var whole = Set<String>()   // 展開哪幾處封閉的全文
+    private struct Before { let from: Place?, to: Place?, via: [Place], trip: UUID?, result: RouteResult?, here: CLLocationCoordinate2D?, dodged: [Shut] }
     private static let follow: MapCameraPosition = .userLocation(fallback: .region(MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: 23.75, longitude: 120.95), span: MKCoordinateSpan(latitudeDelta: 3.8, longitudeDelta: 2.6))))
     private let head: CGFloat = 108            // 上方卡片的高度
     #if targetEnvironment(simulator)
@@ -658,6 +817,9 @@ struct RouteHome: View {
             if hidden != on { hidden = on }
             if on { p.rest() }
         }
+        .onReceive(nav.$editing) { e in if e != editing { if e { open() } else { shut() } } }
+        .toolbar(editing ? .hidden : .visible, for: .tabBar)
+        .onAppear { let m = nav.meter; d.note = { m.log($0) } }
         .sheet(item: $sheet) { k in SearchView(kind: k, p: p) { picking = k; tall = false } }
         .sheet(item: $opened) { t in TripView(t: t, p: p) }
         .sheet(isPresented: $sorting) { StopsView(p: p) }
@@ -666,11 +828,18 @@ struct RouteHome: View {
             Button("儲存") { p.save(name) }
             Button("取消", role: .cancel) {}
         }
-        .onReceive(nav.$todo) { l in if nav.on, !nav.sim, let z = p.to { p.mark(l + [z]) } }
+        .onReceive(nav.$todo) { l in
+            guard nav.on, !applied else { return }
+            if editing {      // 改到一半剛好經過一個中繼點：清單裡也拿掉，不要又繞回去
+                let gone = left.prefix(max(0, left.count - l.count)).map(\.id)
+                if !gone.isEmpty { p.via.removeAll { gone.contains($0.id) } }
+                left = l
+            } else if !nav.sim, let z = p.to { p.mark(l + [z]) }
+        }
         .sheet(isPresented: $about) { AboutView(d: d).presentationDetents([.medium, .large]) }
         .onChange(of: p.result?.id) { _, _ in
             fit()
-            if auto, let r = p.result, let to = p.to { auto = false; nav.start(r, to, sim: false, skipped: p.skipped) }
+            if auto, let r = p.result { auto = false; leave(r) }
         }
         .onReceive(nav.$done) { if $0, !nav.sim { p.finish(); p.clear() } }   // 真的走完了，下一趟重新選
         .onChange(of: p.error) { _, e in if e != nil { auto = false } }
@@ -704,13 +873,51 @@ struct RouteHome: View {
             .ignoresSafeArea(edges: .top)
         }
         .background(Tea.map)
+        .overlay { if let w = warn { reminder(w) } }
         .onAppear { p.start() }
+    }
+
+    // MARK: 導航中改路線
+    /// 帶入現在的目的地和還沒到的中繼點，其他和出發前設定一樣（搜尋、常用、行程、排順序都能用）
+    private func open() {
+        before = Before(from: p.from, to: p.to, via: p.via, trip: p.tripID, result: p.result, here: p.here, dodged: p.dodged)
+        applied = false; editing = true; left = nav.todo; picking = nil; tall = false; warn = nil
+        let n = nav
+        p.ride = { n.at }
+        p.from = nil; p.to = nav.goal; p.via = nav.todo
+        if let h = nav.at { p.here = h }
+        p.go()
+        hidden = false
+    }
+    /// 改好了，或沒有改就回到導航
+    private func shut() {
+        editing = false; p.ride = nil; sheet = nil; opened = nil; sorting = false; picking = nil
+        if !applied, !nav.done, let b = before { p.from = b.from; p.to = b.to; p.via = b.via; p.tripID = b.trip; p.back(b.result, b.dodged) }
+        if nav.sim { p.here = before?.here }      // 模擬的位置不是真的位置
+        before = nil; applied = false
+        hidden = nav.on
+    }
+    private func apply() {
+        guard let to = p.to else { return }
+        applied = true
+        nav.change(to, p.via, skipped: p.skipped, avoid: p.avoid)
+    }
+    /// 改路線時最上面那一行：隨時可以回去
+    private var backBar: some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text("改路線").font(.headline).foregroundStyle(Tea.ink)
+                Text("儀表照原來的路線繼續導航").font(.caption).foregroundStyle(Tea.sub)
+            }
+            Spacer(minLength: 0)
+            Button("回到導航") { nav.edit(false) }.buttonStyle(TeaLine())
+        }.padding(.horizontal, 20).padding(.bottom, 10)
     }
 
     private var header: some View {
         HStack(alignment: .center, spacing: 10) {
             VStack(spacing: 0) {
-                field("circle.circle", p.from?.name ?? "目前位置", false) { sheet = .from }
+                field("circle.circle", p.from?.name ?? "目前位置", false) { sheet = .from }.disabled(editing)
                 Rectangle().fill(Tea.line).frame(height: 1).padding(.leading, 46).padding(.trailing, 16)
                 HStack(spacing: 0) {
                     field("mappin.and.ellipse", p.to?.name ?? "選目的地", p.to == nil) { sheet = .to }
@@ -719,8 +926,8 @@ struct RouteHome: View {
             }
             .background { RoundedRectangle(cornerRadius: 24).fill(Tea.paper).shadow(color: .black.opacity(0.10), radius: 5, y: 2) }
             VStack(spacing: 8) {
-                Button { p.swap() } label: { Image(systemName: "arrow.up.arrow.down") }.buttonStyle(TeaRound()).disabled(p.to == nil)
-                Button { about = true } label: { Image(systemName: "gearshape") }.buttonStyle(TeaRound())
+                Button { p.swap() } label: { Image(systemName: "arrow.up.arrow.down") }.buttonStyle(TeaRound()).disabled(p.to == nil || editing)
+                Button { about = true } label: { Image(systemName: "gearshape") }.buttonStyle(TeaRound()).disabled(editing)      // 導航中不能換圖檔
             }
         }.padding(.horizontal, 14)
     }
@@ -757,6 +964,9 @@ struct RouteHome: View {
                     Annotation("", coordinate: b) { Image(systemName: "flag.checkered").font(.system(size: 13, weight: .bold)).foregroundStyle(.white).frame(width: 30, height: 30).background(Tea.ink, in: Circle()) }
                 }
             }
+            ForEach(p.hits.filter { $0.shut.level == 2 }) { x in
+                Annotation("", coordinate: x.cut.first ?? x.shut.at) { Image(systemName: "minus.circle.fill").font(.system(size: 25, weight: .bold)).foregroundStyle(.white, Tea.brick).background(.white, in: Circle().inset(by: 2)) }
+            }
             if let t = sel {
                 Annotation("", coordinate: t.at) {
                     Image(systemName: t.symbol).font(.system(size: 17, weight: .bold)).foregroundStyle(Tea.accent).frame(width: 38, height: 38).background(.white, in: Circle()).overlay(Circle().stroke(Tea.accent, lineWidth: 3))
@@ -787,7 +997,13 @@ struct RouteHome: View {
         Text(s).font(.system(size: 10)).foregroundStyle(Tea.sub).padding(.horizontal, 7).padding(.vertical, 3).background(Tea.paper.opacity(0.85), in: Capsule()).allowsHitTesting(false)
     }
 
-    @ViewBuilder private var bottom: some View {
+    private var bottom: some View {
+        VStack(spacing: 0) {
+            if editing, picking == nil { backBar }
+            inside
+        }
+    }
+    @ViewBuilder private var inside: some View {
         if let k = picking {
             pickBar(k)
         } else if p.waiting {
@@ -818,6 +1034,7 @@ struct RouteHome: View {
             LazyVStack(alignment: .leading, spacing: 16) {
                 Text("要去哪裡？").font(.title2.bold()).foregroundStyle(Tea.ink)
                 Button { sheet = .to } label: { Label("選目的地", systemImage: "magnifyingglass") }.buttonStyle(TeaFill(wide: true))
+                if d.noDraw, !editing { newDraw }
                 if let s = Signed.warning { TeaNote(text: s, icon: "clock.badge.exclamationmark") }
                 if !p.trips.isEmpty {
                     VStack(alignment: .leading, spacing: 4) {
@@ -833,6 +1050,23 @@ struct RouteHome: View {
                 if !p.recent.isEmpty { list("最近選過", Array(p.recent.prefix(8)), "clock") }
             }.padding(.horizontal, 20).padding(.top, 4).padding(.bottom, 20)
         }.scrollIndicators(.hidden)
+    }
+
+    /// 還沒下載新的道路資料：放在首頁最上面，照實際要抓的寫多大
+    private var newDraw: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "arrow.down.circle").font(.headline).foregroundStyle(Tea.accent)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("轉彎圖還是舊的畫法").font(.subheadline.weight(.semibold)).foregroundStyle(Tea.ink)
+                    Text("下載新的道路資料，路口才會照原廠那樣畫。\(d.weight.isEmpty ? "要用網路，建議接 Wi-Fi。" : "要下載\(d.weight)。")").font(.footnote).foregroundStyle(Tea.sub).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+            }
+            Button("下載道路資料") { Task { await d.download() } }.buttonStyle(TeaFill(wide: true))
+        }
+        .padding(14).background(Tea.soft, in: RoundedRectangle(cornerRadius: 16))
+        .task { await d.peek() }
     }
 
     private func list(_ s: String, _ v: [Place], _ icon: String) -> some View {
@@ -872,14 +1106,19 @@ struct RouteHome: View {
                         Text("時間不含紅燈和塞車").foregroundStyle(Tea.sub)
                     }.font(.footnote).padding(.bottom, 5)
                 }
-                HStack(spacing: 10) {
-                    Button { begin(r, sim: false) } label: { Label("開始導航", systemImage: "location.north.fill") }.buttonStyle(TeaFill(wide: true))
-                    Button("模擬行駛") { begin(r, sim: true) }.buttonStyle(TeaLine())
-                }.padding(.vertical, 2)
+                if editing {
+                    Button { apply() } label: { Label("改走這條", systemImage: "checkmark") }.buttonStyle(TeaFill(wide: true)).padding(.vertical, 2)
+                } else {
+                    HStack(spacing: 10) {
+                        Button { begin(r, sim: false) } label: { if leaving { Text("看封路和下雨…") } else { Label("開始導航", systemImage: "location.north.fill") } }.buttonStyle(TeaFill(wide: true)).disabled(leaving)
+                        Button("模擬行駛") { begin(r, sim: true) }.buttonStyle(TeaLine()).disabled(leaving)
+                    }.padding(.vertical, 2)
+                }
+                road
                 stops
-                if d.noDraw {
-                    TeaNote(text: "轉彎圖換了新畫法，要再下載約 33 MB 的道路資料。不下載也能導航，只是用舊的圖。", icon: "arrow.down.circle")
-                    Button("下載道路資料") { Task { await d.download() } }.buttonStyle(TeaLine())
+                if d.noDraw, !editing {
+                    TeaNote(text: "轉彎圖還是舊的畫法，下載新的道路資料就會換\(d.weight.isEmpty ? "" : "（\(d.weight)）")。不下載也能導航。", icon: "arrow.down.circle")
+                    Button("下載道路資料") { Task { await d.download() } }.buttonStyle(TeaLine()).task { await d.peek() }
                 }
                 if r.main { TeaNote(text: "有一段圖上的機車道沒接好，路線先畫在主線。騎到那裡請照標誌走機車道或慢車道。") }
                 if r.ferry { TeaNote(text: "這條路線要搭渡輪。", icon: "ferry") }
@@ -895,6 +1134,100 @@ struct RouteHome: View {
                 ForEach(r.turns) { t in Button { show(t) } label: { turnRow(t) } }
             }.padding(.horizontal, 20).padding(.bottom, 24)
         }.scrollIndicators(.hidden)
+    }
+
+    // MARK: 封閉和下雨
+    @ViewBuilder private var road: some View {
+        ForEach(p.hits.filter { $0.shut.level == 2 }) { x in shutCard(x) }
+        if !p.dodged.isEmpty {
+            HStack(spacing: 10) {
+                Image(systemName: "arrow.triangle.branch").font(.subheadline.weight(.semibold)).foregroundStyle(Tea.accent)
+                Text("已避開" + p.dodged.map(\.title).joined(separator: "、")).font(.footnote).foregroundStyle(Tea.ink).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Button("改回原路") { p.undo() }.buttonStyle(TeaLine())
+            }.padding(12).background(Tea.soft, in: RoundedRectangle(cornerRadius: 14))
+        }
+        let slow = p.hits.filter { $0.shut.level == 1 }
+        if !slow.isEmpty {
+            Button { waits.toggle() } label: {
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: "hourglass").font(.subheadline.weight(.semibold)).foregroundStyle(Tea.accent)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("途中要等放行：" + slow.map { "台\($0.shut.road)線 \($0.shut.place)" }.joined(separator: "、")).foregroundStyle(Tea.ink)
+                        if waits { ForEach(slow) { x in Text("台\(x.shut.road)線 \(x.shut.place)（\(x.shut.end)）\n\(x.shut.text)").foregroundStyle(Tea.sub) } }
+                    }.font(.footnote).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    Image(systemName: waits ? "chevron.up" : "chevron.down").font(.caption.weight(.semibold)).foregroundStyle(Tea.sub)
+                }.padding(12).background(Tea.soft, in: RoundedRectangle(cornerRadius: 14))
+            }.buttonStyle(.plain)
+        }
+        if let k = p.soak { rainRow(k).padding(12).background(Tea.soft, in: RoundedRectangle(cornerRadius: 14)) }
+        if !p.unsure.isEmpty { Text(p.unsure).font(.caption).foregroundStyle(Tea.sub) }
+    }
+    private func rainRow(_ k: Planner.Soak) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: "cloud.rain.fill").font(.title3).foregroundStyle(Tea.accent).frame(width: 28)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(k.inside ? "現在這裡在下雨" : "約 \(k.min) 分鐘後會遇到雨").font(.subheadline.weight(.semibold)).foregroundStyle(Tea.ink)
+                Text(k.inside ? "約 \(k.min) 分鐘、\(kmText(k.m / 1000))後離開雨區" : "約 \(kmText(k.m / 1000))後，可以先穿雨衣再走").font(.footnote).foregroundStyle(Tea.sub)
+            }
+            Spacer(minLength: 0)
+        }
+    }
+    private func shutCard(_ x: Hit) -> some View {
+        let done = Roads.shared.passed.contains(x.id), way = p.ways[x.id]
+        return HStack(alignment: .top, spacing: 12) {
+            Image(systemName: "minus.circle.fill").font(.title3).foregroundStyle(.white, Tea.brick)
+            VStack(alignment: .leading, spacing: 6) {
+                Text((x.sure ? "" : "可能經過：") + x.shut.title).font(.subheadline.weight(.semibold)).foregroundStyle(Tea.ink)
+                Text(x.shut.end).font(.footnote.weight(.semibold)).foregroundStyle(Tea.brick)
+                Text(x.shut.text).font(.footnote).foregroundStyle(Tea.ink).lineLimit(whole.contains(x.id) ? nil : 4).fixedSize(horizontal: false, vertical: true)
+                    .onTapGesture { if whole.remove(x.id) == nil { whole.insert(x.id) } }
+                Text(way?.more ?? "正在算避開要多走多少…").font(.footnote).foregroundStyle(Tea.sub)
+                HStack(spacing: 8) {
+                    if way?.route != nil { Button("避開") { p.dodge(x) }.buttonStyle(TeaChip()) }
+                    if done { Text("照原路走").font(.footnote.weight(.semibold)).foregroundStyle(Tea.sub) } else { Button("照原路走") { p.keep(x) }.buttonStyle(TeaLine()) }
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(14).background(Tea.rose, in: RoundedRectangle(cornerRadius: 16)).overlay(RoundedRectangle(cornerRadius: 16).stroke(Tea.roseLine, lineWidth: 1))
+    }
+
+    /// 按「開始導航」以後，有事才跳出來
+    private func reminder(_ w: Planner.Warn) -> some View {
+        ZStack {
+            Color.black.opacity(0.45).ignoresSafeArea()
+            VStack(spacing: 14) {
+                Text("出發前提醒").font(.headline).foregroundStyle(Tea.ink)
+                Rectangle().fill(Tea.line).frame(height: 1)
+                ForEach(w.shuts.prefix(3)) { x in
+                    HStack(alignment: .top, spacing: 12) {
+                        Image(systemName: "minus.circle.fill").font(.title3).foregroundStyle(.white, Tea.brick).frame(width: 28)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text((x.sure ? "" : "可能經過：") + x.shut.title).font(.subheadline.weight(.semibold)).foregroundStyle(Tea.ink)
+                            Text(x.shut.end).font(.footnote).foregroundStyle(Tea.brick)
+                        }.fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                    }
+                }
+                if let y = w.way { Text(y.more).font(.footnote).foregroundStyle(Tea.sub).frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 40) }
+                if let k = w.soak { rainRow(k) }
+                if !w.battery.isEmpty {
+                    HStack(alignment: .top, spacing: 12) {
+                        Image(systemName: "battery.25percent").font(.title3).foregroundStyle(Tea.accent).frame(width: 28)
+                        Text(w.battery).font(.subheadline.weight(.semibold)).foregroundStyle(Tea.ink).fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                    }
+                }
+                if w.way?.route != nil { Button("避開封閉，出發") { if let z = p.dodge(w) { go(z) } }.buttonStyle(TeaFill(wide: true)) }
+                if w.shuts.isEmpty { Button("出發") { if let r = p.result { go(r) } }.buttonStyle(TeaFill(wide: true)) } else {
+                    Button { for x in w.shuts { p.keep(x) }; if let r = p.result { go(r) } } label: { Text("照原路出發").frame(maxWidth: .infinity) }.buttonStyle(TeaLine())
+                }
+                Button("先不出發") { warn = nil }.font(.subheadline.weight(.medium)).foregroundStyle(Tea.sub).padding(.top, 2)
+            }
+            .padding(20).background(Tea.paper, in: RoundedRectangle(cornerRadius: 26)).padding(.horizontal, 28).frame(maxWidth: 440)
+        }
     }
 
     /// 中繼點：加、往前移、刪掉
@@ -923,10 +1256,26 @@ struct RouteHome: View {
     private func begin(_ r: RouteResult, sim: Bool) {
         guard let to = p.to else { return }
         if sim { nav.start(r, to, sim: true, skipped: p.skipped); return }
-        if p.from == nil, let h = p.here, let a = r.line.first, Router.km(h, a) < 0.08 { nav.start(r, to, sim: false, skipped: p.skipped); return }
+        if p.from == nil, let h = p.here, let a = r.line.first, Router.km(h, a) < 0.08 { leave(r); return }
         auto = true
         p.from = nil
         p.go()
+    }
+    /// 出發前再看一次封閉、下雨、手機電量。沒事就直接出發，不多按一次
+    private func leave(_ r: RouteResult) {
+        guard !leaving else { return }
+        leaving = true
+        Task {
+            let w = await p.check(r)
+            leaving = false
+            guard p.result?.id == r.id, !nav.on else { return }
+            if let w { warn = w } else { go(r) }
+        }
+    }
+    private func go(_ r: RouteResult) {
+        warn = nil
+        guard let to = p.to, !nav.on else { return }
+        nav.start(r, to, sim: false, skipped: p.skipped)
     }
 
     private func turnRow(_ t: Turn) -> some View {
@@ -982,6 +1331,95 @@ struct RouteHome: View {
     }
 
     #if targetEnvironment(simulator)
+    private func say(_ ok: Bool, _ s: String) { SelfTest.say("\(ok ? "◯" : "✗") \(s)") }
+    private func until(_ s: Double, _ f: () -> Bool) async -> Bool {
+        let t = Date()
+        while -t.timeIntervalSinceNow < s { if f() { return true }; await SelfTest.nap(0.2) }
+        return f()
+    }
+    /// 規劃路線時列出封閉、避開、改回來、照走，和出發前提醒
+    private func closures(_ nap: (Double) async -> Void) async {
+        p.clear(); p.from = Place(name: "北埔", detail: "", lat: 24.6985, lon: 121.0560)
+        p.setTo(Place(name: "獅潭", detail: "苗栗縣獅潭鄉", lat: 24.5410, lon: 120.9180))
+        _ = await until(40) { !p.ways.isEmpty }
+        guard let x = p.hits.first(where: { $0.shut.road == "3" }), let r = p.result else { say(false, "規劃路線時沒列出台3線的封閉：\(p.hits.map(\.shut.title))、\(p.unsure)"); return }
+        say(p.ways[x.id]?.route != nil, "規劃路線時列出：\(x.shut.title)，\(x.shut.end)，\(p.ways[x.id]?.more ?? "")")
+        await nap(4); await SelfTest.shot("40shut")
+        // 還沒選就按開始導航：要提醒
+        let w = await p.check(r)
+        say(w?.shuts.count == 1 && w?.way?.route != nil, "還沒選就出發：跳提醒，\(w?.way?.more ?? "沒有")")
+        if var w { w.soak = Planner.Soak(inside: false, min: 8, m: 5200); w.battery = "手機電量 40%，這趟約 3 小時 10 分，可能不夠"; warn = w; await nap(2); await SelfTest.shot("41leave"); warn = nil }
+        // 避開
+        p.dodge(x); await nap(3)
+        let gap = p.result.map { r in r.line.map { Router.km($0, x.shut.at) }.min() ?? 0 } ?? 0
+        say(p.dodged.count == 1 && gap > 0.05 && !p.avoid.isEmpty && !p.hits.contains { $0.id == x.id }, String(format: "按避開：新路線離封閉處 %.0f 公尺，%@", gap * 1000, p.result.map { kmText($0.km) } ?? ""))
+        await nap(3); await SelfTest.shot("42dodge")
+        if let z = p.result { let c = await p.check(z); say(c == nil, "避開以後出發：不再提醒") }
+        // 加中繼點也要繼續避開
+        p.addVia(Place(name: "三灣", detail: "", lat: 24.6520, lon: 120.9530)); _ = await until(20) { p.result?.vias.count == 1 && !p.busy }; await nap(4)
+        let g2 = p.result.map { r in r.line.map { Router.km($0, x.shut.at) }.min() ?? 0 } ?? 0
+        say(g2 > 0.05 || p.hits.contains { $0.id == x.id }, String(format: "再加中繼點：還是避開（離封閉處 %.0f 公尺），或老實說繞不開", g2 * 1000))
+        // 改回原路、照走
+        p.via = []; p.undo(); _ = await until(30) { !p.ways.isEmpty }
+        if let y = p.hits.first(where: { $0.shut.road == "3" }), let z = p.result { p.keep(y); let c = await p.check(z); say(c == nil, "選了照原路走：出發不再問") } else { say(false, "改回原路以後沒有再列出來") }
+        // 繞不開的
+        p.clear(); p.from = Place(name: "天祥", detail: "", lat: 24.1820, lon: 121.4950); p.setTo(Place(name: "太魯閣", detail: "", lat: 24.1590, lon: 121.6220)); _ = await until(40) { !p.ways.isEmpty }
+        say(p.hits.contains { $0.shut.road == "8" } && p.ways.values.contains { $0.route == nil && $0.more.contains("沒有別的路") }, "台8線夜間封閉：\(p.ways.values.map(\.more).joined(separator: "、"))")
+        await nap(4); await SelfTest.shot("43only")
+        // 查不到的時候要說出來
+        Roads.stub = { nil }; Rain.stub = { nil }; Roads.shared.forget(); Rain.shared.forget()
+        p.clear(); p.setTo(Place(name: "獅潭", detail: "", lat: 24.5410, lon: 120.9180)); _ = await until(40) { !p.unsure.isEmpty }
+        say(p.unsure.contains("查不到省道封閉") && p.unsure.contains("收不到雷達圖"), "查不到的時候：寫「\(p.unsure)」")
+        Roads.stub = { SelfTest.sample() }; Rain.stub = { [] }; Roads.shared.forget(); Rain.shared.forget(); p.clear()
+        await nap(1)
+    }
+
+    /// 導航中改路線：帶入目前的、改了又反悔、換目的地、載入行程。儀表上的導航不能斷、不能再問同意
+    private func change(_ nap: (Double) async -> Void) async {
+        let m = FakeMeter.shared
+        func pl(_ n: String, _ a: Double, _ b: Double) -> Place { Place(name: n, detail: "", lat: a, lon: b) }
+        func covered() -> Bool { UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow?.rootViewController?.presentedViewController }.first != nil }
+        let west = pl("西門", 25.0421, 121.5081), park = pl("大安森林公園", 25.0297, 121.5363), tall = pl("台北101", 25.0338, 121.5645)
+        m.meter = nav.meter; m.answers = []; m.key = true; m.plugged = true; m.delay = 1
+        p.clear(); p.from = nil; p.via = [west]; p.setTo(pl("松山機場", 25.0631, 121.5519))
+        guard await until(60, { p.result != nil }), let r = p.result else { say(false, "改路線測試：算不出路線"); return }
+        SelfTest.feeding = true
+        let at0 = r.line[0]
+        let feeder = Task { while !Task.isCancelled { nav.got(Fix(at: at0, acc: 6, speed: 0, course: nil, time: Date().timeIntervalSinceReferenceDate)); await SelfTest.nap(1) } }
+        begin(r, sim: false)
+        guard await until(40, { nav.meter.phase == .running && nav.meter.navCount > 4 }) else { say(false, "改路線測試：沒有開始導航"); feeder.cancel(); return }
+        await nap(2)
+        let asks = m.asks, bare = m.bare, over = covered()
+        // 打開、加一個中繼點、反悔
+        nav.edit(true); await nap(3)
+        say(over && !covered() && !hidden && editing && p.to?.name == "松山機場" && p.via.map(\.name) == ["西門"] && p.from == nil, "導航中按改路線：回到選路線那頁，帶入\(p.via.map(\.name).joined(separator: "、"))、\(p.to?.name ?? "")")
+        _ = await until(20) { p.result != nil }; await nap(3); await SelfTest.shot("44change")
+        p.addVia(park); _ = await until(20) { p.result?.vias.count == 2 }
+        let two = p.result?.vias.count == 2, navs = m.navs
+        await nap(3); let alive = m.navs > navs + 2
+        nav.edit(false); await nap(3)
+        say(two && alive && covered() && hidden && nav.todo.map(\.name) == ["西門"] && p.via.map(\.name) == ["西門"] && m.asks == asks, "加了中繼點又按「回到導航」：全部還原，改的時候儀表一直有更新")
+        // 換目的地
+        nav.edit(true); await nap(2); p.via = []; p.setTo(tall); _ = await until(20) { p.result != nil }; await nap(1)
+        let old = nav.road; apply(); _ = await until(15) { nav.road !== old && !nav.editing }; await nap(3)
+        let end = nav.road.map { Router.km($0.point($0.total), tall.at) } ?? 9
+        say(nav.goal?.name == "台北101" && nav.todo.isEmpty && end < 0.3 && covered() && m.asks == asks && nav.meter.phase == .running, String(format: "換目的地：新路線的終點離台北101 %.0f 公尺，儀表沒有斷、沒有再問同意（問過 %d 次）", end * 1000, m.asks))
+        // 載入存好的行程
+        p.trips = [Trip(name: "測試", stops: [park, west, pl("北門", 25.0471, 121.5113)])]
+        nav.edit(true); await nap(2); p.load(p.trips[0], from: 0); _ = await until(20) { p.result?.vias.count == 2 }; await nap(1)
+        let o2 = nav.road; apply(); _ = await until(15) { nav.road !== o2 && !nav.editing }; await nap(4)
+        say(nav.goal?.name == "北門" && nav.todo.map(\.name) == ["大安森林公園", "西門"] && nav.road?.vias.count == 2 && m.asks == asks && m.bare == bare, "改成存好的行程：\(nav.todo.map(\.name).joined(separator: "、"))、\(nav.goal?.name ?? "")，沒有跑出原廠畫面")
+        await SelfTest.shot("45after")
+        // 連改兩次，第一次還沒算完就又改
+        nav.change(tall, [], skipped: 0, avoid: []); nav.change(park, [], skipped: 0, avoid: []); await nap(4)
+        let e2 = nav.road.map { Router.km($0.point($0.total), park.at) } ?? 9
+        say(nav.goal?.name == "大安森林公園" && e2 < 0.8, String(format: "連改兩次：照最後一次的（終點離大安森林公園 %.0f 公尺）", e2 * 1000))
+        // 結束以後
+        nav.stop(); feeder.cancel(); _ = await until(30) { nav.meter.phase == .idle && !nav.meter.paging }; await nap(2)
+        say(p.to?.name == "北門" || p.to?.name == "大安森林公園", "結束以後，選路線那頁是改過的目的地：\(p.to?.name ?? "沒有")")
+        SelfTest.feeding = false; p.trips = []; p.clear(); m.report("改路線"); await nap(1)
+    }
+
     /// 走過每個畫面，每張等 GitHub 拍完截圖再換下一張
     private func simulate() async {
         if SelfTest.env["NT_FAKE"] != nil {      // 按鈕測試：接上假儀表，其他照平常
@@ -991,6 +1429,7 @@ struct RouteHome: View {
             if let o = SelfTest.env["NT_OUT"] { Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in try? Data([1]).write(to: URL(fileURLWithPath: o + "/beat")) } }
         }
         guard SelfTest.env["NT_DIR"] != nil else { return }
+        Roads.stub = { SelfTest.sample() }; Rain.stub = { [] }      // 不上網：路況用存好的真實內容，預設沒有雨
         func nap(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1e9)) }
         SelfTest.say(String(format: "啟動到畫面出現 %.1f 秒，其中開圖檔 %d 毫秒", SelfTest.sinceStart(), d.loadMs))
         let t0 = Date()
@@ -1055,6 +1494,9 @@ struct RouteHome: View {
         }
         if part("via") { SelfTest.viaRoutes() }
         if part("plan") { await SelfTest.plans(p); p.trips = []; p.clear() }
+        if part("roads") { await SelfTest.roads(); await closures(nap) }
+        if part("rain") { await SelfTest.rain(nav) }
+        if part("change") { await change(nap) }
         if part("pic") { await SelfTest.pictures() }
         if part("follow") { SelfTest.follow() }
         if part("drive") { await SelfTest.drive(nav) }

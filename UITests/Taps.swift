@@ -85,6 +85,14 @@ final class Taps: XCTestCase {
         let b = a.buttons.matching(NSPredicate(format: "label CONTAINS %@ OR label CONTAINS %@", "期間", "While Using")).firstMatch
         say("系統問：\(a.label.prefix(60))"); if b.exists { b.tap() } else { a.buttons.element(boundBy: 0).tap() }
     }
+    /// 出發前提醒：真的網路上剛好有封閉、下雨才會跳出來，照原路出發
+    func leave() {
+        for _ in 0..<15 {
+            if app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "儀表導航中")).firstMatch.exists { return }
+            for s in ["照原路出發", "出發"] where app.buttons[s].exists { shot("出發前提醒"); tap(s, app.buttons[s]); return }
+            sleep(1)
+        }
+    }
     func test1Trip() {
         start()
         let sb = XCUIApplication(bundleIdentifier: "com.apple.springboard")
@@ -122,8 +130,13 @@ final class Taps: XCTestCase {
         tap("從頭開始"); check(has("開始導航", 60), "從行程算好路線")
         check(app.buttons.matching(identifier: "刪除中繼點").count == 3, "行程帶回 3 個中繼點")
         // 導航
-        tap("開始導航"); check(has("儀表導航中", 60), "儀表導航中"); shot("導航")
+        tap("開始導航"); leave(); check(has("儀表導航中", 60), "儀表導航中"); shot("導航")
         tap("跳過"); tap("跳過這個中繼點"); sleep(4); check(has("儀表導航中", 20), "跳過中繼點以後還在導航"); shot("跳過後")
+        // 導航中改路線：看一看就回去；再來一次，加一個中繼點
+        tap("改路線"); check(button("回到導航").waitForExistence(timeout: 20), "導航中按改路線：回到選路線那頁"); check(button("改走這條").waitForExistence(timeout: 60), "按鈕變成「改走這條」"); shot("改路線")
+        tap("回到導航"); check(has("儀表導航中", 30), "沒有改，回到導航")
+        tap("改路線"); check(button("再加").waitForExistence(timeout: 60), "帶入剩下的中繼點"); tap("再加"); search("苗栗車站", "苗栗"); check(button("改走這條").waitForExistence(timeout: 60), "加了一個中繼點，路線算好"); shot("改好")
+        tap("改走這條"); check(has("儀表導航中", 30), "改走新的路線，儀表還在導航"); sleep(3); shot("改路線後")
         tap("結束導航"); sleep(1); shot("問要不要結束")
         let ends = app.buttons.matching(NSPredicate(format: "label == %@", "結束導航")); tap("確定結束導航", ends.element(boundBy: max(0, ends.count - 1)))
         sleep(8); shot("結束後")
@@ -157,7 +170,7 @@ final class Taps: XCTestCase {
         if app.buttons["清除"].exists { app.buttons["清除"].tap() }
         tap("選目的地", app.buttons.matching(identifier: "選目的地").allElementsBoundByIndex.last); search("輔仁大學", "輔仁大學")
         check(has("開始導航", 60), "路線算好")
-        tap("開始導航"); check(has("儀表導航中", 60), "儀表導航中")
+        tap("開始導航"); leave(); check(has("儀表導航中", 60), "儀表導航中")
         FileManager.default.createFile(atPath: out + "/go", contents: nil)      // 外面的腳本開始餵定位
         let t = Date()
         // 騎到一半回主畫面（像鎖螢幕放口袋），1 分半後再打開
