@@ -8,7 +8,7 @@ m['include_pedestrian'] = m['include_bicycle'] = False; m['data_processing']['us
 for k in ('admin', 'timezone', 'landmarks', 'transit_dir'): m.pop(k, None)
 sl = cfg['service_limits']; sl['trace'].update(max_distance=2000000.0, max_shape=400000); sl['motorcycle'].update(max_distance=2000000.0)
 # 原本的上限在長途中段只看大路：宜蘭到台東會繞過武嶺和西部，639 公里；放寬以後 297。App 的 Resources/valhalla.json 也是這樣寫
-sl['max_exclude_locations'] = 1000; sl['max_distance_disable_hierarchy_culling'] = 60000
+sl['max_exclude_locations'] = 1000
 for k in ('unidirectional_astar', 'bidirectional_astar'):
     cfg['thor'][k]['hierarchy_limits'] = {'max_up_transitions': {'1': 4000, '2': 1000}, 'expand_within_distance': {'0': 1e8, '1': 50000, '2': 20000}}
     sl['hierarchy_limits'][k] = {'max_allowed_up_transitions': {'1': 4000, '2': 1000}, 'max_expand_within_distance': {'0': 1e8, '1': 50000, '2': 20000}}

@@ -1111,6 +1111,23 @@ enum SelfTest {
             let r = try? Router.shared.route(a, b)
             check((r?.km ?? 999) < most, "\(n)：\(r.map { "\(kmText($0.km))、\(minText($0.minutes))、\($0.turnCount) 個彎，算了 \($0.ms) 毫秒" } ?? "算不出來")")
         }
+        // 算路線會不會突然吃很多記憶體：很多中繼點、到不了的地方、騎車中隨便一個方向重算（12/28 有一版瞬間多吃 300 MB）
+        var z = Rnd(), high = mem()
+        let spots: [(Double, Double)] = [(25.0777, 121.3917), (25.0640, 121.1960), (24.9890, 121.0130), (24.8770, 121.0540), (24.8045, 120.9655), (24.7640, 120.9110), (24.6125, 120.7865), (24.4890, 120.6780), (24.3455, 120.6235), (24.2690, 120.5600), (24.0785, 120.5490), (24.0570, 120.4320)]
+        let m0 = high, t9 = Date(), stops = spots.map { Place(name: "點", detail: "", lat: $0.0, lon: $0.1) }
+        let watch = Task.detached { () -> Int in      // 每 5 毫秒看一次，抓得到瞬間的高點
+            var top = 0
+            while !Task.isCancelled { top = max(top, mem()); usleep(5000) }
+            return top
+        }
+        for i in 0..<3 { _ = try? Router.shared.route(at(25.036, 121.45 + Double(i) * 0.002), at(23.7080, 120.4320), via: stops) }
+        _ = try? Router.shared.route(at(25.0478, 121.5170), at(22.6600, 121.4900))
+        for i in 0..<60 {
+            let a = at(24.95 + 0.15 * z.next(), 121.35 + 0.25 * z.next()), b = i % 3 == 0 ? at(24.80 + 0.2 * z.next(), 121.0 + 0.3 * z.next()) : at(24.95 + 0.15 * z.next(), 121.35 + 0.25 * z.next())
+            _ = try? Router.shared.again(a, b, heading: 360 * z.next(), speed: 12, strays: i % 4, via: [])
+        }
+        watch.cancel(); high = max(high, await watch.value)
+        check(high - m0 < 170 && mem() - m0 < 90, String(format: "算 3 次 12 個中繼點、1 次到不了、60 次隨機方向重算：記憶體 %d MB，瞬間最高 %d，算完 %d，共 %.1f 秒", m0, high, mem(), -t9.timeIntervalSinceNow))
         // 真的上網抓一次（GitHub 的機器在國外，連不到不算錯）
         let old = Roads.stub, wet = Rain.stub
         Roads.stub = nil; Rain.stub = nil; Roads.shared.forget(); Rain.shared.forget()

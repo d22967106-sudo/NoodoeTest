@@ -36,8 +36,6 @@ final class Router: @unchecked Sendable {
     private var v: Valhalla?
     private let lock = NSLock()
     private static let options: [String: Any] = ["motorcycle": ["top_speed": 80, "use_ferry": 0.1, "use_tracks": 0, "use_trails": 0, "use_living_streets": 0.1, "use_tolls": 0]]
-    /// 找路用的：直線 60 公里內每條小路都找（上限寫在 valhalla.json），更遠的在中段只找大一點的路。只能給 route，給 trace_attributes 引擎會當掉
-    private static let find: [String: Any] = ["motorcycle": (options["motorcycle"] as? [String: Any] ?? [:]).merging(["disable_hierarchy_pruning": true]) { _, b in b }]
 
     /// 中繼點之間的每一段記著：走錯重算時，後面沒變的直接拿來用，中繼點再多也不會變慢
     private var memo: [String: (Resp.Trip, [CLLocationCoordinate2D])] = [:]
@@ -47,18 +45,28 @@ final class Router: @unchecked Sendable {
     private func engine() throws -> Valhalla {
         lock.lock(); defer { lock.unlock() }
         if let v { return v }
-        let x = try make("valhalla.json", nil)
+        let x = try make("valhalla.json", wide: false)
         v = x
         return x
     }
-    /// far＝每條小路都找的上限改成幾公尺
-    private func make(_ name: String, _ far: Double?) throws -> Valhalla {
+    /// 長途中段要找多細，寫在 valhalla.json 的 hierarchy_limits。引擎原本的值只看大路：宜蘭到台東會繞武嶺和西部，639 公里；放寬以後 297。
+    /// 不要用 disable_hierarchy_pruning 全部都找：避開迴轉那種第一次找不到路的，會找遍全台灣，瞬間多吃 300 MB（12/28 量到）；給 trace_attributes 還會當掉
+    private func make(_ name: String, wide: Bool) throws -> Valhalla {
         guard let u = Bundle.main.url(forResource: "valhalla", withExtension: "json"),
               var j = try JSONSerialization.jsonObject(with: Data(contentsOf: u)) as? [String: Any],
               var m = j["mjolnir"] as? [String: Any] else { throw Err("App 裡的設定檔讀不到") }
         m["tile_extract"] = MapData.tar.path
         j["mjolnir"] = m
-        if let far, var l = j["service_limits"] as? [String: Any] { l["max_distance_disable_hierarchy_culling"] = far; j["service_limits"] = l }
+        if wide, var l = j["service_limits"] as? [String: Any], var h = l["hierarchy_limits"] as? [String: Any], var t = j["thor"] as? [String: Any] {
+            let far: [String: Any] = ["0": 100_000_000.0, "1": 100_000, "2": 50_000], up: [String: Any] = ["1": 20_000, "2": 5_000]
+            for k in ["unidirectional_astar", "bidirectional_astar"] {
+                h[k] = ["max_allowed_up_transitions": up, "max_expand_within_distance": far]
+                var a = t[k] as? [String: Any] ?? [:]
+                a["hierarchy_limits"] = ["max_up_transitions": up, "expand_within_distance": far]
+                t[k] = a
+            }
+            l["hierarchy_limits"] = h; j["service_limits"] = l; j["thor"] = t
+        }
         let c = MapData.dir.appendingPathComponent(name)
         try JSONSerialization.data(withJSONObject: j, options: [.withoutEscapingSlashes]).write(to: c, options: .atomic)
         return try Valhalla(configPath: c.path)
@@ -84,13 +92,13 @@ final class Router: @unchecked Sendable {
         if let h { from["heading"] = (Int(h.rounded()) + 720) % 360; from["heading_tolerance"] = 60 }   // 騎車中重算：順著車頭方向
         var rq: [String: Any] = [
             "locations": [from, ["lat": b.latitude, "lon": b.longitude, "radius": reach]],
-            "costing": "motorcycle", "costing_options": Self.find, "directions_type": "maneuvers", "units": "kilometers", "roundabout_exits": true]
+            "costing": "motorcycle", "costing_options": Self.options, "directions_type": "maneuvers", "units": "kilometers", "roundabout_exits": true]
         let d = Self.km(a, b), mid = CLLocationCoordinate2D(latitude: (a.latitude + b.latitude) / 2, longitude: (a.longitude + b.longitude) / 2)
         let no = avoid.filter { Self.km($0, mid) < d / 2 + 40 }.prefix(900)      // 離這一段很遠的不用給
         if !no.isEmpty { rq["exclude_locations"] = no.map { ["lat": $0.latitude, "lon": $0.longitude] } }
         let raw: String
-        // 避開封閉的長途：平常的設定在中段不看小路，連旁邊 175 公尺的便道都會漏掉，變成多繞 20 幾公里。另外開一個全部都找的，用完就丟，把多用的 60 多 MB 還回去
-        do { raw = try (wide && d > 60 ? make("wide.json", 3_000_000) : engine()).route(rawRequest: try json(rq)) } catch let e as Err { throw e } catch {
+        // 避開封閉的長途：另外開一個找得更細的，才不會漏掉旁邊的便道；用完就丟，把多用的記憶體還回去
+        do { raw = try (wide && d > 40 ? make("wide.json", wide: true) : engine()).route(rawRequest: try json(rq)) } catch let e as Err { throw e } catch {
             let s = String(describing: error)
             if s.contains("442") || s.contains("No path") { throw Err("找不到機車可以騎的路線") }
             if s.contains("171") || s.contains("No suitable edges") { throw Err("起點或終點附近沒有機車可以騎的路") }
