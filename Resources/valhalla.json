@@ -122,26 +122,26 @@
    "alternative_iterations_delta": 100000,
    "hierarchy_limits": {
     "max_up_transitions": {
-     "1": 400,
-     "2": 100
+     "1": 4000,
+     "2": 1000
     },
     "expand_within_distance": {
      "0": 100000000.0,
-     "1": 20000,
-     "2": 5000
+     "1": 50000,
+     "2": 20000
     }
    }
   },
   "unidirectional_astar": {
    "hierarchy_limits": {
     "max_up_transitions": {
-     "1": 400,
-     "2": 100
+     "1": 4000,
+     "2": 1000
     },
     "expand_within_distance": {
      "0": 100000000.0,
-     "1": 100000,
-     "2": 5000
+     "1": 50000,
+     "2": 20000
     }
    }
   }
@@ -318,7 +318,7 @@
    "max_distance": 200000.0,
    "max_locations": 5
   },
-  "max_exclude_locations": 50,
+  "max_exclude_locations": 1000,
   "max_reachability": 100,
   "max_radius": 200,
   "max_timedep_distance": 500000,
@@ -328,7 +328,7 @@
   "max_exclude_polygons_vertices": 100,
   "min_linear_cost_factor": 1,
   "max_linear_cost_edges": 50000,
-  "max_distance_disable_hierarchy_culling": 0,
+  "max_distance_disable_hierarchy_culling": 60000,
   "hierarchy_limits": {
    "allow_modification": false,
    "costmatrix": {
@@ -344,24 +344,24 @@
    },
    "unidirectional_astar": {
     "max_allowed_up_transitions": {
-     "1": 400,
-     "2": 100
+     "1": 4000,
+     "2": 1000
     },
     "max_expand_within_distance": {
      "0": 100000000.0,
-     "1": 100000,
-     "2": 5000
+     "1": 50000,
+     "2": 20000
     }
    },
    "bidirectional_astar": {
     "max_allowed_up_transitions": {
-     "1": 400,
-     "2": 100
+     "1": 4000,
+     "2": 1000
     },
     "max_expand_within_distance": {
      "0": 100000000.0,
-     "1": 20000,
-     "2": 5000
+     "1": 50000,
+     "2": 20000
     }
    }
   },

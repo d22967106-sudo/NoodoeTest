@@ -151,7 +151,9 @@ final class Taps: XCTestCase {
         if seg.waitForExistence(timeout: 5) { seg.tap(); sleep(3); shot("日期換排法"); app.segmentedControls.buttons["12/26"].tap() } else { check(false, "找不到日期的排法") }
         tap("換一張新的"); sleep(3); check(button("換一張新的").waitForExistence(timeout: 60), "換一張新的")
         app.swipeUp(); tap("從儀表拿掉這一頁"); sleep(1); tap("拿掉", app.buttons["拿掉"]); check(button("裝進儀表").waitForExistence(timeout: 30), "從儀表拿掉")
-        tap("裝進儀表"); check(button("換一張新的").waitForExistence(timeout: 90), "再裝一次"); app.swipeDown(); tap("關閉"); sleep(1); shot("時鐘頁卡片")
+        tap("裝進儀表"); check(button("換一張新的").waitForExistence(timeout: 90), "再裝一次")
+        if button("關閉").exists, !button("關閉").isHittable { app.swipeDown(); sleep(1) }      // 已經在最上面時，往下滑會直接把這頁收掉
+        if button("關閉").exists { tap("關閉") }; sleep(1); shot("時鐘頁卡片")
         tap("路線", app.tabBars.buttons["路線"]); sleep(1)
         let gear = app.buttons.matching(NSPredicate(format: "identifier CONTAINS %@ OR label CONTAINS %@", "gearshape", "設定")).firstMatch
         tap("齒輪", gear); check(has("NoodoeTest", 5) || has("版本", 5), "設定頁有版本"); shot("設定"); tap("完成", app.buttons["完成"])

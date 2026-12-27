@@ -197,7 +197,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         news = nil
         Roads.shared.passed.insert(x.id)
         meter.log("🚧 \(x.shut.title)：\(around ? "避開" : "照原路走")")
-        if around { shun = Array((shun + x.cut).suffix(40)); renew() }
+        if around { shun = Array((shun + x.cut).suffix(600)); renew() }
     }
     /// 下一個中繼點。路線算好以後 todo 只會從前面減少，所以從後面數
     private func nextVia(_ t: Track) -> (place: Place, s: Double)? { todo.isEmpty || todo.count > t.vias.count ? nil : t.vias[t.vias.count - todo.count] }

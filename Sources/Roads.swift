@@ -1,6 +1,6 @@
 // 省道的封閉和管制：警廣即時路況（政府資料開放授權條款第 1 版，不用金鑰，約 450 KB）。
 // 內容是自由文字，封閉時段也寫在字裡，所以只挑出來、把原文給車主看，讓他自己選避開或照走。
-// 判斷規則先在電腦上用 12/28 的真實內容試過（map/pbs.json 是挑出來的樣本，SelfTest 會再跑一次）
+// 判斷規則先在電腦上用 12/28 的真實內容試過（map/pbs.json 是挑出來的樣本，SelfTest 會再跑一次）。在哪裡：照省道里程牌，見 Posts
 import Foundation
 import CoreLocation
 
@@ -25,6 +25,54 @@ enum Rx {
     }
 }
 
+/// 省道里程牌：省道上一個點大約是幾公里（公路局「省道里程坐標」，Resources/posts.txt 由 map/posts.py 產生）
+enum Posts {
+    private struct P { let k: Double, la: Double, lo: Double }
+    private static let book: [String: [P]] = {
+        guard let u = Bundle.main.url(forResource: "posts", withExtension: "txt"), let t = try? String(contentsOf: u, encoding: .utf8) else { return [:] }
+        var o: [String: [P]] = [:]
+        for l in t.split(separator: "\n") {
+            let w = l.split(separator: " ")
+            guard let road = w.first else { continue }
+            var q: [P] = [], k = 0, la = 0, lo = 0
+            for x in w.dropFirst() {
+                let v = x.split(separator: ",").compactMap { Int($0) }
+                guard v.count == 3 else { continue }
+                k += v[0]; la += v[1]; lo += v[2]
+                q.append(P(k: Double(k) / 100, la: Double(la) / 1e5, lo: Double(lo) / 1e5))
+            }
+            o[String(road)] = q
+        }
+        return o
+    }()
+    static func has(_ road: String) -> Bool { book[road] != nil }
+    /// 離牌子的連線超過 600 公尺就不算（抽查 9 條省道，路上的點最遠 431 公尺）
+    static func km(_ road: String, _ p: CLLocationCoordinate2D) -> Double? {
+        guard let l = book[road], l.count > 1 else { return nil }
+        let kx = 111320 * cos(p.latitude * .pi / 180), ky = 110570.0
+        var best = 600.0, at: Double?
+        for i in 1..<l.count {
+            let a = l[i - 1], b = l[i]
+            if b.k - a.k > 3 { continue }      // 中間斷掉
+            let ax = (a.lo - p.longitude) * kx, ay = (a.la - p.latitude) * ky
+            if abs(ax) + abs(ay) > 9000 { continue }
+            let dx = (b.lo - a.lo) * kx, dy = (b.la - a.la) * ky, q = dx * dx + dy * dy
+            let t = q == 0 ? 0 : max(0, min(1, -(ax * dx + ay * dy) / q)), d = hypot(ax + t * dx, ay + t * dy)
+            if d < best { best = d; at = a.k + (b.k - a.k) * t }
+        }
+        return at
+    }
+}
+
+/// 名字對到過的橋、隧道。避開以後的新路線不會再經過它，要記得是哪一座，才知道有沒有真的避開
+private enum Spots {
+    struct One { let names: Set<String>, lo: Double, hi: Double }
+    private static let lock = NSLock()
+    private static var book: [String: One] = [:]
+    static func get(_ id: String) -> One? { lock.lock(); defer { lock.unlock() }; return book[id] }
+    static func put(_ id: String, _ x: One) { lock.lock(); book[id] = x; lock.unlock() }
+}
+
 /// 一處封閉或管制
 struct Shut: Identifiable, Sendable, Equatable {
     let road: String                    // 「3」「14甲」，和離線圖檔裡的路名一樣
@@ -46,8 +94,17 @@ struct Shut: Identifiable, Sendable, Equatable {
     /// 到什麼時候
     var end: String {
         guard let until else { return "沒寫到什麼時候" }
-        let c = Calendar(identifier: .gregorian), y = c.component(.year, from: until)
+        let c = Self.cal, y = c.component(.year, from: until)
         return "到 " + (y == c.component(.year, from: Date()) ? "" : "\(y) 年 ") + "\(c.component(.month, from: until)) 月 \(c.component(.day, from: until)) 日"
+    }
+
+    /// 在里程牌的幾公里到幾公里，前後多抓 0.6：文字寫的公里數和牌子，抽查 4 座橋、隧道最多差 0.45。警廣的座標落在別的地方（差 1 公里以上）的話，那裡也算
+    func zones(_ more: Double = 0.6) -> [(lo: Double, hi: Double)] {
+        guard let a, Posts.has(road) else { return [] }
+        let w = max(0, (b ?? a) - a)
+        var z = [(lo: a - more, hi: a + w + more)]
+        if let c = Posts.km(road, at), abs(c - a) > 1 { z.append((lo: c - more, hi: c + w + more)) }
+        return z
     }
 
     // MARK: 判斷文字
@@ -134,9 +191,9 @@ struct Shut: Identifiable, Sendable, Equatable {
     }
 }
 
-/// 路線上碰到的一處。s＝在路線的第幾公尺；sure＝路名也對得上；cut＝要避開的話，告訴路線引擎哪些點不能走
+/// 路線上碰到的一處。s＝在路線的第幾公尺；sure＝一定會經過（不然是「可能」）；exact＝知道是哪座橋、隧道；mark＝地圖上標的位置；cut＝要避開的話，告訴路線引擎哪些點不能走
 struct Hit: Identifiable, Sendable {
-    let shut: Shut, s: Double, sure: Bool, cut: [CLLocationCoordinate2D]
+    let shut: Shut, s: Double, sure: Bool, exact: Bool, mark: CLLocationCoordinate2D, cut: [CLLocationCoordinate2D]
     var id: String { shut.id }
 }
 
@@ -213,49 +270,73 @@ struct Hit: Identifiable, Sendable {
         }
     }
 
-    /// 路線會碰到哪些。離路線 35 公尺內就算（抽查過 60 筆，座標離路 中位 4、九成 18 公尺）；封一長段的，從另一頭進去座標會很遠，改看有沒有走同一條省道
+    /// 路線會碰到哪些。位置照官方里程牌算，不能只看警廣給的座標：座標常往前偏 0.2 到 1.2 公里（員林一橋偏 820 公尺），
+    /// 照座標避開會在錯的地方繞一下，又騎回封閉的那座橋。路線在同一條省道上、公里數碰得到封閉那段的每一小段，都不能走
     nonisolated static func hits(_ line: [CLLocationCoordinate2D], _ names: [(a: Int, b: Int, names: [String])], _ all: [Shut]) -> [Hit] {
         guard line.count > 1, !all.isEmpty else { return [] }
         var s = [0.0]
         s.reserveCapacity(line.count)
         for i in 1..<line.count { s.append(s[i - 1] + Router.km(line[i - 1], line[i]) * 1000) }
-        func at(_ v: Double) -> CLLocationCoordinate2D {
-            var a = 0, b = s.count - 1
-            while a < b - 1 { let m = (a + b) / 2; if s[m] <= v { a = m } else { b = m } }
-            let w = s[a + 1] - s[a], k = w > 0 ? min(1, max(0, (v - s[a]) / w)) : 0
-            return .init(latitude: line[a].latitude + (line[a + 1].latitude - line[a].latitude) * k, longitude: line[a].longitude + (line[a + 1].longitude - line[a].longitude) * k)
+        struct Bit { let a: Int, b: Int, mid: CLLocationCoordinate2D, names: [String], lo: Double, hi: Double }      // lo > hi＝不知道幾公里
+        func half(_ a: Int, _ b: Int) -> CLLocationCoordinate2D {      // 這一小段的正中間：避開時路線引擎才不會認成旁邊的路口
+            let v = (s[a] + s[b]) / 2
+            var i = a
+            while i < b - 1, s[i + 1] <= v { i += 1 }
+            let w = s[i + 1] - s[i], k = w > 0 ? min(1, max(0, (v - s[i]) / w)) : 0
+            return .init(latitude: line[i].latitude + (line[i + 1].latitude - line[i].latitude) * k, longitude: line[i].longitude + (line[i + 1].longitude - line[i].longitude) * k)
         }
+        var seen: [String: [Bit]] = [:]
+        func bits(_ road: String) -> [Bit] {
+            if let x = seen[road] { return x }
+            var o: [Bit] = []
+            for e in names where e.a < e.b && e.b < s.count && e.names.contains(road) {
+                let m = half(e.a, e.b), k = [line[e.a], m, line[e.b]].compactMap { Posts.km(road, $0) }
+                o.append(Bit(a: e.a, b: e.b, mid: m, names: e.names, lo: k.min() ?? 1, hi: k.max() ?? 0))
+            }
+            seen[road] = o
+            return o
+        }
+        func over(_ e: Bit, _ z: [(lo: Double, hi: Double)]) -> Bool { z.contains { min(e.hi, $0.hi) - max(e.lo, $0.lo) > 0.02 } }
         var out: [Hit] = []
         for x in all {
-            let kx = 111320 * cos(x.lat * .pi / 180), ky = 110570.0
-            var best = (d: 1e9, s: 0.0)
-            for i in 0..<(line.count - 1) {
-                let ax = (line[i].longitude - x.lon) * kx, ay = (line[i].latitude - x.lat) * ky
-                if abs(ax) + abs(ay) > best.d * 1.5 + 3000 { continue }
-                let dx = (line[i + 1].longitude - line[i].longitude) * kx, dy = (line[i + 1].latitude - line[i].latitude) * ky, q = dx * dx + dy * dy
-                let t = q == 0 ? 0 : max(0, min(1, -(ax * dx + ay * dy) / q)), d = hypot(ax + t * dx, ay + t * dy)
-                if d < best.d { best = (d, s[i] + t * (s[i + 1] - s[i])) }
+            let mine = bits(x.road), z = x.zones(), span = max(0, (x.b ?? 0) - (x.a ?? 0))
+            func same(_ e: Bit) -> [String] { e.names.filter { $0.count > 2 && ($0.hasSuffix("橋") || $0.hasSuffix("隧道")) && x.text.contains($0) } }
+            if !z.isEmpty, span <= 1.5, Spots.get(x.id) == nil {      // 文字裡寫的橋或隧道剛好在路線上：位置就確定了，只避開那一座，不用多繞
+                let m = mine.filter { over($0, x.zones(1.6)) && !same($0).isEmpty }
+                if let lo = m.map(\.lo).min(), let hi = m.map(\.hi).max() { Spots.put(x.id, .init(names: Set(m.flatMap(same)), lo: lo, hi: hi)) }
             }
-            let span = ((x.b ?? 0) - (x.a ?? 0)) * 1000
-            let mine = names.filter { $0.names.contains(x.road) && $0.b < s.count }.map { (s[$0.a], s[$0.b]) }
-            var here = best.s, sure = false
-            if best.d <= 35 { sure = mine.contains { $0.0 - 300 < here && here < $0.1 + 300 } } else if span >= 300 {
-                var top = span * 1.05 + 300, found = false
-                for m in mine {
-                    let c = (m.0 + m.1) / 2, d = Router.km(at(c), x.at) * 1000
-                    if d <= top { top = d; here = c; found = true }
+            let spot = Spots.get(x.id)
+            var part: [Bit], sure = false
+            if let spot {
+                part = mine.filter { e in !spot.names.isDisjoint(with: e.names) || (spot.names.count > 1 && (e.lo + e.hi) / 2 > spot.lo && (e.lo + e.hi) / 2 < spot.hi) }
+                sure = true
+            } else if !z.isEmpty {
+                part = mine.filter { over($0, z) }
+                let core = x.zones(x.level == 1 ? 0.3 : 0.1)
+                sure = part.contains { over($0, core) }
+            } else { part = mine.filter { Router.km($0.mid, x.at) <= 1 + span } }
+            if part.isEmpty {      // 圖上的路沒有寫這個省道編號：座標剛好在路線上才算
+                guard spot == nil, x.level == 2 else { continue }
+                var best = (d: 1e9, i: 0, t: 0.0)
+                let kx = 111320 * cos(x.lat * .pi / 180), ky = 110570.0
+                for i in 0..<(line.count - 1) {
+                    let ax = (line[i].longitude - x.lon) * kx, ay = (line[i].latitude - x.lat) * ky
+                    if abs(ax) + abs(ay) > best.d * 1.5 + 3000 { continue }
+                    let dx = (line[i + 1].longitude - line[i].longitude) * kx, dy = (line[i + 1].latitude - line[i].latitude) * ky, q = dx * dx + dy * dy
+                    let t = q == 0 ? 0 : max(0, min(1, -(ax * dx + ay * dy) / q)), d = hypot(ax + t * dx, ay + t * dy)
+                    if d < best.d { best = (d, i, t) }
                 }
-                if !found { continue }
-            } else { continue }
-            if x.level == 1, !sure { continue }
-            var cut = [here]
-            if span > 500 {      // 封一長段：座標只有一頭，不知道往哪個方向，兩邊都照這條省道取點
-                let z = mine.filter { $0.1 > here - span && $0.0 < here + span }.map { (max($0.0, here - span), min($0.1, here + span)) }
-                let step = max(250, z.reduce(0) { $0 + $1.1 - $1.0 } / 40)
-                var left = 0.0
-                for (a, b) in z { var v = a + left; while v <= b { cut.append(v); v += step }; left = v - b }
+                guard best.d <= 20, !mine.contains(where: { $0.a <= best.i && best.i < $0.b }) else { continue }
+                let i = best.i, p = CLLocationCoordinate2D(latitude: line[i].latitude + (line[i + 1].latitude - line[i].latitude) * best.t, longitude: line[i].longitude + (line[i + 1].longitude - line[i].longitude) * best.t)
+                out.append(Hit(shut: x, s: s[i] + (s[i + 1] - s[i]) * best.t, sure: false, exact: false, mark: p, cut: [p]))
+                continue
             }
-            out.append(Hit(shut: x, s: here, sure: sure, cut: cut.prefix(40).map(at)))
+            if x.level == 1, !sure { continue }
+            // 標在最像的地方：公里數離文字寫的最近的那一小段
+            let lo = spot?.lo ?? x.a ?? 0, hi = spot?.hi ?? (x.a ?? 0) + span
+            func off(_ e: Bit) -> Double { max(0, max(lo - e.hi, e.lo - hi)) }
+            let m = part.min { off($0) < off($1) } ?? part[0]
+            out.append(Hit(shut: x, s: s[m.a], sure: sure, exact: spot != nil, mark: m.mid, cut: part.map(\.mid)))
         }
         return out.sorted { $0.s < $1.s }
     }

@@ -3,6 +3,7 @@
 2. 30 公尺內「左轉又右轉」回到同一條路（快慢車道互換）併成直走；15 公尺內連兩個彎併成一個"""
 import math
 OPT = {'motorcycle': {'top_speed': 80, 'use_ferry': 0.1, 'use_tracks': 0, 'use_trails': 0, 'use_living_streets': 0.1, 'use_tolls': 0}}
+FIND = {'motorcycle': {**OPT['motorcycle'], 'disable_hierarchy_pruning': True}}      # 直線 60 公里內每條小路都找（上限在 valhalla.json）。只能給 route：給 trace_attributes 引擎會當掉
 SIDE = {9: 1, 10: 1, 11: 1, 18: 1, 20: 1, 23: 1, 14: -1, 15: -1, 16: -1, 19: -1, 21: -1, 24: -1}   # 右 1、左 -1
 FORK = {18, 19, 20, 21, 23, 24}                                                                    # 匝道、出口、靠左靠右：在選哪一條，不能併成直走
 def km(a, b, c, d): return math.hypot((a - c) * 110.57, (b - d) * 111.32 * math.cos(math.radians(a)))
@@ -26,7 +27,7 @@ def along(L, i, step, far=.018):
     while 0 <= i + step < len(L) and s < far: s += km(*L[i], *L[i + step]); i += step
     return L[i]
 def ask(act, a, b, avoid=()):
-    q = {'locations': [{'lat': a[0], 'lon': a[1], 'radius': 40}, {'lat': b[0], 'lon': b[1], 'radius': 40}], 'costing': 'motorcycle', 'costing_options': OPT, 'directions_type': 'maneuvers', 'roundabout_exits': False}
+    q = {'locations': [{'lat': a[0], 'lon': a[1], 'radius': 40}, {'lat': b[0], 'lon': b[1], 'radius': 40}], 'costing': 'motorcycle', 'costing_options': FIND, 'directions_type': 'maneuvers', 'roundabout_exits': False}
     if avoid: q['exclude_locations'] = [{'lat': x[0], 'lon': x[1]} for x in avoid]
     return act.route(q)['trip']
 def names(m): return set((m.get('begin_street_names') or []) + (m.get('street_names') or []))

@@ -36,6 +36,8 @@ final class Router: @unchecked Sendable {
     private var v: Valhalla?
     private let lock = NSLock()
     private static let options: [String: Any] = ["motorcycle": ["top_speed": 80, "use_ferry": 0.1, "use_tracks": 0, "use_trails": 0, "use_living_streets": 0.1, "use_tolls": 0]]
+    /// 找路用的：直線 60 公里內每條小路都找（上限寫在 valhalla.json），更遠的在中段只找大一點的路。只能給 route，給 trace_attributes 引擎會當掉
+    private static let find: [String: Any] = ["motorcycle": (options["motorcycle"] as? [String: Any] ?? [:]).merging(["disable_hierarchy_pruning": true]) { _, b in b }]
 
     /// 中繼點之間的每一段記著：走錯重算時，後面沒變的直接拿來用，中繼點再多也不會變慢
     private var memo: [String: (Resp.Trip, [CLLocationCoordinate2D])] = [:]
@@ -45,16 +47,21 @@ final class Router: @unchecked Sendable {
     private func engine() throws -> Valhalla {
         lock.lock(); defer { lock.unlock() }
         if let v { return v }
+        let x = try make("valhalla.json", nil)
+        v = x
+        return x
+    }
+    /// far＝每條小路都找的上限改成幾公尺
+    private func make(_ name: String, _ far: Double?) throws -> Valhalla {
         guard let u = Bundle.main.url(forResource: "valhalla", withExtension: "json"),
               var j = try JSONSerialization.jsonObject(with: Data(contentsOf: u)) as? [String: Any],
               var m = j["mjolnir"] as? [String: Any] else { throw Err("App 裡的設定檔讀不到") }
         m["tile_extract"] = MapData.tar.path
         j["mjolnir"] = m
-        let c = MapData.dir.appendingPathComponent("valhalla.json")
-        try JSONSerialization.data(withJSONObject: j, options: [.withoutEscapingSlashes]).write(to: c)
-        let x = try Valhalla(configPath: c.path)
-        v = x
-        return x
+        if let far, var l = j["service_limits"] as? [String: Any] { l["max_distance_disable_hierarchy_culling"] = far; j["service_limits"] = l }
+        let c = MapData.dir.appendingPathComponent(name)
+        try JSONSerialization.data(withJSONObject: j, options: [.withoutEscapingSlashes]).write(to: c, options: .atomic)
+        return try Valhalla(configPath: c.path)
     }
 
     private func json(_ o: [String: Any]) throws -> String {
@@ -72,15 +79,18 @@ final class Router: @unchecked Sendable {
         let trip: Trip
     }
 
-    private func ask(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D, _ h: Double?, _ avoid: [CLLocationCoordinate2D] = [], reach: Int = 40) throws -> Resp.Trip {
+    private func ask(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D, _ h: Double?, _ avoid: [CLLocationCoordinate2D] = [], reach: Int = 40, wide: Bool = false) throws -> Resp.Trip {
         var from: [String: Any] = ["lat": a.latitude, "lon": a.longitude, "radius": h == nil ? 40 : 20]
         if let h { from["heading"] = (Int(h.rounded()) + 720) % 360; from["heading_tolerance"] = 60 }   // 騎車中重算：順著車頭方向
         var rq: [String: Any] = [
             "locations": [from, ["lat": b.latitude, "lon": b.longitude, "radius": reach]],
-            "costing": "motorcycle", "costing_options": Self.options, "directions_type": "maneuvers", "units": "kilometers", "roundabout_exits": true]
-        if !avoid.isEmpty { rq["exclude_locations"] = avoid.prefix(50).map { ["lat": $0.latitude, "lon": $0.longitude] } }
+            "costing": "motorcycle", "costing_options": Self.find, "directions_type": "maneuvers", "units": "kilometers", "roundabout_exits": true]
+        let d = Self.km(a, b), mid = CLLocationCoordinate2D(latitude: (a.latitude + b.latitude) / 2, longitude: (a.longitude + b.longitude) / 2)
+        let no = avoid.filter { Self.km($0, mid) < d / 2 + 40 }.prefix(900)      // 離這一段很遠的不用給
+        if !no.isEmpty { rq["exclude_locations"] = no.map { ["lat": $0.latitude, "lon": $0.longitude] } }
         let raw: String
-        do { raw = try engine().route(rawRequest: try json(rq)) } catch let e as Err { throw e } catch {
+        // 避開封閉的長途：平常的設定在中段不看小路，連旁邊 175 公尺的便道都會漏掉，變成多繞 20 幾公里。另外開一個全部都找的，用完就丟，把多用的 60 多 MB 還回去
+        do { raw = try (wide && d > 60 ? make("wide.json", 3_000_000) : engine()).route(rawRequest: try json(rq)) } catch let e as Err { throw e } catch {
             let s = String(describing: error)
             if s.contains("442") || s.contains("No path") { throw Err("找不到機車可以騎的路線") }
             if s.contains("171") || s.contains("No suitable edges") { throw Err("起點或終點附近沒有機車可以騎的路") }
@@ -150,7 +160,7 @@ final class Router: @unchecked Sendable {
 
     /// 有迴轉時避開迴轉點重算，多走不遠就用新的
     private func best(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D, _ h: Double?, _ shut: [CLLocationCoordinate2D]) throws -> (Resp.Trip, [CLLocationCoordinate2D]) {
-        let t = try ask(a, b, h, shut)
+        let t = try ask(a, b, h, shut, wide: !shut.isEmpty)
         guard let g = t.legs.first else { throw Err("算路線失敗：沒有結果") }
         let l = Self.decode(g.shape)
         guard let end = l.last else { throw Err("算路線失敗：沒有結果") }
@@ -160,7 +170,7 @@ final class Router: @unchecked Sendable {
         var top = (n: u.count, time: 0.0, trip: t, line: l), avoid: [CLLocationCoordinate2D] = []
         for _ in 0..<4 {
             avoid += u
-            guard let x = try? ask(a, b, h, shut + avoid), let xg = x.legs.first else { break }
+            guard let x = try? ask(a, b, h, shut + avoid, wide: !shut.isEmpty), let xg = x.legs.first else { break }
             let m = Self.decode(xg.shape)
             guard let e = m.last else { break }
             u = Self.uturns(Self.steps(xg.maneuvers), m)
@@ -211,7 +221,7 @@ final class Router: @unchecked Sendable {
     }
     // ---- 以上照 map/plan.py ----
 
-    /// heading＝騎車中重算時的車頭方向；via＝依序經過的中繼點；avoid＝不能走的地方（最多 40 點，留一些給避開迴轉用）
+    /// heading＝騎車中重算時的車頭方向；via＝依序經過的中繼點；avoid＝不能走的地方
     func route(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D, heading: Double? = nil, via: [Place] = [], avoid: [CLLocationCoordinate2D] = []) throws -> RouteResult {
         let t0 = Date(), hooks = OfflineSearch.shared?.hooks ?? []
         var line: [CLLocationCoordinate2D] = [], turns: [Turn] = [], shapes: [String] = [], vias: [Via] = []
@@ -332,14 +342,22 @@ final class Router: @unchecked Sendable {
         return top.1
     }
 
+    /// 路線每一小段在圖上的資料，和開頭略過幾點。從中繼點往回走的那段，第一點會重複，不拿掉的話整段讀不到（200 段有 13 段）
+    private func trace(_ shape: String, _ l: [CLLocationCoordinate2D], _ want: [String]) -> ([[String: Any]], Int)? {
+        var k = 0
+        while k < l.count - 2, Self.km(l[k], l[k + 1]) < 0.0005 { k += 1 }
+        var rq: [String: Any] = ["shape_match": "edge_walk", "costing": "motorcycle", "costing_options": Self.options, "filters": ["attributes": want, "action": "include"] as [String: Any]]
+        if k == 0 { rq["encoded_polyline"] = shape } else { rq["shape"] = l[k...].map { ["lat": $0.latitude, "lon": $0.longitude] } }
+        guard let t = try? json(rq), let s = try? engine().traceAttributes(rawRequest: t),
+              let j = try? JSONSerialization.jsonObject(with: Data(s.utf8)) as? [String: Any], let es = j["edges"] as? [[String: Any]] else { return nil }
+        return (es, k)
+    }
+
     /// 路線經過的道路編號，回報問題時用
     func ways(_ r: RouteResult) -> String {
         var o: [Int] = []
         for shape in r.shapes {
-            let rq: [String: Any] = ["encoded_polyline": shape, "shape_match": "edge_walk", "costing": "motorcycle", "costing_options": Self.options,
-                                     "filters": ["attributes": ["edge.way_id"], "action": "include"]]
-            guard let s = try? engine().traceAttributes(rawRequest: try json(rq)),
-                  let j = try? JSONSerialization.jsonObject(with: Data(s.utf8)) as? [String: Any], let es = j["edges"] as? [[String: Any]] else { return "讀不到" }
+            guard let (es, _) = trace(shape, Self.decode(shape), ["edge.way_id"]) else { return "讀不到" }
             for e in es { if let w = (e["way_id"] as? NSNumber)?.intValue, o.last != w { o.append(w) } }
         }
         return o.prefix(400).map(String.init).joined(separator: ",")
@@ -349,15 +367,14 @@ final class Router: @unchecked Sendable {
     func names(_ r: RouteResult) -> [(a: Int, b: Int, names: [String])] {
         var o: [(a: Int, b: Int, names: [String])] = [], off = 0
         for shape in r.shapes {
-            let rq: [String: Any] = ["encoded_polyline": shape, "shape_match": "edge_walk", "costing": "motorcycle", "costing_options": Self.options,
-                                     "filters": ["attributes": ["edge.names", "edge.begin_shape_index", "edge.end_shape_index"], "action": "include"]]
-            if let s = try? engine().traceAttributes(rawRequest: try json(rq)), let j = try? JSONSerialization.jsonObject(with: Data(s.utf8)) as? [String: Any], let es = j["edges"] as? [[String: Any]] {
+            let l = Self.decode(shape)
+            if let (es, k) = trace(shape, l, ["edge.names", "edge.begin_shape_index", "edge.end_shape_index"]) {
                 for e in es {
                     guard let a = (e["begin_shape_index"] as? NSNumber)?.intValue, let b = (e["end_shape_index"] as? NSNumber)?.intValue else { continue }
-                    o.append((a + off, b + off, e["names"] as? [String] ?? []))
+                    o.append((a + k + off, b + k + off, e["names"] as? [String] ?? []))
                 }
             }
-            off += max(0, Self.decode(shape).count - 1)
+            off += max(0, l.count - 1)
         }
         return o
     }

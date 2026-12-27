@@ -253,14 +253,14 @@ final class Planner: NSObject, ObservableObject, CLLocationManagerDelegate {
         let all = Roads.shared.list
         return await Task.detached(priority: .userInitiated) { Router.shared.hits(r, all) }.value
     }
-    /// 避開這幾處怎麼走：避了還會從別的地方碰到同一處，就把那裡也加進去，最多試 4 次
+    /// 避開這幾處怎麼走：避了還會從別的地方碰到同一處，就把那裡也加進去，最多試 5 次
     private static func around(_ l: [Hit], _ r: RouteResult, _ p: Planner) async -> Way {
         guard let a = r.line.first, let b = p.to?.at else { return Way(route: nil, more: "") }
         let v = p.via, old = r.avoid, bad = l.map(\.shut)
         let z = await Task.detached(priority: .userInitiated) { () -> RouteResult? in
             var no = old, now = l
-            for _ in 0..<4 {
-                no = Array((no + now.flatMap(\.cut)).suffix(40))
+            for _ in 0..<5 {
+                no = Array((no + now.flatMap(\.cut)).suffix(600))
                 guard let x = try? Router.shared.route(a, b, via: v, avoid: no) else { return nil }
                 now = Router.shared.hits(x, bad)
                 if now.isEmpty { return x }
@@ -270,8 +270,9 @@ final class Planner: NSObject, ObservableObject, CLLocationManagerDelegate {
         guard let z else { return Way(route: nil, more: "沒有別的路可以繞") }
         let km = z.km - r.km, sec = z.seconds - r.seconds
         let t = sec < 90 ? "\(Int(sec.rounded())) 秒" : minText(Int((sec / 60).rounded()))
-        if km < 0.1 { return Way(route: z, more: sec < 5 ? "避開的話時間差不多" : "避開的話只多 \(t)") }
-        return Way(route: z, more: "避開的話多 \(kmText(km))" + (sec < 5 ? "，時間差不多" : "、\(t)"))
+        let wide = l.allSatisfy(\.exact) ? "" : "（前後 600 公尺一起避開）"      // 不知道是哪座橋、隧道的，位置會差幾百公尺
+        if km < 0.1 { return Way(route: z, more: (sec < 5 ? "避開的話時間差不多" : "避開的話只多 \(t)") + wide) }
+        return Way(route: z, more: "避開的話多 \(kmText(km))" + (sec < 5 ? "，時間差不多" : "、\(t)") + wide)
     }
     /// 照現在出發，前 20 分鐘會不會遇到雨
     private static func rain(_ r: RouteResult) -> Soak? {
@@ -306,7 +307,7 @@ final class Planner: NSObject, ObservableObject, CLLocationManagerDelegate {
         }
         var w = Warn()
         w.shuts = await Self.find(r).filter { $0.shut.level == 2 && !Roads.shared.passed.contains($0.id) }
-        if !w.shuts.isEmpty { w.way = await Self.around(w.shuts, r, self) }
+        if w.shuts.count == 1, result?.id == r.id, let y = ways[w.shuts[0].id] { w.way = y } else if !w.shuts.isEmpty { w.way = await Self.around(w.shuts, r, self) }      // 剛剛算過就不用再算
         w.soak = Self.rain(r)
         let b = UIDevice.current, v = Double(b.batteryLevel) * 100, h = r.seconds * 1.3 / 3600
         if v >= 0, b.batteryState == .unplugged, v < h * 15 + 8 { w.battery = "手機電量 \(Int(v.rounded()))%，這趟約 \(minText(max(1, Int((h * 60).rounded()))))，可能不夠" }      // 背景導航抓每小時 15%
@@ -651,7 +652,7 @@ struct AboutView: View {
                     HStack { Text("雷達圖").foregroundStyle(Tea.sub); Spacer(); Text("Weather data by RainViewer").foregroundStyle(Tea.accent) }.font(.subheadline)
                 }
                 Link(destination: URL(string: "https://data.gov.tw/dataset/15221")!) {
-                    HStack { Text("省道封閉").foregroundStyle(Tea.sub); Spacer(); Text("警察廣播電臺，政府資料開放授權").foregroundStyle(Tea.accent) }.font(.subheadline)
+                    HStack { Text("省道封閉").foregroundStyle(Tea.sub); Spacer(); Text("警察廣播電臺、公路局，政府資料開放授權").foregroundStyle(Tea.accent) }.font(.subheadline)
                 }
             }
         }
@@ -864,7 +865,7 @@ struct RouteHome: View {
                             .gesture(DragGesture(minimumDistance: 8).onEnded { v in withAnimation { tall = v.translation.height < 0 } })
                         bottom.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     }
-                    .background { UnevenRoundedRectangle(topLeadingRadius: 24, topTrailingRadius: 24).fill(Tea.paper).shadow(color: .black.opacity(0.08), radius: 9, y: -4) }
+                    .background { UnevenRoundedRectangle(topLeadingRadius: 24, topTrailingRadius: 24).fill(Tea.paper).shadow(color: .black.opacity(0.08), radius: 9, y: -4).ignoresSafeArea(edges: editing ? .bottom : []) }
                 }
                 .onAppear { pickAt = { proxy.convert(cross, from: .global) } }
                 .onChange(of: h) { _, _ in pickAt = { proxy.convert(cross, from: .global) } }
@@ -965,7 +966,7 @@ struct RouteHome: View {
                 }
             }
             ForEach(p.hits.filter { $0.shut.level == 2 }) { x in
-                Annotation("", coordinate: x.cut.first ?? x.shut.at) { Image(systemName: "minus.circle.fill").font(.system(size: 25, weight: .bold)).foregroundStyle(.white, Tea.brick).background(.white, in: Circle().inset(by: 2)) }
+                Annotation("", coordinate: x.mark) { Image(systemName: "minus.circle.fill").font(.system(size: 25, weight: .bold)).foregroundStyle(.white, Tea.brick).background(.white, in: Circle().inset(by: 2)) }
             }
             if let t = sel {
                 Annotation("", coordinate: t.at) {
@@ -1351,14 +1352,14 @@ struct RouteHome: View {
         if var w { w.soak = Planner.Soak(inside: false, min: 8, m: 5200); w.battery = "手機電量 40%，這趟約 3 小時 10 分，可能不夠"; warn = w; await nap(2); await SelfTest.shot("41leave"); warn = nil }
         // 避開
         p.dodge(x); await nap(3)
-        let gap = p.result.map { r in r.line.map { Router.km($0, x.shut.at) }.min() ?? 0 } ?? 0
-        say(p.dodged.count == 1 && gap > 0.05 && !p.avoid.isEmpty && !p.hits.contains { $0.id == x.id }, String(format: "按避開：新路線離封閉處 %.0f 公尺，%@", gap * 1000, p.result.map { kmText($0.km) } ?? ""))
+        let gap = p.result.map { SelfTest.gap($0.line, x.mark) } ?? 0
+        say(p.dodged.count == 1 && gap > 5 && !p.avoid.isEmpty && !p.hits.contains { $0.id == x.id }, String(format: "按避開：新路線離封閉的橋 %.0f 公尺，%@", gap, p.result.map { kmText($0.km) } ?? ""))
         await nap(3); await SelfTest.shot("42dodge")
         if let z = p.result { let c = await p.check(z); say(c == nil, "避開以後出發：不再提醒") }
         // 加中繼點也要繼續避開
         p.addVia(Place(name: "三灣", detail: "", lat: 24.6520, lon: 120.9530)); _ = await until(20) { p.result?.vias.count == 1 && !p.busy }; await nap(4)
-        let g2 = p.result.map { r in r.line.map { Router.km($0, x.shut.at) }.min() ?? 0 } ?? 0
-        say(g2 > 0.05 || p.hits.contains { $0.id == x.id }, String(format: "再加中繼點：還是避開（離封閉處 %.0f 公尺），或老實說繞不開", g2 * 1000))
+        let g2 = p.result.map { SelfTest.gap($0.line, x.mark) } ?? 0
+        say(g2 > 5 && !p.hits.contains { $0.id == x.id }, String(format: "再加中繼點：還是避開（離封閉的橋 %.0f 公尺）", g2))
         // 改回原路、照走
         p.via = []; p.undo(); _ = await until(30) { !p.ways.isEmpty }
         if let y = p.hits.first(where: { $0.shut.road == "3" }), let z = p.result { p.keep(y); let c = await p.check(z); say(c == nil, "選了照原路走：出發不再問") } else { say(false, "改回原路以後沒有再列出來") }
@@ -1370,7 +1371,7 @@ struct RouteHome: View {
         Roads.stub = { nil }; Rain.stub = { nil }; Roads.shared.forget(); Rain.shared.forget()
         p.clear(); p.setTo(Place(name: "獅潭", detail: "", lat: 24.5410, lon: 120.9180)); _ = await until(40) { !p.unsure.isEmpty }
         say(p.unsure.contains("查不到省道封閉") && p.unsure.contains("收不到雷達圖"), "查不到的時候：寫「\(p.unsure)」")
-        Roads.stub = { SelfTest.sample() }; Rain.stub = { [] }; Roads.shared.forget(); Rain.shared.forget(); p.clear()
+        Roads.stub = { SelfTest.sample() }; Rain.stub = { SelfTest.dry() }; Roads.shared.forget(); Rain.shared.forget(); p.clear()
         await nap(1)
     }
 
@@ -1394,6 +1395,7 @@ struct RouteHome: View {
         nav.edit(true); await nap(3)
         say(over && !covered() && !hidden && editing && p.to?.name == "松山機場" && p.via.map(\.name) == ["西門"] && p.from == nil, "導航中按改路線：回到選路線那頁，帶入\(p.via.map(\.name).joined(separator: "、"))、\(p.to?.name ?? "")")
         _ = await until(20) { p.result != nil }; await nap(3); await SelfTest.shot("44change")
+        SelfTest.noMap = true; defer { SelfTest.noMap = false }      // 模擬器一直重畫地圖，繪圖服務會自己死掉
         p.addVia(park); _ = await until(20) { p.result?.vias.count == 2 }
         let two = p.result?.vias.count == 2, navs = m.navs
         await nap(3); let alive = m.navs > navs + 2
@@ -1429,7 +1431,7 @@ struct RouteHome: View {
             if let o = SelfTest.env["NT_OUT"] { Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in try? Data([1]).write(to: URL(fileURLWithPath: o + "/beat")) } }
         }
         guard SelfTest.env["NT_DIR"] != nil else { return }
-        Roads.stub = { SelfTest.sample() }; Rain.stub = { [] }      // 不上網：路況用存好的真實內容，預設沒有雨
+        Roads.stub = { SelfTest.sample() }; Rain.stub = { SelfTest.dry() }      // 不上網：路況用存好的真實內容，預設沒有雨
         func nap(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1e9)) }
         SelfTest.say(String(format: "啟動到畫面出現 %.1f 秒，其中開圖檔 %d 毫秒", SelfTest.sinceStart(), d.loadMs))
         let t0 = Date()

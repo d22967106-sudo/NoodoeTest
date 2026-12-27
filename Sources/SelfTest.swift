@@ -1066,6 +1066,19 @@ enum SelfTest {
         let x: Double = (lo + 180) / 360 * n - 54272, y: Double = (0.5 - up) * n - 27648, k: Double = r / (0.611 * cos(la * .pi / 180))
         for j in Int(y - k)...Int(y + k) where j >= 0 && j < Rain.side { for i in Int(x - k)...Int(x + k) where i >= 0 && i < Rain.side && hypot(Double(i) - x, Double(j) - y) <= k { w[j * Rain.side + i] = true } }
     }
+    /// 沒有雨的雷達圖
+    static func dry() -> [Rain.Frame] { [Rain.Frame(at: Date().timeIntervalSince1970 - 60, wet: [Bool](repeating: false, count: Rain.side * Rain.side))] }
+    /// 一個點離路線幾公尺
+    static func gap(_ l: [CLLocationCoordinate2D], _ p: CLLocationCoordinate2D) -> Double {
+        let kx = 111320 * cos(p.latitude * .pi / 180), ky = 110570.0
+        var best = 1e9
+        for (a, b) in zip(l, l.dropFirst()) {
+            let ax = (a.longitude - p.longitude) * kx, ay = (a.latitude - p.latitude) * ky, dx = (b.longitude - a.longitude) * kx, dy = (b.latitude - a.latitude) * ky, q = dx * dx + dy * dy
+            let t = q == 0 ? 0 : max(0, min(1, -(ax * dx + ay * dy) / q))
+            best = min(best, hypot(ax + t * dx, ay + t * dy))
+        }
+        return best
+    }
     static func sample() -> Data? { try? Data(contentsOf: URL(fileURLWithPath: (env["NT_DIR"] ?? "") + "/pbs.json")) }
 
     /// 警廣的真實內容（12/28 凌晨抓的）判斷得對不對；真的網站連不連得到
@@ -1075,16 +1088,26 @@ enum SelfTest {
         let got = l.filter { $0.level == 2 }.map { "\($0.road) \($0.kind)" }.sorted(), slow = l.filter { $0.level == 1 }.map { "\($0.road) \(Int($0.a ?? 0))" }.sorted()
         let ok = got.count == 7 && ["3 全線封閉", "8 夜間封閉", "7 夜間封閉", "17 全線封閉", "1甲 夜間封閉", "20 部分日子不開放"].allSatisfy { got.contains($0) } && got.contains { $0.hasPrefix("14甲") } && slow == ["20 160", "21 132", "7 49", "7 92", "8 141"]
         check(ok, "30 筆真實路況：封閉 \(got.joined(separator: "、"))；要等放行 \(slow.joined(separator: "、"))；其他（過期、只封車道、快速公路、市區）都不列")
-        if let x = l.first(where: { $0.road == "3" }) { check(x.title == "台3線 98.9 公里處全線封閉" && x.end == "到 2027 年 6 月 29 日" || x.end == "到 6 月 29 日", "寫成「\(x.title)」「\(x.end)」「\(x.text.prefix(30))…」") }
+        if let x = l.first(where: { $0.road == "3" }) { check(x.title == "台3線 98.9 公里處全線封閉" && (x.end == "到 2027 年 6 月 29 日" || x.end == "到 6 月 29 日"), "寫成「\(x.title)」「\(x.end)」「\(x.text.prefix(30))…」") }
         check(Shut.parse(Data("<html>維護中</html>".utf8)) == nil && Shut.parse(Data("{\"result\":[]}".utf8))?.isEmpty == true, "網站回別的東西、或空的，都不會出錯")
         // 路線比對：離封閉點多遠、避開多走多少、避開以後有沒有真的繞過去
         func at(_ a: Double, _ b: Double) -> CLLocationCoordinate2D { .init(latitude: a, longitude: b) }
-        for (n, a, b, road, way) in [("北埔→獅潭", at(24.6985, 121.0560), at(24.5410, 120.9180), "3", true), ("東石→布袋", at(23.4590, 120.1530), at(23.3780, 120.1660), "17", true), ("天祥→太魯閣", at(24.1820, 121.4950), at(24.1590, 121.6220), "8", false)] {
+        // 圖上真正的位置：員林一橋在警廣座標的北邊 820 公尺。照座標避開的話，會在錯的地方繞一下又騎回那座橋
+        let one = at(24.64079, 120.95562), south = at(23.44789, 120.17013)
+        let list: [(String, CLLocationCoordinate2D, CLLocationCoordinate2D, String, CLLocationCoordinate2D?)] = [("北埔→獅潭", at(24.6985, 121.0560), at(24.5410, 120.9180), "3", one), ("新莊→獅潭（長途）", at(25.0360, 121.4500), at(24.5410, 120.9180), "3", one), ("東石→布袋", at(23.4590, 120.1530), at(23.3780, 120.1660), "17", south), ("迴龍→桃園", at(25.0215, 121.4115), at(24.9890, 121.3140), "1甲", nil), ("天祥→太魯閣", at(24.1820, 121.4950), at(24.1590, 121.6220), "8", nil)]
+        for (n, a, b, road, real) in list {
             guard let r = try? Router.shared.route(a, b) else { say("✗ \(n) 算不出來"); continue }
             let t = Date(), h = Router.shared.hits(r, l.filter { $0.level == 2 }), ms = -t.timeIntervalSinceNow * 1000
             guard let x = h.first(where: { $0.shut.road == road }) else { check(false, "\(n)：沒比對到台\(road)線的封閉"); continue }
-            let z = try? Router.shared.route(a, b, avoid: x.cut), still = z.map { Router.shared.hits($0, [x.shut]).count } ?? -1
-            check(way ? still == 0 : still != 0, String(format: "%@：在第 %.1f 公里碰到%@（比對 %.0f 毫秒）；避開後 %@", n, x.s / 1000, x.shut.title, ms, z == nil ? "沒有路" : String(format: "多 %.1f 公里、%.0f 秒，還碰到 %d 處", z!.km - r.km, z!.seconds - r.seconds, still)))
+            let t1 = Date(), z = try? Router.shared.route(a, b, avoid: x.cut), m1 = -t1.timeIntervalSinceNow * 1000, still = z.map { Router.shared.hits($0, [x.shut]).count } ?? -1
+            let was = real.map { gap(r.line, $0) } ?? 0, now = real.flatMap { q in z.map { gap($0.line, q) } } ?? 99, more = z.map { $0.km - r.km } ?? 999
+            check(road == "8" ? still != 0 : still == 0 && x.exact == (real != nil) && was < 8 && now > 8 && more < 3, String(format: "%@：在第 %.1f 公里碰到%@（%@，%d 段，比對 %.0f 毫秒）；避開後 %@", n, x.s / 1000, x.shut.title, x.exact ? "知道是哪座橋" : x.sure ? "照里程牌" : "可能", x.cut.count, ms, z == nil ? "沒有路" : String(format: "多 %.1f 公里、%.0f 秒，離那座橋 %.0f 公尺，還碰到 %d 處，算了 %.0f 毫秒", more, z!.seconds - r.seconds, now, still, m1)))
+        }
+        // 長途：1.0.7 的設定在中段不看小一點的路，宜蘭到台東會繞武嶺和西部
+        let far: [(String, CLLocationCoordinate2D, CLLocationCoordinate2D, Double)] = [("宜蘭→台東", at(24.7543, 121.7583), at(22.7930, 121.1230), 330.0), ("新莊→虎尾", at(25.0360, 121.4500), at(23.7080, 120.4320), 240), ("新竹→高雄", at(24.8018, 120.9716), at(22.6394, 120.3022), 330), ("台南→高雄", at(22.9971, 120.2126), at(22.6394, 120.3022), 47)]
+        for (n, a, b, most) in far {
+            let r = try? Router.shared.route(a, b)
+            check((r?.km ?? 999) < most, "\(n)：\(r.map { "\(kmText($0.km))、\(minText($0.minutes))、\($0.turnCount) 個彎，算了 \($0.ms) 毫秒" } ?? "算不出來")")
         }
         // 真的上網抓一次（GitHub 的機器在國外，連不到不算錯）
         let old = Roads.stub, wet = Rain.stub
@@ -1124,7 +1147,7 @@ enum SelfTest {
         await nap(8); let strip = k.has.contains { $0.hasPrefix("下-") && $0.contains("-0-") }
         check(hit && strip && (Int(min0.prefix { $0.isNumber }) ?? 99) <= 10, "約 10 分鐘前開始提醒：手機「\(min0)鐘後有雨」「\(far)」，儀表下條有換")
         v.paused = true; await nap(1.5); await both("37rain")
-        Rain.stub = { [Rain.Frame(at: Date().timeIntervalSince1970 - 60, wet: [Bool](repeating: false, count: Rain.side * Rain.side))] }; Rain.shared.forget()
+        Rain.stub = { dry() }; Rain.shared.forget()
         _ = await until(20, "雨沒了換回來") { v.show.sky == nil }; await nap(8)
         check(v.show.sky == nil && m.lowPic != nil, "新的雷達圖沒有雨：換回剩幾公里（\(v.show.km)）")
         Rain.stub = { nil }; Rain.shared.forget(); await nap(8)
