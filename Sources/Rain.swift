@@ -95,8 +95,8 @@ import CoreLocation
 
     /// 這個位置有沒有雨；near＝周圍幾點內有也算
     nonisolated static func wet(_ p: CLLocationCoordinate2D, _ f: Frame, near: Int = 0) -> Bool {
-        let n = Double(512 << zoom), a = sin(p.latitude * .pi / 180)
-        let x = Int((p.longitude + 180) / 360 * n) - x0 * 512, y = Int((0.5 - log((1 + a) / (1 - a)) / (4 * .pi)) * n) - y0 * 512
+        let n = Double(512 << zoom), a = sin(p.latitude * .pi / 180), up: Double = Foundation.log((1 + a) / (1 - a)) / (4 * Double.pi)
+        let x = Int((p.longitude + 180) / 360 * n) - x0 * 512, y = Int((0.5 - up) * n) - y0 * 512
         for j in (y - near)...(y + near) where j >= 0 && j < side { for i in (x - near)...(x + near) where i >= 0 && i < side && f.wet[j * side + i] { return true } }
         return false
     }

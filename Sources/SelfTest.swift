@@ -1062,7 +1062,8 @@ enum SelfTest {
     }
     /// 在雷達圖上畫一團雨，r 公里
     static func blob(_ w: inout [Bool], _ la: Double, _ lo: Double, _ r: Double) {
-        let n = 65536.0, a = sin(la * .pi / 180), x = (lo + 180) / 360 * n - 106 * 512, y = (0.5 - log((1 + a) / (1 - a)) / (4 * .pi)) * n - 54 * 512, k = r / (0.611 * cos(la * .pi / 180))
+        let n = 65536.0, a = sin(la * .pi / 180), up: Double = Foundation.log((1 + a) / (1 - a)) / (4 * Double.pi)
+        let x: Double = (lo + 180) / 360 * n - 54272, y: Double = (0.5 - up) * n - 27648, k: Double = r / (0.611 * cos(la * .pi / 180))
         for j in Int(y - k)...Int(y + k) where j >= 0 && j < Rain.side { for i in Int(x - k)...Int(x + k) where i >= 0 && i < Rain.side && hypot(Double(i) - x, Double(j) - y) <= k { w[j * Rain.side + i] = true } }
     }
     static func sample() -> Data? { try? Data(contentsOf: URL(fileURLWithPath: (env["NT_DIR"] ?? "") + "/pbs.json")) }
