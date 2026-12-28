@@ -1,5 +1,6 @@
 """選路試驗（電腦上跑，用 App 同一份圖檔）。1.0.10 的選路 B 先在這裡定案，再照寫進 plan.py 和 Sources/Router.swift。
-準備：pip install pyvalhalla（3.9.3）；gh release download map -p tiles.tar.gz -p search.sqlite.gz -D 資料夾，兩個都 gunzip
+準備：pip install pyvalhalla==3.9.3；資料夾裡放 Release `map` 的 tiles.tar、search.sqlite（畫圖的 show.py 還要 draw.sqlite）：
+  for f in tiles.tar search.sqlite draw.sqlite; do curl -L https://github.com/d22967106-sudo/NoodoeTest/releases/download/map/$f.gz | gunzip > 資料夾/$f; done
 用法：python3 lab.py 資料夾 short 350 ｜ miss 150 ｜ long ｜ fixed ｜ one 緯度,經度 緯度,經度"""
 import sys,json,random,math,os,sqlite3,statistics as st,warnings; warnings.filterwarnings('ignore')
 from multiprocessing import Pool
