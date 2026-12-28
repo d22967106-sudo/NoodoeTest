@@ -22,5 +22,4 @@ jobs:
           curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/download/map/tiles.tar.gz" | gunzip > out/tiles.tar
           python -c "import json;j=json.load(open('Resources/valhalla.json'));j['mjolnir']['tile_extract']='$PWD/out/tiles.tar';json.dump(j,open('out/valhalla.json','w'))"
           ls -l out
-      - run: python map/try_b.py out
       - run: python map/check.py out

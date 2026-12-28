@@ -52,13 +52,13 @@ random.seed(7); P = sqlite3.connect(f'{out}/search.sqlite').execute("SELECT lat/
 LOOK = re.compile('快速|高架|國道|交流道|環東大道|堤頂|麥帥|正氣橋|聯絡道|外環|車行地下道|隧道|華翠|中山橋|新北大橋|淡江大橋|環快')
 def survey(title, P, N):
     global bad
-    t0 = time.time(); n = far = main = 0; look = collections.Counter(); names, ex = collections.Counter(), {}; worst = []; no = collections.Counter()
+    t0 = time.time(); n = far = main = 0; look = collections.Counter(); names, ex = collections.Counter(), {}; worst = []; no = collections.Counter(); dead = 0
     while len(P) > 50 and n < N and time.time() - t0 < 420:
         a, b = random.sample(P, 2)
         if not 2 < km(a[0], a[1], b[0], b[1]) < 12: continue
         n += 1
         try:
-            m = best(act, a, b)[0]
+            m = best(act, a[:2], b[:2])[0]
             for e in act.trace_attributes({'encoded_polyline': m['legs'][0]['shape'], 'shape_match': 'edge_walk', 'costing': 'motorcycle', 'costing_options': OPT, 'filters': {'attributes': ['edge.names', 'edge.length', 'edge.road_class', 'edge.way_id'], 'action': 'include'}})['edges']:
                 w = e['way_id'] not in deck and ways.get(e['way_id']); y = w and why(w)
                 if y: no[f'{y} {w[1] or "(無名)"}#{e["way_id"]}'] += e['length']
@@ -66,11 +66,11 @@ def survey(title, P, N):
                 for x in e.get('names', []):
                     if LOOK.search(x) or (e['road_class'] in ('trunk', 'motorway') and e['way_id'] not in deck): look[x + ('*' if e['way_id'] in deck else '')] += e['length']
             m = m['summary']; main += m['has_toll']; m = m['length']; cl, cc = explain(a, b)
-        except Exception: continue
+        except Exception: dead += 1; continue
         if m > cl * 1.3 and m - cl > 2:
             far += 1; worst.append((m - cl, m, cl, lab(a[2]), lab(b[2]), [f'{k[0]} {k[1]}#{k[2]}' for k, v in cc.most_common(4)]))
             for k in {(k[0], k[1]) for k in cc}: names[k] += 1; ex.setdefault(k, set()).update(x[2] for x in cc if x[:2] == k)
-    print(f'== {title}抽查 {n} 組（2–12 公里）：機車比汽車多繞 30% 且 2km 以上 {far} 組；走到主線（機車道沒接上）{main} 組；走到規則禁止的路 {len(no)} 處{"：" + "、".join(f"{k} {v:.2f}" for k, v in no.most_common(8)) if no else ""}'); bad += len(no)
+    print(f'== {title}抽查 {n} 組（2–12 公里，算不出來 {dead}）：機車比汽車多繞 30% 且 2km 以上 {far} 組；走到主線（機車道沒接上）{main} 組；走到規則禁止的路 {len(no)} 處{"：" + "、".join(f"{k} {v:.2f}" for k, v in no.most_common(8)) if no else ""}'); bad += len(no) + (dead > n * .05)
     print('  經過的可疑路名（*＝主線）：' + '、'.join(f'{k} {v:.1f}' for k, v in look.most_common(60)))
     for k, v in names.most_common(10): print(f'  {v:3d} {k[0]} {k[1]} 例#{sorted(ex[k])[:3]}')
     for x in sorted(worst, reverse=True)[:8]: print(f'  多{x[0]:.1f}km（{x[1]:.1f}／{x[2]:.1f}）{x[3]}→{x[4]}：' + '；'.join(x[5]))
