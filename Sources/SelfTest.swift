@@ -797,6 +797,76 @@ enum SelfTest {
         m.plugged = true; m.delay = 1; m.rate = 60000; feeding = false; dark(false); Rain.stub = calm; Rain.shared.forget()
     }
 
+    /// 最差的情況湊在一起：傳圖用車上最慢的速度，換路線、過路口、剛接上的時候 App 又剛好卡住 5 秒。中間的圖不能不見（儀表會改畫原廠箭頭）
+    @MainActor static func rough(_ v: Navigator) async {
+        let m = FakeMeter.shared, k = v.meter
+        func check(_ ok: Bool, _ s: String) { say("\(ok ? "◯" : "✗") \(s)") }
+        let a = CLLocationCoordinate2D(latitude: 25.036, longitude: 121.452)
+        let goals = [Place(name: "板橋車站", detail: "", lat: 25.0143, lon: 121.4637), Place(name: "三重", detail: "", lat: 25.0620, lon: 121.4880)]
+        guard let r = try? Router.shared.route(a, goals[0].at, via: []) else { say("✗ 算不出路線"); return }
+        let rate = m.rate
+        m.meter = k; m.answers = []; m.delay = 1; m.key = true; m.plugged = true; m.rival = false; m.rate = 18000; feeding = true; v.forceNight = false
+        v.start(r, goals[0], sim: false)
+        guard var t = v.road else { say("✗ 開不起來"); return }
+        var s = 0.0, to = 0
+        /// 騎 1 秒
+        func ride(_ sp: Double = 9) async {
+            if let n = v.road, n !== t { t = n; s = v.place.pos }
+            s = min(t.total - 150, s + sp)
+            v.got(Fix(at: t.point(s), acc: 6, speed: sp, course: sp > 1 ? t.heading(max(0, s - 4), s + 1) : nil, time: Date().timeIntervalSinceReferenceDate))
+            await nap(1)
+        }
+        /// 換目的地，等到換好路線（最多 8 秒）
+        func swap() async {
+            let was = v.road, t0 = Date()
+            to = 1 - to; v.change(goals[to], [], skipped: 0, avoid: [])
+            while v.road === was, -t0.timeIntervalSinceNow < 8 { await nap(0.05) }
+        }
+        func enough() async { if t.total - s < 500 { await swap(); for _ in 0..<12 { await ride() } } }      // 快到了就換一個，才不會騎完
+        _ = await until(40, "儀表導航中") { k.phase == .running }
+        m.drive(true)
+        for i in 0..<5 {
+            for _ in 0..<12 { await ride() }
+            let b = m.bare
+            await swap()
+            for _ in 0..<i { await ride() }
+            stall(5)
+            for _ in 0..<9 { await ride() }
+            check(m.bare == b, "換路線後 \(i) 秒，App 卡住 5 秒：原廠箭頭 \(m.bare - b) 次")
+        }
+        var n = 0, t1 = Date()
+        while n < 4, -t1.timeIntervalSinceNow < 400 {
+            await enough()
+            let was = t, i = t.shown(v.place.pos - 4), b = m.bare
+            await ride()
+            guard v.road === was, t.shown(v.place.pos - 4) != i else { continue }
+            n += 1; stall(5)
+            for _ in 0..<8 { await ride() }
+            check(m.bare == b, "剛過路口，App 卡住 5 秒：原廠箭頭 \(m.bare - b) 次")
+        }
+        // 停在路口前斷線再接上，第一張圖一到就騎過去；一半是接上馬上換路線
+        for q in 0..<6 {
+            await enough()
+            t1 = Date()
+            if q % 2 == 0 {
+                let i = t.shown(s + 30), at = t.turns[i].s - 25, was = t
+                while t === was, s < at, -t1.timeIntervalSinceNow < 200 { await ride(min(9, max(1, at - s))) }
+            } else { for _ in 0..<6 { await ride() } }
+            m.drive(false); m.plug(false)
+            for _ in 0..<4 { await ride(0) }
+            m.plug(true)
+            t1 = Date()
+            while !(k.phase == .running && m.turnPic != nil), -t1.timeIntervalSinceNow < 40 { await ride(0) }
+            let b = m.bare
+            m.drive(true)
+            if q % 2 == 1 { await swap() }
+            for _ in 0..<9 { await ride() }
+            check(m.bare == b, "停紅燈時重新接上，第一張圖一到就\(q % 2 == 0 ? "過路口" : "換路線")：原廠箭頭 \(m.bare - b) 次")
+        }
+        m.rate = rate; v.forceNight = nil; feeding = false
+        await quit(v)
+    }
+
     /// 連線不正常：剛轉 ON 一直斷、開了通道沒資料、悄悄斷線、重連沒通知、沒按同意
     @MainActor static func link(_ v: Navigator) async {
         let a = CLLocationCoordinate2D(latitude: 25.036, longitude: 121.45), goal = Place(name: "林口", detail: "", lat: 25.0777, lon: 121.3917)

@@ -1517,6 +1517,7 @@ struct RouteHome: View {
             SelfTest.say("\(p.to == nil && p.via.isEmpty ? "◯" : "✗") 走完以後回到「要去哪裡」")
         }
         if only.contains("grow") { await SelfTest.grow(nav) }
+        if only.contains("rough") { await SelfTest.rough(nav) }
         if only.isEmpty || only.contains("cover") { await SelfTest.cover(nav) }
         if only.isEmpty || only.contains("rival") { await SelfTest.rival(nav) }
         if only.isEmpty || only.contains("link") { await SelfTest.link(nav) }
