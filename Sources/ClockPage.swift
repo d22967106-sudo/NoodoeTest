@@ -126,12 +126,14 @@ enum ClockPage {
     @Published var bad = ""
     func done(_ k: Int, _ s: Int) { on = true; half = false; km = k; sky = s; at = Date().timeIntervalSince1970; bad = "" }
     func gone() { on = false; half = false; bad = "" }
+    /// 上次試著裝的天空。裝到一半停掉的那一張不能再用：儀表會說「已經有了」，要整頁拿掉重傳
+    var tried = ClockState.u.object(forKey: "clockTried") as? Int ?? -1 { didSet { Self.u.set(tried, forKey: "clockTried") } }
     /// 下一張：和現在不一樣的天空
     var next: Int {
         #if targetEnvironment(simulator)
         if let force { return force }
         #endif
-        let n = max(1, ClockPage.info?.skies ?? 1), v = (0..<n).filter { $0 != sky || at == 0 }
+        let n = max(1, ClockPage.info?.skies ?? 1), v = (0..<n).filter { ($0 != sky || at == 0) && (!half || $0 != tried) }
         return v.randomElement() ?? 0
     }
     #if targetEnvironment(simulator)

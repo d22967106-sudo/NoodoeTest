@@ -701,6 +701,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
     }
     /// 想用的圖還沒到就用同一類裡最近用過的，才不會閃一下空白
     func have(_ k: String) -> Bool { store[k] != nil }
+    var roomy: Bool { cap > 12 }      // 儀表放得下一般要用的那些圖（放不下時會回「記憶體不足」，cap 就變小）
     func newest(_ k: [String], like p: String, end: String) -> String? {
         k.first { store[$0] != nil } ?? store.filter { $0.key.hasPrefix(p) && $0.key.hasSuffix(end) }.max { $0.value.used < $1.value.used }?.key
     }
@@ -949,6 +950,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         guard moving != true else { return "車子要停著才能裝" }
         clock.step = "準備圖"
         let sky = clock.next, first = clock.dayFirst, was = screen
+        clock.tried = sky
         var r: (bad: String?, again: Bool, sent: Int) = (nil, false, 0), wiped = false
         for n in 0..<6 {
             guard let b = await Task.detached(priority: .userInitiated, operation: { ClockPage.bundle(km: km, sky: sky, dayFirst: first, nudge: n) }).value else { return "圖準備不出來" }
