@@ -405,7 +405,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
             tick()      // 馬上換畫面
         }
     }
-    /// 已經換上最快算好的，再慢慢試目的地的其他側；比較快到、而且還沒騎到下一個彎才換
+    /// 已經換上最快算好的，再慢慢試目的地的其他側；比較近、而且還沒騎到下一個彎才換
     private func closer(_ k: Int) {
         guard let to, let t = track, let x = lastFix else { return }
         let h = x.speed > 2.5 ? x.course : nil, avoid = shun, my = plan
@@ -414,7 +414,9 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
             guard on, !done, !rerouting, my == plan, let r, let y = lastFix, let g = f, track === t, t.turns[0].s - g.pos > 40 else { return }
             var q = Follower(r, drift: g.drift)
             guard q.feed(y) != .off, q.gap < 25 else { return }
-            meter.log("🔀 目的地的另一側比較快到，換過去")
+            func left(_ t: Track, _ pos: Double) -> Double { Router.reach((t.total - pos) / 1000, Router.km(t.point(t.total), to.at)) }
+            guard left(r, q.pos) < left(t, g.pos) - 0.05 else { return }      // 真的比較近才換，不要換來換去
+            meter.log("🔀 目的地的另一側比較近，換過去")
             adopt(r, y); tick()
         }
     }

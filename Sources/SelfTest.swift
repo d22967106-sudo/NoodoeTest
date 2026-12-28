@@ -1191,6 +1191,12 @@ enum SelfTest {
             let r = try? Router.shared.route(a, b)
             check((r?.km ?? 999) < most, "\(n)：\(r.map { "\(kmText($0.km))、\(minText($0.minutes))、\($0.turnCount) 個彎，算了 \($0.ms) 毫秒" } ?? "算不出來")")
         }
+        // 1.0.10 起選幾乎最短的：上限在新舊之間（1.0.9 分別是 6.5、18.0、60.5、73.7 公里），沒生效就會超過
+        let near: [(String, CLLocationCoordinate2D, CLLocationCoordinate2D, Double)] = [("港墘→松山車站", at(25.0800, 121.5752), at(25.0493, 121.5780), 5.5), ("台中車站→豐原車站", at(24.1369, 120.6869), at(24.2543, 120.7236), 16.5), ("桃園機場→新竹車站", at(25.0777, 121.2328), at(24.8016, 120.9717), 56), ("台南車站→關子嶺", at(22.9971, 120.2127), at(23.3360, 120.5030), 66)]
+        for (n, a, b, most) in near {
+            let r = try? Router.shared.route(a, b)
+            check((r?.km ?? 999) < most, "幾乎最短 \(n)：\(r.map { "\(kmText($0.km))、\(minText($0.minutes))、\($0.turnCount) 個彎，算了 \($0.ms) 毫秒" } ?? "算不出來")")
+        }
         // 算路線會不會突然吃很多記憶體：很多中繼點、到不了的地方、騎車中隨便一個方向重算（12/28 有一版瞬間多吃 300 MB）
         var z = Rnd(), high = mem()
         let spots: [(Double, Double)] = [(25.0777, 121.3917), (25.0640, 121.1960), (24.9890, 121.0130), (24.8770, 121.0540), (24.8045, 120.9655), (24.7640, 120.9110), (24.6125, 120.7865), (24.4890, 120.6780), (24.3455, 120.6235), (24.2690, 120.5600), (24.0785, 120.5490), (24.0570, 120.4320)]
@@ -1202,10 +1208,15 @@ enum SelfTest {
         }
         for i in 0..<3 { _ = try? Router.shared.route(at(25.036, 121.45 + Double(i) * 0.002), at(23.7080, 120.4320), via: stops) }
         _ = try? Router.shared.route(at(25.0478, 121.5170), at(22.6600, 121.4900))
+        var took: [Double] = []      // 騎車中重算一次要多久：影響沒照轉以後多久換好
         for i in 0..<60 {
             let a = at(24.95 + 0.15 * z.next(), 121.35 + 0.25 * z.next()), b = i % 3 == 0 ? at(24.80 + 0.2 * z.next(), 121.0 + 0.3 * z.next()) : at(24.95 + 0.15 * z.next(), 121.35 + 0.25 * z.next())
+            let t = Date()
             _ = try? Router.shared.again(a, b, heading: 360 * z.next(), speed: 12, strays: i % 4, via: [])
+            took.append(-t.timeIntervalSinceNow * 1000)
         }
+        took.sort()
+        say(String(format: "騎車中重算 60 次：中位 %.0f、九成 %.0f、最慢 %.0f 毫秒", took[30], took[54], took[59]))
         watch.cancel(); high = max(high, await watch.value)
         check(high - m0 < 170 && mem() - m0 < 90, String(format: "算 3 次 12 個中繼點、1 次到不了、60 次隨機方向重算：記憶體 %d MB，瞬間最高 %d，算完 %d，共 %.1f 秒", m0, high, mem(), -t9.timeIntervalSinceNow))
         // 真的上網抓一次（GitHub 的機器在國外，連不到不算錯）

@@ -269,10 +269,10 @@ final class Planner: NSObject, ObservableObject, CLLocationManagerDelegate {
         }.value
         guard let z else { return Way(route: nil, more: "沒有別的路可以繞") }
         let km = z.km - r.km, sec = z.seconds - r.seconds
-        let t = sec < 90 ? "\(Int(sec.rounded())) 秒" : minText(Int((sec / 60).rounded()))
+        let t = abs(sec) < 90 ? "\(Int(abs(sec).rounded())) 秒" : minText(Int((abs(sec) / 60).rounded()))      // 平常走最短的，所以避開有時反而比較快
         let wide = l.allSatisfy(\.exact) ? "" : "（前後 600 公尺一起避開）"      // 不知道是哪座橋、隧道的，位置會差幾百公尺
         if km < 0.1 { return Way(route: z, more: (sec < 5 ? "避開的話時間差不多" : "避開的話只多 \(t)") + wide) }
-        return Way(route: z, more: "避開的話多 \(kmText(km))" + (sec < 5 ? "，時間差不多" : "、\(t)") + wide)
+        return Way(route: z, more: "避開的話多 \(kmText(km))" + (sec < -60 ? "，但快 \(t)" : sec < 5 ? "，時間差不多" : "、\(t)") + wide)
     }
     /// 照現在出發，前 20 分鐘會不會遇到雨
     private static func rain(_ r: RouteResult) -> Soak? {
