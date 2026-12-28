@@ -412,13 +412,18 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
             waiters.removeValue(forKey: cmd)?.done(nil)
             waiters[cmd] = (id, ok, { c.resume(returning: $0) })
             send(cmd, attr, d, data: data)
-            DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { [weak self] in
-                MainActor.assumeIsolated {
-                    guard let self, let w = self.waiters[cmd], w.id == id else { return }
-                    self.waiters[cmd] = nil
-                    self.log("⏱ 指令\(cmd) 等了 \(Int(timeout)) 秒沒有回覆")
-                    w.done(nil)
-                }
+            expire(cmd, id, timeout, timeout)
+        }
+    }
+    private func expire(_ cmd: UInt8, _ id: Int, _ s: Double, _ timeout: Double) {
+        let due = Date(timeIntervalSinceNow: s)
+        DispatchQueue.main.asyncAfter(deadline: .now() + s) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, let w = self.waiters[cmd], w.id == id else { return }
+                if -due.timeIntervalSinceNow > 0.3 { self.expire(cmd, id, 1, timeout); return }      // App 剛剛卡住了：回覆可能早就到了，只是還沒讀，再等 1 秒
+                self.waiters[cmd] = nil
+                self.log("⏱ 指令\(cmd) 等了 \(Int(timeout)) 秒沒有回覆")
+                w.done(nil)
             }
         }
     }
@@ -753,7 +758,10 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
             Task {
                 let img = await Task.detached(priority: .userInitiated) { p.make() }.value
                 let ok = running ? await upload(p.key, img) : true
-                if !ok { let n = (bad[p.key]?.n ?? 0) + 1; bad[p.key] = (n, Date(timeIntervalSinceNow: n > 1 ? 30 : 2)); tally.bad += 1 }
+                if !ok {      // 沒傳好：畫面正在等的那張馬上再傳，其他的晚一點
+                    let n = (bad[p.key]?.n ?? 0) + 1, s = want.first?.key == p.key ? [0.0, 2, 2] : [2.0]
+                    bad[p.key] = (n, Date(timeIntervalSinceNow: n > s.count ? 30 : s[n - 1])); tally.bad += 1
+                }
                 sending = false
                 pump()
             }

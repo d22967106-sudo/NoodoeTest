@@ -823,7 +823,7 @@ enum SelfTest {
             while v.road === was, -t0.timeIntervalSinceNow < 8 { await nap(0.05) }
         }
         func enough() async { if t.total - s < 500 { await swap(); for _ in 0..<12 { await ride() } } }      // 快到了就換一個，才不會騎完
-        _ = await until(40, "儀表導航中") { k.phase == .running }
+        _ = await until(90, "儀表導航中") { k.phase == .running }
         m.drive(true)
         for i in 0..<5 {
             for _ in 0..<12 { await ride() }
@@ -833,6 +833,13 @@ enum SelfTest {
             stall(5)
             for _ in 0..<9 { await ride() }
             check(m.bare == b, "換路線後 \(i) 秒，App 卡住 5 秒：原廠箭頭 \(m.bare - b) 次")
+        }
+        for _ in 0..<3 {
+            for _ in 0..<12 { await ride() }
+            let b = m.bare
+            m.refuse = 1; await swap()
+            for _ in 0..<9 { await ride() }
+            check(m.refuse == 0 && m.bare == b, "換路線後有一張圖沒傳好：原廠箭頭 \(m.bare - b) 次")
         }
         var n = 0, t1 = Date()
         while n < 4, -t1.timeIntervalSinceNow < 400 {
