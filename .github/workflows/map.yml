@@ -2,12 +2,34 @@
 name: map
 on:
   workflow_dispatch:
+    inputs:
+      check: {description: '1＝只檢查選路會不會走到機車不能走的路（約 11 分鐘），不重做圖檔、不上架', required: false}
   push:
     paths: ['map/**', '!map/draw.py', '!map/meta.py', '!map/road.py', '!map/meta2.py', '!map/pbs.json', '.github/workflows/map.yml']
 permissions:
   contents: write
 jobs:
+  check:      # 用 App 正在用的圖檔檢查；改了 plan.py 的選路以後跑
+    if: inputs.check == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: pip install -q pyvalhalla==3.9.3 osmium==4.4.0 shapely==2.2.0 numpy && sudo apt-get install -y -qq osmium-tool >/dev/null
+      - uses: actions/cache/restore@v4
+        id: c
+        with: {path: tw.osm.pbf, key: 'tw-pbf-${{ github.run_id }}', restore-keys: tw-pbf-}
+      - if: steps.c.outputs.cache-matched-key == ''
+        run: curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o tw.osm.pbf https://download.geofabrik.de/asia/taiwan-latest.osm.pbf
+      - run: |
+          python map/extract.py tw.osm.pbf out | tail -3 && python map/fix.py tw.osm.pbf out tw2.osm.pbf | tail -3
+          curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/download/map/tiles.tar.gz" | gunzip > out/tiles.tar
+          python -c "import json;j=json.load(open('Resources/valhalla.json'));j['mjolnir']['tile_extract']='$PWD/out/tiles.tar';json.dump(j,open('out/valhalla.json','w'))"
+      - run: python map/check.py out
   map:
+    if: inputs.check != '1'
     runs-on: ubuntu-latest
     timeout-minutes: 100
     env: {VALHALLA: '3.9.1'}
