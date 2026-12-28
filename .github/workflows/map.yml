@@ -1,49 +1,26 @@
-# 產生台灣離線圖檔和搜尋資料，並自動檢查（資料 © OpenStreetMap contributors）
+# 只檢查選路 B，不產生、不上架圖檔（試驗分支用）
 name: map
 on:
-  workflow_dispatch:
   push:
-    paths: ['map/**', '!map/draw.py', '!map/meta.py', '!map/road.py', '!map/meta2.py', '!map/pbs.json', '.github/workflows/map.yml']
-permissions:
-  contents: write
+    paths: ['map/**', '.github/workflows/map.yml']
+permissions: {contents: read}
 jobs:
-  map:
+  check:
     runs-on: ubuntu-latest
-    timeout-minutes: 100
-    env: {VALHALLA: '3.9.1'}
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: {python-version: '3.12'}
-      - run: pip install -q pyvalhalla==$VALHALLA osmium==4.4.0 shapely==2.2.0 numpy mapbox-vector-tile==2.2.0 && sudo apt-get install -y -qq osmium-tool >/dev/null
+      - run: pip install -q pyvalhalla==3.9.3 osmium==4.4.0 shapely==2.2.0 numpy && sudo apt-get install -y -qq osmium-tool >/dev/null
       - uses: actions/cache/restore@v4
         with: {path: tw.osm.pbf, key: 'tw-pbf-${{ github.run_id }}', restore-keys: tw-pbf-}
-      - name: 下載（下載站有時會擋 GitHub 的機器，抓不到就用上次存的）
-        id: d
-        run: |
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o new.pbf https://download.geofabrik.de/asia/taiwan-latest.osm.pbf && mv new.pbf tw.osm.pbf && echo "new=1" >> "$GITHUB_OUTPUT" || ls tw.osm.pbf
-          curl -fsSL --retry 5 -o graph.lua https://raw.githubusercontent.com/valhalla/valhalla/$VALHALLA/lua/graph.lua
-          ls -l tw.osm.pbf graph.lua
-      - if: steps.d.outputs.new == '1'
-        uses: actions/cache/save@v4
-        with: {path: tw.osm.pbf, key: 'tw-pbf-${{ github.run_id }}'}
-      - name: 搜尋資料
-        run: python map/extract.py tw.osm.pbf out
-      - name: 圖檔
-        run: python map/fix.py tw.osm.pbf out tw2.osm.pbf && python map/tiles.py tw2.osm.pbf out graph.lua && gzip -k6 out/tiles.tar && ls -l out
-      - name: 檢查
-        run: python map/check.py out
-      - name: 畫圖資料
-        run: python map/draw.py tw.osm.pbf out --全台 && gzip -k6 out/draw.sqlite && python map/road.py tw.osm.pbf out --全台 && gzip -k6 out/draw2.sqlite
-      - uses: actions/upload-artifact@v4
-        with:
-          name: tw-map
-          path: |
-            out/tiles.tar.gz
-            out/search.sqlite.gz
-      - name: 上架給 App 下載
-        env: {GH_TOKEN: '${{ github.token }}'}
-        run: |
-          python map/meta.py out && python map/meta2.py out
-          gh release view map >/dev/null 2>&1 || gh release create map --latest=false --title "台灣離線圖檔" --notes "NoodoeTest 的離線路線圖和地點資料，由 GitHub Actions 自動產生。資料 © OpenStreetMap contributors，ODbL 1.0。"
-          gh release upload map out/tiles.tar.gz out/search.sqlite.gz out/draw.sqlite.gz out/draw2.sqlite.gz out/map.json out/map2.json --clobber
+      - run: |
+          ls -l tw.osm.pbf; mkdir -p out
+          python map/extract.py tw.osm.pbf out | tail -5
+          python map/fix.py tw.osm.pbf out tw2.osm.pbf | tail -3
+          curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/download/map/tiles.tar.gz" | gunzip > out/tiles.tar
+          python -c "import json;j=json.load(open('Resources/valhalla.json'));j['mjolnir']['tile_extract']='$PWD/out/tiles.tar';json.dump(j,open('out/valhalla.json','w'))"
+          ls -l out
+      - run: python map/try_b.py out
+      - run: python map/check.py out

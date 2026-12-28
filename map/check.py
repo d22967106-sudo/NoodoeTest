@@ -2,7 +2,7 @@
 import collections, json, os, pickle, re, sys, time, valhalla
 from twlib import why
 from search import Search, km
-from plan import OPT, plan, hooks
+from plan import OPT, best, plan, hooks
 import sqlite3
 out = sys.argv[1]; here = os.path.dirname(os.path.abspath(__file__)); rt = sys.argv[2] if len(sys.argv) > 2 else f'{here}/routes.tsv'; st = sys.argv[3] if len(sys.argv) > 3 else f'{here}/search.tsv'
 ways = pickle.load(open(f'{out}/ways.pkl', 'rb')); deck = set(pickle.load(open(f'{out}/deck.pkl', 'rb'))); cfg = json.load(open(f'{out}/valhalla.json')); cfg['mjolnir'].pop('tile_dir', None); act = valhalla.Actor(cfg); HK = hooks(sqlite3.connect(f'{out}/search.sqlite'))
@@ -51,24 +51,26 @@ import random, sqlite3
 random.seed(7); P = sqlite3.connect(f'{out}/search.sqlite').execute("SELECT lat/1e5, lon/1e5, d FROM place WHERE kind IN ('便利商店','加油站')").fetchall(); lab = Search(f'{out}/search.sqlite').label
 LOOK = re.compile('快速|高架|國道|交流道|環東大道|堤頂|麥帥|正氣橋|聯絡道|外環|車行地下道|隧道|華翠|中山橋|新北大橋|淡江大橋|環快')
 def survey(title, P, N):
-    t0 = time.time(); n = far = main = 0; look = collections.Counter(); names, ex = collections.Counter(), {}; worst = []
-    while len(P) > 50 and n < N and time.time() - t0 < 300:
+    global bad
+    t0 = time.time(); n = far = main = 0; look = collections.Counter(); names, ex = collections.Counter(), {}; worst = []; no = collections.Counter()
+    while len(P) > 50 and n < N and time.time() - t0 < 420:
         a, b = random.sample(P, 2)
         if not 2 < km(a[0], a[1], b[0], b[1]) < 12: continue
         n += 1
         try:
-            m = act.route({'locations': [{'lat': a[0], 'lon': a[1], 'radius': 40}, {'lat': b[0], 'lon': b[1], 'radius': 40}], 'costing': 'motorcycle', 'costing_options': OPT, 'directions_type': 'none'})['trip']
-            if n <= 1500:
-                for e in act.trace_attributes({'encoded_polyline': m['legs'][0]['shape'], 'shape_match': 'edge_walk', 'costing': 'motorcycle', 'costing_options': OPT, 'filters': {'attributes': ['edge.names', 'edge.length', 'edge.road_class', 'edge.way_id'], 'action': 'include'}})['edges']:
-                    if e['way_id'] in deck: look['（主線合計）'] += e['length']
-                    for x in e.get('names', []):
-                        if LOOK.search(x) or (e['road_class'] in ('trunk', 'motorway') and e['way_id'] not in deck): look[x + ('*' if e['way_id'] in deck else '')] += e['length']
+            m = best(act, a, b)[0]
+            for e in act.trace_attributes({'encoded_polyline': m['legs'][0]['shape'], 'shape_match': 'edge_walk', 'costing': 'motorcycle', 'costing_options': OPT, 'filters': {'attributes': ['edge.names', 'edge.length', 'edge.road_class', 'edge.way_id'], 'action': 'include'}})['edges']:
+                w = e['way_id'] not in deck and ways.get(e['way_id']); y = w and why(w)
+                if y: no[f'{y} {w[1] or "(無名)"}#{e["way_id"]}'] += e['length']
+                if e['way_id'] in deck: look['（主線合計）'] += e['length']
+                for x in e.get('names', []):
+                    if LOOK.search(x) or (e['road_class'] in ('trunk', 'motorway') and e['way_id'] not in deck): look[x + ('*' if e['way_id'] in deck else '')] += e['length']
             m = m['summary']; main += m['has_toll']; m = m['length']; cl, cc = explain(a, b)
         except Exception: continue
         if m > cl * 1.3 and m - cl > 2:
             far += 1; worst.append((m - cl, m, cl, lab(a[2]), lab(b[2]), [f'{k[0]} {k[1]}#{k[2]}' for k, v in cc.most_common(4)]))
             for k in {(k[0], k[1]) for k in cc}: names[k] += 1; ex.setdefault(k, set()).update(x[2] for x in cc if x[:2] == k)
-    print(f'== {title}抽查 {n} 組（2–12 公里）：機車比汽車多繞 30% 且 2km 以上 {far} 組；走到主線（機車道沒接上）{main} 組')
+    print(f'== {title}抽查 {n} 組（2–12 公里）：機車比汽車多繞 30% 且 2km 以上 {far} 組；走到主線（機車道沒接上）{main} 組；走到規則禁止的路 {len(no)} 處{"：" + "、".join(f"{k} {v:.2f}" for k, v in no.most_common(8)) if no else ""}'); bad += len(no)
     print('  經過的可疑路名（*＝主線）：' + '、'.join(f'{k} {v:.1f}' for k, v in look.most_common(60)))
     for k, v in names.most_common(10): print(f'  {v:3d} {k[0]} {k[1]} 例#{sorted(ex[k])[:3]}')
     for x in sorted(worst, reverse=True)[:8]: print(f'  多{x[0]:.1f}km（{x[1]:.1f}／{x[2]:.1f}）{x[3]}→{x[4]}：' + '；'.join(x[5]))

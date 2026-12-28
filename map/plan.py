@@ -1,8 +1,12 @@
 """算路線＋整理轉彎。App 的 Sources/Router.swift 照這份寫，兩邊要一起改。
-1. 有迴轉（包括在路口連兩個左轉繞回同一條路）時，避開迴轉點重算；多走不遠就用新的（機車在大路迴轉多半不行）
-2. 30 公尺內「左轉又右轉」回到同一條路（快慢車道互換）併成直走；15 公尺內連兩個彎併成一個"""
+1. 選路「幾乎最短」（1.0.10 起）：用幾組設定各算一條，挑分數最低的。分數＝公里數，彎、巷子、迴轉各加一點
+2. 有迴轉（包括在路口連兩個左轉繞回同一條路）時，避開迴轉點重算；多走不遠就用新的（機車在大路迴轉多半不行）
+3. 30 公尺內「左轉又右轉」回到同一條路（快慢車道互換）併成直走；15 公尺內連兩個彎併成一個"""
 import math
 OPT = {'motorcycle': {'top_speed': 80, 'use_ferry': 0.1, 'use_tracks': 0, 'use_trails': 0, 'use_living_streets': 0.1, 'use_tolls': 0}}
+CAND = [{'use_distance': .95}, {'use_distance': .95, 'alley_penalty': 120, 'maneuver_penalty': 40}, {'use_distance': .8}, {'use_distance': .9, 'maneuver_penalty': 40}]
+MORE = (.4, 60)                                                                                    # 避開迴轉最多多走幾公里、幾秒
+BEND = (9, 10, 11, 12, 13, 14, 15, 16)
 SIDE = {9: 1, 10: 1, 11: 1, 18: 1, 20: 1, 23: 1, 14: -1, 15: -1, 16: -1, 19: -1, 21: -1, 24: -1}   # 右 1、左 -1
 FORK = {18, 19, 20, 21, 23, 24}                                                                    # 匝道、出口、靠左靠右：在選哪一條，不能併成直走
 def km(a, b, c, d): return math.hypot((a - c) * 110.57, (b - d) * 111.32 * math.cos(math.radians(a)))
@@ -25,8 +29,10 @@ def along(L, i, step, far=.018):
     s = 0
     while 0 <= i + step < len(L) and s < far: s += km(*L[i], *L[i + step]); i += step
     return L[i]
-def ask(act, a, b, avoid=()):
-    q = {'locations': [{'lat': a[0], 'lon': a[1], 'radius': 40}, {'lat': b[0], 'lon': b[1], 'radius': 40}], 'costing': 'motorcycle', 'costing_options': OPT, 'directions_type': 'maneuvers', 'roundabout_exits': False}
+def ask(act, a, b, avoid=(), opt=None, h=None, reach=40):
+    """opt＝CAND 其中一組；h＝騎車中的車頭方向；reach＝終點幾公尺內的路都可以"""
+    q = {'locations': [{'lat': a[0], 'lon': a[1], 'radius': 40 if h is None else 20}, {'lat': b[0], 'lon': b[1], 'radius': reach}], 'costing': 'motorcycle', 'costing_options': {'motorcycle': {**OPT['motorcycle'], **(opt or {})}}, 'directions_type': 'maneuvers', 'units': 'kilometers', 'roundabout_exits': False}
+    if h is not None: q['locations'][0].update(heading=int(round(h)) % 360, heading_tolerance=60)
     if avoid: q['exclude_locations'] = [{'lat': x[0], 'lon': x[1]} for x in avoid]
     return act.route(q)['trip']
 def names(m): return set((m.get('begin_street_names') or []) + (m.get('street_names') or []))
@@ -46,19 +52,48 @@ def uturns(t, L):
             s += km(*L[j], *L[j + 1]); j += 1
         o.append(mid(j if hit else k))
     return o
-def best(act, a, b):
-    t = ask(act, a, b); L = decode(t['legs'][0]['shape']); u = uturns(t, L)
-    if not u: return t, L
-    s0, g0 = t['summary'], km(*b, *L[-1]); top = (len(u), 0, t, L); avoid = []
+def bends(t): return sum(m['type'] in BEND for m in t['legs'][0]['maneuvers'])
+def alley(act, t):
+    """巷子、車道、停車場裡的路共幾公里。讀不到（約千分之三）當成沒有"""
+    try: e = act.trace_attributes({'encoded_polyline': t['legs'][0]['shape'], 'shape_match': 'edge_walk', 'costing': 'motorcycle', 'costing_options': OPT, 'filters': {'attributes': ['edge.length', 'edge.use'], 'action': 'include'}})['edges']
+    except Exception: return 0
+    return sum(x['length'] for x in e if x['use'] in ('alley', 'driveway', 'parking_aisle'))
+def rate(act, t, u): return t['summary']['length'] + .06 * bends(t) + .5 * alley(act, t) + .15 * len(u)      # 一個彎算 60 公尺、巷子算一倍半、迴轉算 150 公尺
+def dodge(act, a, b, opt, h, t, L, u, more=MORE):
+    """避開迴轉點重算，多走不遠就用新的；已經超過就不用再試"""
+    s0, g0 = t['summary'], km(*b, *L[-1]); top = (len(u), 0, t, L, u); avoid = []
     for _ in range(4):
         avoid += u
-        try: x = ask(act, a, b, avoid)
+        try: x = ask(act, a, b, avoid, opt, h)
         except Exception: break
-        M = decode(x['legs'][0]['shape']); u = uturns(x, M); s = x['summary']
-        ok = s['length'] <= s0['length'] + 1.5 and s['time'] <= s0['time'] + 180 and km(*b, *M[-1]) <= g0 + .03
-        if ok and (len(u), s['time']) < top[:2]: top = (len(u), s['time'], x, M)
+        M = decode(x['legs'][0]['shape']); s = x['summary']
+        if s['length'] > s0['length'] + more[0] or s['time'] > s0['time'] + more[1]: break
+        u = uturns(x, M)
+        if km(*b, *M[-1]) <= g0 + .03 and (len(u), s['time']) < top[:2]: top = (len(u), s['time'], x, M, u)
         if not u: break
-    return top[2], top[3]
+    return top[2:]
+def sets(a, b, h=None, via=False):
+    """要算 CAND 的前幾組。出發前規劃算四組；長途、有中繼點只算兩組（平均差不到 0.1 公里）；騎車中要快：兩組，直線 12 公里以上一組"""
+    d = km(*a, *b)
+    return (2 if d < 12 else 1) if h is not None else 2 if via or d >= 40 else 4
+def best(act, a, b, h=None, n=None):
+    """算前 n 組，挑分數最低的"""
+    pool = []; seen = set(); err = None
+    for i, o in enumerate(CAND[:n or sets(a, b, h)]):
+        if i == 2 and not pool: break
+        try: t = ask(act, a, b, (), o, h)
+        except Exception as e: err = e; continue
+        s = t['legs'][0]['shape']
+        if s in seen: continue
+        seen.add(s); L = decode(s); u = uturns(t, L); pool.append((rate(act, t, u) - .15 * len(u), i, t, L, u))
+    if not pool: raise err
+    top = None
+    for low, i, t, L, u in sorted(pool, key=lambda x: x[:2]):      # 從最有希望的開始避開迴轉；後面的不可能更好就不用算
+        if top and top[0] <= low: break
+        c = low
+        if u: t, L, u = dodge(act, a, b, CAND[i], h, t, L, u); c = rate(act, t, u)
+        if top is None or c < top[0]: top = (c, t, L)
+    return top[1:]
 def kind(d):
     a = abs(d); r = d > 0
     return 8 if a < 25 else (9 if r else 16) if a < 55 else (10 if r else 15) if a <= 130 else (11 if r else 14)
