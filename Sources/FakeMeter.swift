@@ -277,7 +277,11 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
                 return CGPoint(x: x, y: y)
             }
             turnPic = img(7, "中間的圖", 265); lowPic = img(9, "下條", 251, 77); topPic = img(11, "上條", 265, 92)
-            if turnPic != nil { drawn = true } else if drawn, !gone, icon != 104 { bare += 1; if bareIcons.last != icon { bareIcons.append(icon) } }
+            if turnPic != nil { drawn = true } else if drawn, !gone, icon != 104 {
+                bare += 1; if bareIcons.last != icon { bareIcons.append(icon) }
+                SelfTest.say("　原廠畫面：圖示 \(icon)、距離 \(dist)，儀表裡 \(files.count) 張（正在收 \(pending.count) 張），每秒 \(Int(rate / 1000)) KB")
+                for x in (meter?.book.lines ?? []).suffix(26) { SelfTest.say("　　" + x.prefix(130)) }
+            }
             if let u = turnPic, dark(u) != night { mixed += 1 } else if let u = lowPic, dark(u) != night { mixed += 1 }
             infoPic = img(13, "資訊頁", 480); wholePic = img(15, "全程圖", 480); nearPic = img(21, "附近圖", 480)
             wholeAt = at(17, p.u16(15)); nearAt = at(23, p.u16(21))

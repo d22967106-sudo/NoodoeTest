@@ -690,6 +690,7 @@ enum SelfTest {
             for _ in 0..<7 { _ = z.next() }
             // 儀表
             m.answers = z.next() < 0.2 ? [10, 0] : []; m.delay = u(1.5, 8); m.key = true; m.rate = [60000, 60000, 30000, 18000][min(3, Int(z.next() * 4))]      // 傳圖有時比較慢
+            if (env["NT_ONLY"] ?? "").contains("slow") { m.rate = 18000 }      // 整趟都是車上最慢的那種（12/26、12/27 的紀錄：中位 37 KB，最慢的 5% 是 15 到 18）
             let foe = z.next()
             m.boot = foe < 0.15 ? [2.2, 1.9, 1.5].map { $0 * u(0.7, 1.3) } : []
             m.rival = foe > 0.45; m.wake = u(0.1, 0.8); m.front = z.next() < 0.6      // 官方 App 也在背景；轉 ON 時我們的 App 在畫面上，同意後幾秒才鎖手機
