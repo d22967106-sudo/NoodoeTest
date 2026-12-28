@@ -533,6 +533,10 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         if soon, !near { want += [turn(track, i, nt), word(track, i, nt)] }
         want.append(under(nt))
         fr.low = meter.newest([want[want.count - 1].key], like: "下-", end: tone(nt))
+        // 過了這個彎、或突然換路線，馬上要換上去的圖，排在停車才看得到的整頁圖前面：停紅燈時才接上、傳圖又慢，也來得及
+        if !soon { want.append(turn(track, i, nt)) }
+        if i + 1 < track.turns.count { want.append(track.turns[i + 1].s - t.last > far ? ahead(track, i + 1, nt) : turn(track, i + 1, nt)) }
+        want.append(img(Meter.swap(nt)) { Painter.card(done: false, night: nt) })
         want += other
         if move, meter.page < 2 { halt = nil } else {   // 停車（或儀表正停在第 2 頁以後）：全螢幕圖；停很久每分鐘更新、走遠了也更新
             if halt == nil || now - halt!.at > 60 || abs(pos - halt!.pos) > 80 || !halt!.key.hasPrefix(key) {

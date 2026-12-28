@@ -94,6 +94,7 @@ struct Frame {
     var id = ""                                              // 同一個畫面（同一個彎）用同一個名字
     var info: String?, all: String?, near: String?           // 停車時的三個全螢幕頁
     var allAt = CGPoint.zero, nearAt = CGPoint.zero          // 目前位置在圖上的點
+    func has(_ k: String) -> Bool { pics.contains(k) || [top, low, info, all, near].contains(k) }
 }
 
 @MainActor
@@ -673,14 +674,14 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
     var running: Bool { phase == .running && taskOpen && !closing }
 
     /// 換到新的彎或新路線、圖還沒進儀表：先停在上一個畫面，圖一到就換，最多等 1.5 秒，而且至少等 3 次更新（手機卡頓一下時，光看時鐘會來不及傳）。
-    /// 剛換路線的話，再來先放「換路線中」，最多到 6 秒。都不行才讓儀表自己畫原廠的圖
+    /// 剛換路線的話，再來先放「換路線中」，最多到 6 秒（而且至少到第 7 次更新）。都不行才讓儀表自己畫原廠的圖
     func show(_ f: Frame) {
         guard running, Date() >= lastNav else { return }
         var g: Frame? = f
         if f.id != last?.id, !f.pics.isEmpty, !f.pics.contains(where: { store[$0] != nil }) {
             let h = hold.flatMap { $0.f.id == f.id ? $0 : nil }, t = h?.at ?? Date(), n = (h?.n ?? 0) + 1, late = -t.timeIntervalSinceNow
             hold = (f, t, n)
-            if late < 1.5 || n < 4 { g = last } else if late < 6, let l = last, Self.route(l.id) != Self.route(f.id), store[Self.swap(night)] != nil {
+            if late < 1.5 || n < 4 { g = last } else if late < 6 || n < 8, let l = last, Self.route(l.id) != Self.route(f.id), store[Self.swap(night)] != nil {
                 var c = f
                 c.pics = [Self.swap(night)]; c.top = nil; c.id = "換路線"
                 g = c; last = c
@@ -756,7 +757,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
                 sending = false
                 pump()
             }
-        } else if let (k, v) = store.first(where: { k, v in now.timeIntervalSince(v.used) > (full ? 1.5 : 3) && !need.contains { $0.key == k } }) {
+        } else if let (k, v) = store.first(where: { k, v in now.timeIntervalSince(v.used) > (full ? 1.5 : 3) && !need.contains { $0.key == k } && last?.has(k) != true }) {      // 還在顯示的不刪（卡住幾秒時會誤以為沒在用）
             sending = true
             store[k] = nil
             Task { await drop(v.file, v.ft); sending = false; pump() }
