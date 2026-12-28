@@ -527,6 +527,9 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
         SelfTest.say(String(format: "　最久 %.0f 秒沒傳圖、忘記 %d 次、同時最大 %d KB、編號最大 %d、重用 %d 次", idleMax, forgot, heapMax / 1024, topNo, reuse))
         SelfTest.say("\(bare == 0 ? "◯" : "✗") \(s)：跑出原廠畫面 \(bare) 次\(bare == 0 ? "" : "，圖示 \(bareIcons)")")
         SelfTest.say("\(mixed == 0 ? "◯" : "✗") \(s)：日夜的圖混在一起 \(mixed) 次")
+        clear()
+    }
+    func clear() {
         bare = 0; bareIcons = []; mixed = 0
         full = 0; forgot = 0; idleMax = 0; heapMax = 0; topNo = 0; reuse = 0
         asks = 0; navs = 0; images = 0; bytes = 0; most = 0; icons = []; gapMax = 0; dones = 0; sizes = [:]; cancels = 0
