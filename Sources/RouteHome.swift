@@ -1153,7 +1153,7 @@ struct RouteHome: View {
         ForEach(p.hits.filter(\.clear)) { x in
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: "clock").font(.subheadline.weight(.semibold)).foregroundStyle(Tea.accent)
-                Text("台\(x.shut.road)線 \(x.shut.place)：\(x.shut.clock)封閉。現在出發約 \(Self.hm(x.eta)) 經過，過得去").font(.footnote).foregroundStyle(Tea.ink).fixedSize(horizontal: false, vertical: true)
+                Text("台\(x.shut.road)線 \(x.shut.place)：\(x.shut.clock)封閉。現在出發約 \(Self.hm(x.eta)) 經過，過得去\(x.shut.text.contains("放行") ? "，但白天也要等放行" : "")").font(.footnote).foregroundStyle(Tea.ink).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
             }.padding(12).background(Tea.soft, in: RoundedRectangle(cornerRadius: 14))
         }
