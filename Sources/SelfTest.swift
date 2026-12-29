@@ -1287,6 +1287,45 @@ enum SelfTest {
         } else { check(false, "台28 算不出路線") }
     }
 
+    /// 儀表提醒施工：1 公里前開始、經過時、過了換回來。台1線後龍 111.7–112.3 公里，12/28 白天只封北上
+    @MainActor static func dig(_ v: Navigator) async {
+        func check(_ ok: Bool, _ s: String) { say("\(ok ? "◯" : "✗") \(s)") }
+        let keep = (Roads.stub, Roads.stub2, Roads.fake, Rain.stub)
+        Roads.stub = { sample() }; Roads.stub2 = { sample2() }; Roads.fake = at("2026-12-28T10:00"); Rain.stub = { dry() }; Roads.shared.forget(); Rain.shared.forget()
+        await Roads.shared.load(most: 10)
+        defer { (Roads.stub, Roads.stub2, Roads.fake, Rain.stub) = keep; Roads.shared.forget(); Rain.shared.forget() }
+        guard let r = try? Router.shared.route(.init(latitude: 24.5849, longitude: 120.76784), .init(latitude: 24.62111, longitude: 120.80826)) else { say("✗ 算不出路線"); return }
+        let hit = Router.shared.hits(r, Roads.shared.list).first { $0.shut.road == "1" }
+        check(hit?.core != nil && hit!.core!.b - hit!.core!.a > 300 && hit!.core!.b - hit!.core!.a < 1000 && hit!.core!.a >= hit!.s, String(format: "公告 0.6 公里，路線上對到第 %.0f 到 %.0f 公尺（多抓的是 %.0f 到 %.0f）", hit?.core?.a ?? 0, hit?.core?.b ?? 0, hit?.s ?? 0, hit?.end ?? 0))
+        let m = FakeMeter.shared, k = v.meter
+        m.meter = k; m.answers = []; m.key = true; m.plugged = true; m.delay = 1
+        v.start(r, Place(name: "後龍", detail: "", lat: 24.62111, lon: 120.80826), sim: true); v.rate = 2
+        guard await until(200, "開始", { k.phase == .running && m.lowPic != nil }) else { await quit(v); return }
+        check(v.show.dig.isEmpty && k.has.contains { $0.hasPrefix("下-") && !$0.contains("施工") }, "離施工還遠：照常寫幾點到")
+        var seen: [String] = [], strips = Set<String>(), blank = 0, shot = false
+        let t0 = Date()
+        while -t0.timeIntervalSinceNow < 420, v.on, !v.done, seen.isEmpty || !v.show.dig.isEmpty {
+            if !v.show.dig.isEmpty, seen.last != v.show.dig { seen.append(v.show.dig) }
+            for x in k.has where x.hasPrefix("下-施工") { strips.insert(String(x.dropFirst(4).prefix { $0 != "-" })) }
+            if m.lowPic == nil { blank += 1 }
+            if !shot, v.show.dig == "800 公尺", strips.contains("800 公尺") { shot = true; v.paused = true; await nap(2); await both("38dig"); v.paused = false }
+            await nap(0.1)
+        }
+        check(seen == ["1 公里", "800 公尺", "600 公尺", "400 公尺", "200 公尺", "施工中"], "一路顯示：\(seen.joined(separator: " → "))")
+        check(strips.count >= 4 && strips.contains("施工中") && blank < 5, "儀表下條真的有換：\(strips.sorted().joined(separator: "、"))，空著 \(blank) 次")
+        await nap(8)
+        check(v.show.dig.isEmpty && !v.show.eta.isEmpty && k.has.contains { $0.hasPrefix("下-\(v.show.eta)") || $0.hasPrefix("下-") && !$0.contains("施工") }, "過了以後換回幾點到（\(v.show.eta)）")
+        v.stop(); _ = await until(30, "收尾") { m.clean && k.phase == .idle }
+        check(k.book.lines.contains { $0.contains("🔋 結束") }, "結束時有記電量")
+        m.report("施工提醒"); v.close(); await nap(1)
+        // 每一種字、和雨一起出現也要放得下：拼成一張給人看
+        let l = ["1 公里", "800 公尺", "施工中", "等放行"], w = UIGraphicsImageRenderer(size: CGSize(width: 1040, height: 260)).jpegData(withCompressionQuality: 0.9) { c in
+            UIColor.gray.setFill(); c.fill(CGRect(x: 0, y: 0, width: 1040, height: 260))
+            for (i, x) in l.enumerated() { for j in 0..<3 { UIImage(data: Painter.low("18:20", j == 1 ? "12 分" : "12.5 公里", sky: j == 1 ? 0 : nil, dig: x, night: j == 2))?.draw(at: CGPoint(x: 5 + 260 * i, y: 5 + 85 * j)) } }
+        }
+        save("dig", w)
+    }
+
     /// 前面有沒有雨：判斷、顯示、消失
     @MainActor static func rain(_ v: Navigator) async {
         func check(_ ok: Bool, _ s: String) { say("\(ok ? "◯" : "✗") \(s)") }

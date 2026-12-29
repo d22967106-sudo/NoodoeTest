@@ -1579,6 +1579,7 @@ struct RouteHome: View {
         if part("plan") { await SelfTest.plans(p); p.trips = []; p.clear() }
         if part("roads") { await SelfTest.roads(); await closures(nap) }
         if part("rain") { await SelfTest.rain(nav) }
+        if part("dig") { await SelfTest.dig(nav) }
         if part("change") { await change(nap) }
         if part("pic") { await SelfTest.pictures() }
         SelfTest.calm = true; SelfTest.noMap = true      // 後面都是導航，不用畫首頁地圖：Intel 模擬器畫一次會卡一分多鐘

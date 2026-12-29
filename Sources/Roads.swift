@@ -353,6 +353,7 @@ struct Hit: Identifiable, Sendable {
     let shut: Shut, s: Double, sure: Bool, exact: Bool, mark: CLLocationCoordinate2D, cut: [CLLocationCoordinate2D]
     var id: String { shut.id }
     var end = 0.0                       // 離開封閉那段是第幾公尺
+    var core: (a: Double, b: Double)?   // 公告寫的那段本身（s、end 前後多抓了 600 公尺），儀表提醒用
     var eta: Date?                      // 大約幾點經過
     var clear = false                   // 照現在出發，經過時剛好沒在封
     var other = false                   // 只封對向，騎的這邊沒封
@@ -578,6 +579,11 @@ struct Hit: Identifiable, Sendable {
             let m = part.min { off($0) < off($1) } ?? part[0]
             var h = Hit(shut: x, s: s[m.a], sure: sure, exact: spot != nil, mark: m.mid, cut: part.map(\.mid))
             h.end = s[part.map(\.b).max() ?? m.b]; h.other = other
+            if spot == nil, let a = x.a {      // 一點一點對里程牌，找公告寫的起點和終點
+                let b = x.b ?? a
+                let q = part.flatMap { Array($0.a...$0.b) }.compactMap { i in Posts.km(x.road, line[i]).map { (s[i], max(0, max(a - $0, $0 - b))) } }
+                if let least = q.map(\.1).min() { let l = q.filter { $0.1 <= least + 0.03 }.map(\.0); h.core = (l.min() ?? h.s, l.max() ?? h.end) }
+            }
             out.append(h)
         }
         return out.sorted { $0.s < $1.s }

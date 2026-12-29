@@ -102,6 +102,15 @@ struct NavView: View {
                     Text(nav.show.rainFar).foregroundStyle(Tea.sub)
                 }.font(.footnote.weight(.semibold)).monospacedDigit()
             }
+            if !nav.show.dig.isEmpty {
+                Rectangle().fill(Tea.line).frame(height: 1)
+                HStack(spacing: 8) {
+                    Image(systemName: "cone.fill").foregroundStyle(Tea.accent)
+                    Text(nav.show.digWhat).lineLimit(1).foregroundStyle(Tea.ink)
+                    Spacer(minLength: 0)
+                    Text(nav.show.dig).foregroundStyle(Tea.sub)
+                }.font(.footnote.weight(.semibold)).monospacedDigit()
+            }
             if !nav.show.note.isEmpty { Text(nav.show.note).font(.footnote.weight(.medium)).foregroundStyle(Tea.accent) }
             if !nav.show.via.isEmpty {
                 HStack(spacing: 8) {

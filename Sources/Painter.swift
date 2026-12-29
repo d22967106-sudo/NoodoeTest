@@ -332,17 +332,31 @@ enum Painter {
         }
     }
     /// 下條 251×77：幾點到、還剩多少。sky＝前面有雨（0，right 是幾分鐘後）或還在雨裡（1，right 是幾分鐘後出去）
-    static func low(_ eta: String, _ right: String, sky: Int? = nil, night: Bool) -> Data {
+    /// dig＝快到施工：左邊換成三角錐和還有多遠（1 公里、800 公尺…施工中）
+    static func low(_ eta: String, _ right: String, sky: Int? = nil, dig: String? = nil, night: Bool) -> Data {
         let k = night ? Skin.night : Skin.day
         return png(251, 77) { c in
             bar(c, CGRect(x: 0, y: 4, width: 251, height: 70), 23, k.line); bar(c, CGRect(x: 2, y: 6, width: 247, height: 66), 21, k.page)
             // 縮小的倍數取整齊的數字：每一種字體大小系統都會留一份快取（約 0.15 MB），大小一直變會越騎越吃記憶體
-            let a = eta + " 到", icon = sky == nil ? 0.0 : 49.0, big = sky == nil ? 29.0 : 31.0, x = wide(a, 33), y = wide(right, big), all = x + y + icon
-            let z = sky == nil ? min(1, floor(206 / all * 40) / 40) : 0.85, x0 = 125.5 - (all * z + 22) / 2, q = x0 + x * z + 22      // 天氣那種固定大小，分鐘變了不會忽大忽小
-            text(a, x0 + x * z / 2, 39, 33 * z, k.ink, .bold); text(right, q + (icon + y / 2) * z, 39, big * z, k.ink, .bold)
-            k.sub.setFill(); c.fill(CGRect(x: x0 + x * z + 10, y: 26, width: 2, height: 27))
+            let a = dig ?? eta + " 到", lead = dig == nil ? 0.0 : 42.0, icon = sky == nil ? 0.0 : 49.0, big = sky == nil ? 29.0 : 31.0, x = wide(a, 33), y = wide(right, big), all = lead + x + y + icon
+            let z = sky == nil ? min(1, floor(206 / all * 40) / 40) : min(0.85, floor((dig == nil ? 999 : 206) / all * 40) / 40), x0 = 125.5 - (all * z + 22) / 2, q = x0 + (lead + x) * z + 22      // 天氣那種固定大小，分鐘變了不會忽大忽小
+            if dig != nil { cone(c, x0 + 17 * z, 39, 38 * z, k.arrow, k.page) }
+            text(a, x0 + (lead + x / 2) * z, 39, 33 * z, k.ink, .bold); text(right, q + (icon + y / 2) * z, 39, big * z, k.ink, .bold)
+            k.sub.setFill(); c.fill(CGRect(x: x0 + (lead + x) * z + 10, y: 26, width: 2, height: 27))
             if let sky { weather(c, sky, q + 22 * z, sky == 0 ? 39 : 39.5, 44 * z, k.arrow) }
         }
+    }
+    /// 三角錐，高 h，中心在 (x, y)
+    private static func cone(_ c: CGContext, _ x: Double, _ y: Double, _ h: Double, _ col: UIColor, _ gap: UIColor) {
+        let w = h * 0.86, top = y - h / 2
+        func part(_ a: Double, _ b: Double, _ f: UIColor) {
+            func half(_ t: Double) -> Double { w * (0.06 + 0.30 * t) }
+            c.beginPath(); c.move(to: CGPoint(x: x - half(a), y: top + h * 0.86 * a)); c.addLine(to: CGPoint(x: x + half(a), y: top + h * 0.86 * a))
+            c.addLine(to: CGPoint(x: x + half(b), y: top + h * 0.86 * b)); c.addLine(to: CGPoint(x: x - half(b), y: top + h * 0.86 * b)); c.closePath()
+            c.setFillColor(f.cgColor); c.fillPath()
+        }
+        bar(c, CGRect(x: x - w / 2, y: y + h * 0.34, width: w, height: h * 0.16), h * 0.05, col)
+        part(0, 1, col); part(0.28, 0.44, gap); part(0.64, 0.80, gap)
     }
     /// 天氣圖示，寬約 s：0 雲和雨、1 太陽
     private static func weather(_ c: CGContext, _ sky: Int, _ x: Double, _ y: Double, _ s: Double, _ col: UIColor) {

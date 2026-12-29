@@ -430,9 +430,10 @@ final class Router: @unchecked Sendable {
 
     /// 路線每一小段的路名（省道是「3」「14甲」這種號碼），a、b＝在路線的第幾點
     func names(_ r: RouteResult) -> [(a: Int, b: Int, names: [String])] {
-        var o: [(a: Int, b: Int, names: [String])] = [], off = 0
-        for shape in r.shapes {
-            let l = Self.decode(shape)
+        let ls = r.shapes.map { Self.decode($0) }
+        // 沒照轉時先直走的那段接在最前面，不在 shapes 裡，要往後推
+        var o: [(a: Int, b: Int, names: [String])] = [], off = max(0, r.line.count - 1 - ls.reduce(0) { $0 + max(0, $1.count - 1) })
+        for (shape, l) in zip(r.shapes, ls) {
             if let (es, k) = trace(shape, l, ["edge.names", "edge.begin_shape_index", "edge.end_shape_index"]) {
                 for e in es {
                     guard let a = (e["begin_shape_index"] as? NSNumber)?.intValue, let b = (e["end_shape_index"] as? NSNumber)?.intValue else { continue }
@@ -445,13 +446,15 @@ final class Router: @unchecked Sendable {
     }
     /// 路線上的封閉和管制
     /// 照現在出發算幾點會經過：前面留 30 分、後面多留四成再加 30 分，這段時間都沒在封才算過得去
-    func hits(_ r: RouteResult, _ all: [Shut]) -> [Hit] {
+    /// pos＝已經騎到第幾公尺（騎車中用）
+    func hits(_ r: RouteResult, _ all: [Shut], from pos: Double = 0) -> [Hit] {
         guard !all.isEmpty else { return [] }
         let now = Roads.now(), pace = r.seconds / max(1, r.km * 1000)
         return Roads.hits(r.line, names(r), all).compactMap { h in
             var h = h
-            h.eta = now + h.s * pace * 1.2
-            let idle = !h.shut.busy(max(now, now + h.s * pace - 1800), now + max(h.s, h.end) * pace * 1.4 + 1800)
+            let a = max(0, h.s - pos), z = max(a, h.end - pos)
+            h.eta = now + a * pace * 1.2
+            let idle = !h.shut.busy(max(now, now + a * pace - 1800), now + z * pace * 1.4 + 1800)
             if h.shut.level == 0, idle { return nil }      // 經過時沒在施工
             h.clear = h.shut.level == 2 && idle
             return h

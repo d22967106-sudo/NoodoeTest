@@ -60,6 +60,7 @@ final class Track: @unchecked Sendable {
     let bends: [(from: Double, by: Double)]                     // 每個彎：進去的方向、轉幾度
     var total: Double { s[s.count - 1] }
     let no: Int                                                 // 第幾條路線，圖的名字用
+    let route: RouteResult                                      // 比對前面的施工要用
     private let before: Int                                     // 之前已經過了幾個中繼點，編號接著算
     private static let lock = NSLock()
     private static var made = 0
@@ -67,7 +68,7 @@ final class Track: @unchecked Sendable {
     private static let skip: Set<Int> = [0, 1, 2, 3, 4, 5, 6, 7, 8, 17, 22, 25, 27, 28, 29, 37, 38]   // 出發、直走、匯入等，不用提示
 
     init(_ r: RouteResult, before: Int = 0) {
-        no = Self.number(); self.before = before
+        no = Self.number(); self.before = before; route = r
         var l = r.line
         while l.count < 2 { l.append(l.last ?? CLLocationCoordinate2D(latitude: 23.75, longitude: 120.95)) }
         var a = [0.0]
