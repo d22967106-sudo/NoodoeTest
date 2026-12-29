@@ -230,10 +230,24 @@ enum SelfTest {
 
     struct Rnd { var s: UInt64 = 88172645463325252; mutating func next() -> Double { s ^= s << 13; s ^= s >> 7; s ^= s << 17; return Double(s % 1_000_000) / 1e6 }
         mutating func gauss(_ g: Double) -> Double { g * sqrt(-2 * log(max(1e-9, next()))) * cos(2 * .pi * next()) } }
+    /// 該轉卻直直騎會騎上哪條路：從路口前方 15 公尺算起；前面沒有機車能走的路就是 nil，現實中不會這樣走錯
+    static func ahead(_ t: Track, _ i: Int) -> Track? {
+        let h = t.bends[i].from, a = Router.move(t.point(t.turns[i].s), h, 15)
+        func same(_ x: CLLocationCoordinate2D, _ y: CLLocationCoordinate2D) -> Bool { abs(Router.diff(Router.bearing(x, y), h)) < 40 }
+        guard let r = try? Router.shared.route(a, Router.move(a, h, 600), heading: h, via: []), r.line.count > 2, r.km < 1.4, Router.km(a, r.line[0]) < 0.012, same(r.line[0], Router.along(r.line, 0, 1)) else { return nil }
+        let w = Track(r)
+        return w.total > 200 && same(w.point(0), w.point(60)) ? w : nil      // 開頭 60 公尺都要往前，不能馬上又轉回原路線
+    }
+    /// 走錯後騎了 d 公尺的位置和方向
+    static func astray(_ w: Track, _ o: CLLocationCoordinate2D, _ h: Double, _ d: Double) -> (CLLocationCoordinate2D, Double) {
+        let q = min(w.total, d - 15)
+        return q < 0 ? (Router.move(o, h, d), h) : (w.point(q), w.heading(max(0, q - 4), min(w.total, q + 4)))
+    }
+
     /// 用真的路線加上定位誤差，看會不會誤判走錯、漏轉多久發現
     @MainActor static func follow() {
         let rows = ((try? String(contentsOfFile: (env["NT_DIR"] ?? "") + "/routes.tsv", encoding: .utf8)) ?? "").split(separator: "\n").filter { !$0.hasPrefix("#") }.map { $0.components(separatedBy: "\t") }
-        var r = Rnd(), err: [Double] = [], off = 0, n = 0, dist = 0.0, late: [Double] = [], miss = 0
+        var r = Rnd(), err: [Double] = [], off = 0, n = 0, dist = 0.0, late: [Double] = [], miss = 0, none = 0
         for x in rows where x.count > 6 {
             guard let a = Double(x[2]), let b = Double(x[3]), let c = Double(x[5]), let d = Double(x[6]), let t = track(a, b, c, d), t.total < 40000 else { continue }
             n += 1; dist += t.total / 1000
@@ -249,19 +263,20 @@ enum SelfTest {
                 err.append(abs(f.now(now) - g.s))
             }
             for (i, u) in t.turns.enumerated() where [10, 11, 14, 15].contains(u.type) && u.s > 150 && i < 12 {   // 該轉沒轉，直直往前
+                guard let w = ahead(t, i) else { none += 1; continue }
                 var s = max(0, u.s - 300), k = 0.0, hit: Double?, f = Follower(t, at: s)
-                let h = t.heading(u.s - 25, u.s - 2), o = t.point(u.s)
+                let h = t.bends[i].from, o = t.point(u.s)
                 for _ in 0..<60 {
                     s += 11; k += 1
                     var p = t.point(s), c = t.heading(s - 4, s + 1)
-                    if s >= u.s { c = h; p = .init(latitude: o.latitude + (s - u.s) * cos(h * .pi / 180) / 110570, longitude: o.longitude + (s - u.s) * sin(h * .pi / 180) / 101000) }
+                    if s >= u.s { (p, c) = astray(w, o, h, s - u.s) }
                     if f.feed(Fix(at: p, acc: 8, speed: 11, course: c + r.gauss(5), time: k)) == .off { hit = (s - u.s) / 11; break }
                 }
                 if let hit { late.append(hit) } else { miss += 1 }
             }
         }
         err.sort(); late.sort()
-        say(String(format: "跟路線：%d 條 %.0f 公里，位置誤差中位 %.0f、95%% %.0f 公尺，誤判走錯 %d 次；漏轉 %d 次，中位 %.1f 秒、最慢 %.1f 秒發現，沒發現 %d 次", n, dist, err[err.count / 2], err[err.count * 95 / 100], off, late.count, late[late.count / 2], late.last ?? 0, miss))
+        say(String(format: "跟路線：%d 條 %.0f 公里，位置誤差中位 %.0f、95%% %.0f 公尺，誤判走錯 %d 次；漏轉 %d 次，中位 %.1f 秒、最慢 %.1f 秒發現，沒發現 %d 次（另外 %d 個彎前面沒有路，不測）", n, dist, err[err.count / 2], err[err.count * 95 / 100], off, late.count, late[late.count / 2], late.last ?? 0, miss, none))
         if off > 1 || err[err.count * 95 / 100] > 25 || late[late.count / 2] > 4 { say("✗ 跟路線的結果不合格") }
     }
 
@@ -648,10 +663,8 @@ enum SelfTest {
                         _ = go(Router.move(w.point(q), head(q) + (z.next() < 0.5 ? -1 : 1) * u(40, 130), u(200, 450)), "抄小路")
                     }
                 } else if p == 1, v >= gap {
-                    let h = w.bends[i].from, c = w.point(t.s), a = Router.move(c, h, 15)
-                    if let r = try? Router.shared.route(a, Router.move(a, h, 600), heading: h, via: []), r.line.count > 2, Router.km(a, r.line[0]) < 0.012,
-                       abs(Router.diff(Router.bearing(r.line[0], Router.along(r.line, 0, 1)), h)) < 40, r.km < 1.4 {
-                        w = Track(r); q = 0; own = true; why = "沒照轉"; react = nil; plan = [:]
+                    if let x = SelfTest.ahead(w, i) {
+                        w = x; q = 0; own = true; why = "沒照轉"; react = nil; plan = [:]
                     } else { plan[i] = 0 }
                 } else if p == 2, v >= gap - 1 {
                     let h = w.bends[i].from
@@ -1508,7 +1521,7 @@ enum SelfTest {
                 let c = C[min(C.count - 1, Int(z.next() * Double(C.count)))], a = Router.move(.init(latitude: c.0, longitude: c.1), u(0, 360), u(100, 2500)), b = Router.move(a, u(0, 360), u(4000, 9000))
                 guard let r = try? Router.shared.route(a, b, via: []), r.km > 3, r.km < 16 else { continue }
                 let q = Track(r)
-                if !straight { if q.turns.count > 4, q.turns[0].s > 350, (0..<3).contains(where: { q.bends[$0].by >= 50 && !q.turns[$0].end && q.turns[$0].s < 2500 }) { return r }; continue }
+                if !straight { if q.turns.count > 4, q.turns[0].s > 350, q.turns.indices.contains(where: { q.turns[$0].s > 800 && q.turns[$0].s < 3000 && q.bends[$0].by >= 50 && !q.turns[$0].end && ahead(q, $0) != nil }) { return r }; continue }
                 guard let i = q.turns.indices.dropLast().first(where: { q.turns[$0 + 1].s - q.turns[$0].s > 2300 }) else { continue }
                 let d = q.turns[i].s + 60
                 if let n = try? Router.shared.route(q.point(d), b, heading: q.heading(d, d + 20), via: []), Track(n).turns[0].s > 2000 { return n }
@@ -1532,19 +1545,27 @@ enum SelfTest {
                 await nap(1)
             }
         }
-        /// 騎到下一個大彎，直直騎過去；mid＝過路口 2 秒後做的事
+        /// 騎到下一個大彎，沒轉、騎上前面真的有的路；mid＝過路口 2 秒後做的事
         func miss(_ mid: () async -> Void) async {
-            guard let i = t.turns.indices.first(where: { t.turns[$0].s > s + 40 && t.bends[$0].by >= 50 && !t.turns[$0].end }) else { say("✗ 沒有彎可以走錯"); return }
+            var hit: (i: Int, w: Track)?
+            for i in t.turns.indices where hit == nil && t.turns[i].s > s + 40 && t.bends[i].by >= 50 && !t.turns[i].end { if let w = ahead(t, i) { hit = (i, w) } }
+            guard let (i, w) = hit else { say("✗ 沒有彎可以走錯"); return }
             for _ in 0..<400 where t.turns[i].s - s > sp + 1 { await ride(1) }
-            let o = t.point(t.turns[i].s), h = t.bends[i].from, was = t!; var d = 0.0, n = 0
-            while v.road === was, n < 90 {
+            let o = t.point(t.turns[i].s), h = t.bends[i].from, was = t!; var d = 0.0, n = 0, took: Int?
+            while n < 90 {
                 sp = min(12, sp + 2); d += sp; went += sp; m.speed = sp; n += 1
-                send(Router.move(o, h, d), h)
+                let (p, c) = astray(w, o, h, d)
+                send(p, c)
                 if n == 2 { await mid() }
                 await nap(1)
+                guard let q = v.road, q !== was else { continue }
+                if took == nil { took = n }
+                let g = Rider.near(q, p, 0, 600)      // 新路線從車子這裡開始才接著騎，還沒接上就繼續往前
+                if g.d < 25 { t = q; s = g.s; break }
             }
-            check(v.road !== was, "　走錯後 \(n) 秒換新路線")
-            if let q = v.road { t = q; s = v.place.pos }
+            check(took != nil && t !== was, "　走錯後 \(took.map { "\($0)" } ?? "一直沒有") 秒換新路線，\(n) 秒接上")
+            if let k = took, k > 10 { say(String(format: "　⚠️ 超過 10 秒才發現：路口 %.5f,%.5f 方向 %.0f", o.latitude, o.longitude, h)) }
+            if t === was, let q = v.road { t = q; s = v.place.pos }
         }
         let jobs: [(String, Bool, () async -> Void)] = [
             ("隧道裡斷線，出來剛好停紅燈", true, {      // 慢慢騎進去、裡面加速、停著出來：車速和里程都幫不上忙
@@ -1646,7 +1667,7 @@ enum SelfTest {
         var rests = times([20, 65, 110, 155]), cuts = times([35, 92, 140]), tubes = times([50, 122, 168]), flips = times([28, 58, 88, 118, 148, 172]), errs = stride(from: 6.0, to: 178, by: 8).map { $0 * x }
         var tunnel: [Double] = [], rolling = true
         var rest: Double?, cut: Double?, tube: Double?, want = false, wantAt = 0.0, red: Double?, redAt = 150.0, reds = 0
-        var wrong: (o: CLLocationCoordinate2D, h: Double, d: Double, from: Double)?
+        var wrong: (o: CLLocationCoordinate2D, h: Double, d: Double, from: Double, w: Track)?
         let t0 = Date(); var last = 0.0, n = 0
         func feed(_ p: CLLocationCoordinate2D, _ v1: Double, _ c: Double, _ acc: Double = 6) {
             v.got(Fix(at: .init(latitude: p.latitude + z.gauss(3) / 110570, longitude: p.longitude + z.gauss(3) / 101000), acc: acc, speed: v1, course: v1 > 1 ? c : nil, time: Date().timeIntervalSinceReferenceDate))
@@ -1685,7 +1706,8 @@ enum SelfTest {
             if now > redAt, wrong == nil, tube == nil, cut == nil, gapTo > 60 { redAt = now + 150 + 120 * z.next(); red = now + 12 + 40 * z.next(); reds += 1; sp = 0; m.drive(false); continue }
             if var w = wrong {   // 直直騎，直到換了新路線
                 sp = min(14, sp + 2 * dt); w.d += sp * dt; went += sp * dt; wrong = w
-                feed(Router.move(w.o, w.h, w.d), sp, w.h)
+                let (p, c) = astray(w.w, w.o, w.h, w.d)
+                feed(p, sp, c)
                 if let q = v.road, q !== t { slow.append(now - w.from); t = q; s = v.place.pos; wrong = nil; plan += 1 } else if w.d > 600 { say("✗ 走錯 600 公尺還沒換路線"); t = v.road ?? t; s = v.place.pos; wrong = nil }
                 continue
             }
@@ -1694,7 +1716,7 @@ enum SelfTest {
             let top = jam ? 0 : min(19, sqrt(30 + 3.2 * max(0, gapTo - 4)))
             sp = top > sp ? min(top, sp + 1.8 * dt) : max(top, sp - 4 * dt)
             let u = t.turns[i].s
-            if want, gapTo < sp * dt + 1, t.bends[i].by >= 50, v.ready, !t.turns[i].end, !t.turns[i].via { want = false; wrong = (t.point(u), t.bends[i].from, s + sp * dt - u, now) }
+            if want, gapTo < sp * dt + 1, t.bends[i].by >= 50, v.ready, !t.turns[i].end, !t.turns[i].via, let w = ahead(t, i) { want = false; wrong = (t.point(u), t.bends[i].from, s + sp * dt - u, now, w) }
             s = min(t.total, s + sp * dt); went += sp * dt; m.speed = sp
             if tube != nil, (sp > 0.5) != rolling { rolling = sp > 0.5; m.drive(rolling) } else if tube == nil { rolling = true }
             if tube == nil, wrong == nil { feed(t.point(s), sp, t.heading(s - 4, s + 4)) }
@@ -1729,7 +1751,10 @@ enum SelfTest {
         say(String(format: "從目前位置出發：離模擬定位 %.0f 公尺", Router.km(here, .init(latitude: 25.0478, longitude: 121.5170)) * 1000))
         var r = Rnd(), s = 0.0, re = 0, wrong = -1.0, h = 0.0, o = here, stop = 0.0
         v.trace = { _ in re += 1 }
-        let u = t.turns.first { $0.s > 120 && !$0.end }?.s ?? 1e9
+        var hit: (s: Double, h: Double, w: Track)?
+        for i in t.turns.indices where hit == nil && t.turns[i].s > 120 && !t.turns[i].end && !t.turns[i].via && t.bends[i].by >= 50 { if let w = ahead(t, i) { hit = (t.turns[i].s, t.bends[i].from, w) } }
+        guard let x = hit else { say("✗ 沒有彎可以走錯"); return }
+        let u = x.s
         func feed(_ p: CLLocationCoordinate2D, _ sp: Double, _ c: Double) {
             v.got(Fix(at: .init(latitude: p.latitude + r.gauss(2) / 110570, longitude: p.longitude + r.gauss(2) / 101000), acc: 6, speed: sp, course: sp > 1 ? c : nil, time: Date().timeIntervalSinceReferenceDate))
         }
@@ -1740,7 +1765,8 @@ enum SelfTest {
         while !v.done, v.on, -t0.timeIntervalSinceNow < 450 {
             if wrong >= 0 {   // 直直騎，直到換了新路線
                 wrong += 13
-                feed(.init(latitude: o.latitude + wrong * cos(h * .pi / 180) / 110570, longitude: o.longitude + wrong * sin(h * .pi / 180) / 101000), 13, h)
+                let (p, c) = astray(x.w, o, h, wrong)
+                feed(p, 13, c)
                 if let n = v.road, n !== t {
                     say(String(format: "漏轉後 %.0f 公尺換好新路線：%.1f 公里，重新規劃 %d 次", wrong, n.total / 1000, re))
                     t = n; s = v.place.pos; wrong = -1
@@ -1749,7 +1775,7 @@ enum SelfTest {
                 if s > t.total * 0.6, stop == 0 { stop = 8; m.drive(false); m.flip(2) }
                 if stop > 1 { stop -= 1; feed(t.point(s), 0, 0); if stop <= 1 { m.drive(true) } } else {
                     s += 13; feed(t.point(s), 13, t.heading(s - 4, s + 1))
-                    if re == 0, s >= u { h = t.heading(u - 25, u - 2); o = t.point(u); wrong = s - u }
+                    if re == 0, s >= u { h = x.h; o = t.point(u); wrong = s - u }
                 }
             }
             await nap(1)
