@@ -234,7 +234,7 @@ final class Planner: NSObject, ObservableObject, CLLocationManagerDelegate {
             hits = h
             soak = from == nil || ride != nil ? Self.rain(r) : nil
             tell()
-            for x in h.filter({ $0.shut.level == 2 }).prefix(4) {      // 先算好避開要多走多少，車主才好選
+            for x in h.filter(\.stop).prefix(4) {      // 先算好避開要多走多少，車主才好選
                 let w = await Self.around([x], r, self)
                 guard my == job, result?.id == r.id else { return }
                 ways[x.id] = w
@@ -244,7 +244,8 @@ final class Planner: NSObject, ObservableObject, CLLocationManagerDelegate {
     }
     private func tell() {
         var l: [String] = []
-        if Roads.on { if !Roads.shared.usable { l.append("查不到省道封閉") } else if let t = Roads.shared.at, -t.timeIntervalSinceNow > 3600 { l.append("省道封閉是 \(Int(-t.timeIntervalSinceNow / 3600)) 小時前的資料") } }
+        if Roads.on { if !Roads.shared.usable { l.append("查不到省道封閉") } else if let t = Roads.shared.at, -t.timeIntervalSinceNow > 3600 { l.append("省道封閉是 \(Int(-t.timeIntervalSinceNow / 3600)) 小時前的資料") }
+            if Roads.shared.usable, !Roads.shared.control { l.append("查不到公路局的管制（夜間封閉、坍方可能漏掉）") } }
         if Rain.on, !Rain.shared.fresh { l.append("收不到雷達圖，不知道有沒有雨") }
         unsure = l.isEmpty ? "" : l.joined(separator: "；") + (online ? "。" : "（沒網路）。")
     }
@@ -306,7 +307,7 @@ final class Planner: NSObject, ObservableObject, CLLocationManagerDelegate {
             await a.value; await b.value
         }
         var w = Warn()
-        w.shuts = await Self.find(r).filter { $0.shut.level == 2 && !Roads.shared.passed.contains($0.id) }
+        w.shuts = await Self.find(r).filter { $0.stop && !Roads.shared.passed.contains($0.id) }
         if w.shuts.count == 1, result?.id == r.id, let y = ways[w.shuts[0].id] { w.way = y } else if !w.shuts.isEmpty { w.way = await Self.around(w.shuts, r, self) }      // 剛剛算過就不用再算
         w.soak = Self.rain(r)
         let b = UIDevice.current, v = Double(b.batteryLevel) * 100, h = r.seconds * 1.3 / 3600
@@ -634,7 +635,7 @@ struct AboutView: View {
             }
             card {
                 flip("下雨提醒", "約 10 分鐘前顯示在儀表下方", $rainOff)
-                flip("省道封閉提醒", "規劃路線和出發時查一次", $roadsOff)
+                flip("省道封閉提醒", "經過時有封才問，規劃和出發時各查一次", $roadsOff)
             }
             card {
                 item("版本", "NoodoeTest \(appVersion)")
@@ -965,7 +966,7 @@ struct RouteHome: View {
                     Annotation("", coordinate: b) { Image(systemName: "flag.checkered").font(.system(size: 13, weight: .bold)).foregroundStyle(.white).frame(width: 30, height: 30).background(Tea.ink, in: Circle()) }
                 }
             }
-            ForEach(p.hits.filter { $0.shut.level == 2 }) { x in
+            ForEach(p.hits.filter(\.stop)) { x in
                 Annotation("", coordinate: x.mark) { Image(systemName: "minus.circle.fill").font(.system(size: 25, weight: .bold)).foregroundStyle(.white, Tea.brick).background(.white, in: Circle().inset(by: 2)) }
             }
             if let t = sel {
@@ -1139,13 +1140,21 @@ struct RouteHome: View {
 
     // MARK: 封閉和下雨
     @ViewBuilder private var road: some View {
-        ForEach(p.hits.filter { $0.shut.level == 2 }) { x in shutCard(x) }
+        ForEach(p.hits.filter(\.stop)) { x in shutCard(x) }
         if !p.dodged.isEmpty {
             HStack(spacing: 10) {
                 Image(systemName: "arrow.triangle.branch").font(.subheadline.weight(.semibold)).foregroundStyle(Tea.accent)
                 Text("已避開" + p.dodged.map(\.title).joined(separator: "、")).font(.footnote).foregroundStyle(Tea.ink).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
                 Button("改回原路") { p.undo() }.buttonStyle(TeaLine())
+            }.padding(12).background(Tea.soft, in: RoundedRectangle(cornerRadius: 14))
+        }
+        // 有封閉，但照現在出發，經過時沒在封：只寫一行，不用選
+        ForEach(p.hits.filter(\.clear)) { x in
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "clock").font(.subheadline.weight(.semibold)).foregroundStyle(Tea.accent)
+                Text("台\(x.shut.road)線 \(x.shut.place)：\(x.shut.clock)封閉。現在出發約 \(Self.hm(x.eta)) 經過，過得去").font(.footnote).foregroundStyle(Tea.ink).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
             }.padding(12).background(Tea.soft, in: RoundedRectangle(cornerRadius: 14))
         }
         let slow = p.hits.filter { $0.shut.level == 1 }
@@ -1165,6 +1174,11 @@ struct RouteHome: View {
         if let k = p.soak { rainRow(k).padding(12).background(Tea.soft, in: RoundedRectangle(cornerRadius: 14)) }
         if !p.unsure.isEmpty { Text(p.unsure).font(.caption).foregroundStyle(Tea.sub) }
     }
+    private static func hm(_ d: Date?) -> String {
+        guard let d else { return "" }
+        let f = DateFormatter(); f.dateFormat = "H:mm"; f.timeZone = TimeZone(identifier: "Asia/Taipei")
+        return f.string(from: d)
+    }
     private func rainRow(_ k: Planner.Soak) -> some View {
         HStack(spacing: 12) {
             Image(systemName: "cloud.rain.fill").font(.title3).foregroundStyle(Tea.accent).frame(width: 28)
@@ -1181,7 +1195,7 @@ struct RouteHome: View {
             Image(systemName: "minus.circle.fill").font(.title3).foregroundStyle(.white, Tea.brick)
             VStack(alignment: .leading, spacing: 6) {
                 Text((x.sure ? "" : "可能經過：") + x.shut.title).font(.subheadline.weight(.semibold)).foregroundStyle(Tea.ink)
-                Text(x.shut.end).font(.footnote.weight(.semibold)).foregroundStyle(Tea.brick)
+                Text((x.shut.clock.isEmpty ? "" : x.shut.clock + "，") + x.shut.end).font(.footnote.weight(.semibold)).foregroundStyle(Tea.brick)
                 Text(x.shut.text).font(.footnote).foregroundStyle(Tea.ink).lineLimit(whole.contains(x.id) ? nil : 4).fixedSize(horizontal: false, vertical: true)
                     .onTapGesture { if whole.remove(x.id) == nil { whole.insert(x.id) } }
                 Text(way?.more ?? "正在算避開要多走多少…").font(.footnote).foregroundStyle(Tea.sub)
@@ -1207,7 +1221,7 @@ struct RouteHome: View {
                         Image(systemName: "minus.circle.fill").font(.title3).foregroundStyle(.white, Tea.brick).frame(width: 28)
                         VStack(alignment: .leading, spacing: 2) {
                             Text((x.sure ? "" : "可能經過：") + x.shut.title).font(.subheadline.weight(.semibold)).foregroundStyle(Tea.ink)
-                            Text(x.shut.end).font(.footnote).foregroundStyle(Tea.brick)
+                            Text((x.shut.clock.isEmpty ? "" : x.shut.clock + "，") + x.shut.end).font(.footnote).foregroundStyle(Tea.brick)
                         }.fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 0)
                     }
@@ -1340,6 +1354,8 @@ struct RouteHome: View {
     }
     /// 規劃路線時列出封閉、避開、改回來、照走，和出發前提醒
     private func closures(_ nap: (Double) async -> Void) async {
+        Roads.fake = SelfTest.at("2026-12-28T20:00"); Roads.shared.forget()
+        defer { Roads.fake = nil; Roads.shared.forget() }
         p.clear(); p.from = Place(name: "北埔", detail: "", lat: 24.6985, lon: 121.0560)
         p.setTo(Place(name: "獅潭", detail: "苗栗縣獅潭鄉", lat: 24.5410, lon: 120.9180))
         _ = await until(40) { !p.ways.isEmpty }
@@ -1367,11 +1383,18 @@ struct RouteHome: View {
         p.clear(); p.from = Place(name: "天祥", detail: "", lat: 24.1820, lon: 121.4950); p.setTo(Place(name: "太魯閣", detail: "", lat: 24.1590, lon: 121.6220)); _ = await until(40) { !p.ways.isEmpty }
         say(p.hits.contains { $0.shut.road == "8" } && p.ways.values.contains { $0.route == nil && $0.more.contains("沒有別的路") }, "台8線夜間封閉：\(p.ways.values.map(\.more).joined(separator: "、"))")
         await nap(4); await SelfTest.shot("43only")
+        // 同一條路白天走：不問，只寫一行
+        Roads.fake = SelfTest.at("2026-12-29T10:00"); p.clear(); p.from = Place(name: "天祥", detail: "", lat: 24.1820, lon: 121.4950); p.setTo(Place(name: "太魯閣", detail: "", lat: 24.1590, lon: 121.6220))
+        _ = await until(40) { p.hits.contains { $0.shut.road == "8" } }
+        var calm: Planner.Warn?
+        if let r = p.result { calm = await p.check(r) }
+        say(p.hits.contains { $0.shut.road == "8" && $0.clear } && !p.hits.contains(where: \.stop) && (calm?.shuts.isEmpty ?? true), "台8線夜間封閉，早上 10 點走：只寫一行，出發不問")
+        await nap(3); await SelfTest.shot("44clear")
         // 查不到的時候要說出來
-        Roads.stub = { nil }; Rain.stub = { nil }; Roads.shared.forget(); Rain.shared.forget()
+        Roads.stub = { nil }; Roads.stub2 = { nil }; Rain.stub = { nil }; Roads.shared.forget(); Rain.shared.forget()
         p.clear(); p.setTo(Place(name: "獅潭", detail: "", lat: 24.5410, lon: 120.9180)); _ = await until(40) { !p.unsure.isEmpty }
         say(p.unsure.contains("查不到省道封閉") && p.unsure.contains("收不到雷達圖"), "查不到的時候：寫「\(p.unsure)」")
-        Roads.stub = { SelfTest.sample() }; Rain.stub = { SelfTest.dry() }; Roads.shared.forget(); Rain.shared.forget(); p.clear()
+        Roads.stub = { SelfTest.sample() }; Roads.stub2 = { SelfTest.sample2() }; Rain.stub = { SelfTest.dry() }; Roads.shared.forget(); Rain.shared.forget(); p.clear()
         await nap(1)
     }
 
@@ -1431,7 +1454,7 @@ struct RouteHome: View {
             if let o = SelfTest.env["NT_OUT"] { Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in try? Data([1]).write(to: URL(fileURLWithPath: o + "/beat")) } }
         }
         guard SelfTest.env["NT_DIR"] != nil else { return }
-        Roads.stub = { SelfTest.sample() }; Rain.stub = { SelfTest.dry() }      // 不上網：路況用存好的真實內容，預設沒有雨
+        Roads.stub = { SelfTest.sample() }; Roads.stub2 = { SelfTest.sample2() }; Rain.stub = { SelfTest.dry() }      // 不上網：路況用存好的真實內容，預設沒有雨
         func nap(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1e9)) }
         SelfTest.say(String(format: "啟動到畫面出現 %.1f 秒，其中開圖檔 %d 毫秒", SelfTest.sinceStart(), d.loadMs))
         let t0 = Date()

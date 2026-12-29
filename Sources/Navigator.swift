@@ -186,7 +186,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
             let all = Roads.shared.list.filter { $0.level == 2 && !Roads.shared.passed.contains($0.id) }
             guard !all.isEmpty else { return }
             let h = await Task.detached(priority: .utility) { (try? Router.shared.route(x.at, to.at, via: via, avoid: avoid)).map { Router.shared.hits($0, all) } ?? [] }.value
-            guard on, !done, my == plan, let one = h.first(where: \.sure) ?? h.first else { return }
+            guard on, !done, my == plan, let one = h.first(where: { $0.sure && $0.stop }) ?? h.first(where: \.stop) else { return }
             news = one
             meter.log("🚧 休息後再查：前面\(one.shut.title)")
         }

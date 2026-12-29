@@ -1,0 +1,99 @@
+<?xml version="1.0"?>
+<kml xmlns="http://www.opengis.net/kml/2.2"><Document>
+<Placemark><name>臺東縣海端鄉省道台20臨105線36K+829~44K+0</name><ExtendedData><SchemaData>
+<SimpleData name="UNIT">交通部公路局</SimpleData>
+<SimpleData name="NOTICE_TIME">2026-12-01 07:00:00</SimpleData>
+<SimpleData name="CONTROL_TIME">2026-12-01 07:00:00</SimpleData>
+<SimpleData name="RELEASE_TIME">2026-12-31 17:00:00</SimpleData>
+<SimpleData name="EVENT_NAME"></SimpleData>
+<SimpleData name="ROUTE">臺東縣海端鄉省道台20臨105線36K+829~44K+0</SimpleData>
+<SimpleData name="NOTICE_CATEGORY">預警性管制</SimpleData>
+<SimpleData name="DISASTER_KIND">道路 預警性封閉</SimpleData>
+<SimpleData name="STATUS">常態性午後之夜間預警性封閉。</SimpleData>
+<SimpleData name="IMPLEMENT">台20臨105線36K+829~44K(埡口~向陽路段）每週二、週三、週四管制不開放，其他日開放車輛進入時段為上午7時00分至下午14時00分，並於下午17時00分前離開管制路段，下午17時00分至隔日上午7時00分進行道路封閉管制通行，並於上午7時開放通行前由看守保全進行朝巡，俟安全無虞開放通行。</SimpleData>
+</SchemaData></ExtendedData><LineString><coordinates>120.9609063,23.26406874 120.97,23.262 120.98,23.258</coordinates></LineString></Placemark>
+<Placemark><name>南投縣信義鄉省道台16臨29線0K+0~11K+834</name><ExtendedData><SchemaData>
+<SimpleData name="UNIT">交通部公路局</SimpleData>
+<SimpleData name="NOTICE_TIME">2026-12-01 07:00:00</SimpleData>
+<SimpleData name="CONTROL_TIME">2026-12-01 07:00:00</SimpleData>
+<SimpleData name="RELEASE_TIME">2026-12-31 23:59:00</SimpleData>
+<SimpleData name="EVENT_NAME"></SimpleData>
+<SimpleData name="ROUTE">南投縣信義鄉省道台16臨29線0K+0~11K+834</SimpleData>
+<SimpleData name="NOTICE_CATEGORY">災阻</SimpleData>
+<SimpleData name="DISASTER_KIND">道路 預警性封閉</SimpleData>
+<SimpleData name="STATUS">常態性午後之夜間預警性封閉。</SimpleData>
+<SimpleData name="IMPLEMENT">台16臨29線000K+000~011K+834（地利~合流坪路段）每日17時30分至隔日7時止進行道路封閉管制通行。，並於每日上午7時開放通行前由看守保全進行朝巡，俟安全無虞開放通行。</SimpleData>
+</SchemaData></ExtendedData><LineString><coordinates>120.94372,23.793341 120.95,23.79 120.96,23.78</coordinates></LineString></Placemark>
+<Placemark><name>桃園市復興區省道台7線47K+0~60K+866</name><ExtendedData><SchemaData>
+<SimpleData name="UNIT">交通部公路局</SimpleData>
+<SimpleData name="NOTICE_TIME">2026-12-01 07:00:00</SimpleData>
+<SimpleData name="CONTROL_TIME">2026-12-01 07:00:00</SimpleData>
+<SimpleData name="RELEASE_TIME">2026-12-31 23:59:00</SimpleData>
+<SimpleData name="EVENT_NAME"></SimpleData>
+<SimpleData name="ROUTE">桃園市復興區省道台7線47K+0~60K+866</SimpleData>
+<SimpleData name="NOTICE_CATEGORY">災阻</SimpleData>
+<SimpleData name="DISASTER_KIND">道路 預警性封閉</SimpleData>
+<SimpleData name="STATUS">常態性午後之夜間預警性封閉。</SimpleData>
+<SimpleData name="IMPLEMENT">一、恢復日間(每日8時至18時)通行，如遇落石坍方則不開放通行。  二、其餘時段(夜間18時至翌日上午8時)因夜間視線不佳，路況難以掌握，為確保用路人安全，仍實施預警性封路，後續將視邊坡復建情形，滾動檢討後逐步解除管制措施。</SimpleData>
+</SchemaData></ExtendedData><LineString><coordinates>121.386840,24.678640 121.389340,24.677770 121.391260,24.676970 121.392220,24.674580 121.394750,24.675140 121.396860,24.673680 121.399670,24.673510 121.402040,24.673650 121.404540,24.674390 121.406320,24.674390 121.406990,24.672200 121.407430,24.669830 121.407300,24.668180 121.407250,24.665680 121.406700,24.663470 121.406590,24.661060 121.406420,24.658660 121.406120,24.656120 121.406470,24.653850 121.408860,24.653500 121.409530,24.651530 121.410680,24.649400 121.413230,24.648180 121.415130,24.646510 121.417200,24.644970 121.418330,24.642650 121.419190,24.643120 121.419630,24.645700 121.420800,24.647960 121.422380,24.649090 121.423790,24.650550 121.425220,24.649310 121.426300,24.651260 121.428470,24.651530 121.428610,24.649340 121.429790,24.648070 121.430880,24.647410 121.432960,24.648270 121.434440,24.646070 121.436410,24.646150 121.437720,24.647600 121.438550,24.647240 121.440520,24.646020 121.442590,24.644550 121.443790,24.646820 121.444380,24.645470 121.444670,24.643040</coordinates></LineString></Placemark>
+<Placemark><name>南投縣信義鄉省道台21線110K+0~144K+385</name><ExtendedData><SchemaData>
+<SimpleData name="UNIT">交通部公路局</SimpleData>
+<SimpleData name="NOTICE_TIME">2026-12-01 07:00:00</SimpleData>
+<SimpleData name="CONTROL_TIME">2026-12-01 07:00:00</SimpleData>
+<SimpleData name="RELEASE_TIME">2026-12-31 23:59:00</SimpleData>
+<SimpleData name="EVENT_NAME"></SimpleData>
+<SimpleData name="ROUTE">南投縣信義鄉省道台21線110K+0~144K+385</SimpleData>
+<SimpleData name="NOTICE_CATEGORY">災阻</SimpleData>
+<SimpleData name="DISASTER_KIND">道路 預警性封閉</SimpleData>
+<SimpleData name="STATUS">常態性午後之夜間預警性封閉。</SimpleData>
+<SimpleData name="IMPLEMENT">台21線110K~144.385K（草坪頭~塔塔加路段）每日17時30分至隔日7時止進行道路封閉管制通行，並於每日上午7時開放通行前由看守保全進行朝巡，俟安全無虞開放通行。</SimpleData>
+</SchemaData></ExtendedData><LineString><coordinates>120.891470,23.490690 120.892740,23.494580 120.891720,23.498890 120.890320,23.502500 120.891720,23.505380 120.891690,23.509650 120.890760,23.513900 120.892620,23.517020 120.895210,23.520000 120.897210,23.522120 120.895990,23.518090 120.897150,23.515210 120.899100,23.515120 120.897520,23.518300 120.899550,23.522290 120.897930,23.525490 120.898620,23.529810 120.901950,23.532020 120.897690,23.531850 120.895740,23.534140 120.897900,23.537410 120.899650,23.539000 120.899290,23.534850 120.904340,23.534490 120.908220,23.534520 120.906510,23.530800 120.903730,23.527720 120.906400,23.525190 120.910900,23.525580 120.906880,23.519960 120.907050,23.517240 120.909120,23.514790 120.909750,23.515110 120.909020,23.517180 120.910020,23.520090 120.913900,23.521590 120.913580,23.525620 120.909690,23.527910 120.910800,23.529670 120.914390,23.531810 120.912560,23.535540 120.909030,23.537590 120.905760,23.538990 120.908380,23.542670 120.912860,23.543430 120.914870,23.544900 120.911960,23.548030 120.915760,23.550540 120.913030,23.553430 120.911240,23.556730 120.907250,23.557850 120.906550,23.562080 120.905920,23.565930 120.902880,23.568990 120.900070,23.571990 120.894880,23.571300 120.891600,23.569180 120.892080,23.566410 120.889820,23.565520 120.886220,23.564640 120.882220,23.562810 120.882960,23.559940 120.881920,23.557790 120.877790,23.558490 120.875080,23.557180 120.870860,23.555280</coordinates></LineString></Placemark>
+<Placemark><name>高雄市桃源區省道台20臨105線0K+0~36K+828</name><ExtendedData><SchemaData>
+<SimpleData name="UNIT">交通部公路局</SimpleData>
+<SimpleData name="NOTICE_TIME">2026-12-01 07:00:00</SimpleData>
+<SimpleData name="CONTROL_TIME">2026-12-01 07:00:00</SimpleData>
+<SimpleData name="RELEASE_TIME">2026-12-31 23:59:00</SimpleData>
+<SimpleData name="EVENT_NAME"></SimpleData>
+<SimpleData name="ROUTE">高雄市桃源區省道台20臨105線0K+0~36K+828</SimpleData>
+<SimpleData name="NOTICE_CATEGORY">災阻</SimpleData>
+<SimpleData name="DISASTER_KIND">道路 預警性封閉</SimpleData>
+<SimpleData name="STATUS">常態性午後之夜間預警性封閉。</SimpleData>
+<SimpleData name="IMPLEMENT">管制封閉路段為梅山口至向陽路段（台20臨105線0k～44k)，用路人於東西兩端開放時間為上午7時至14時進入，並於17時車輛須離開管制路段，17時後淨空該路段，每週二、三、四不開放。</SimpleData>
+</SchemaData></ExtendedData><LineString><coordinates>120.827,23.266 120.85,23.262 120.87,23.26</coordinates></LineString></Placemark>
+<Placemark><name>臺中市和平區省道台8臨37線0K+0~24K+0</name><ExtendedData><SchemaData>
+<SimpleData name="UNIT">交通部公路局</SimpleData>
+<SimpleData name="NOTICE_TIME">2026-12-01 07:00:00</SimpleData>
+<SimpleData name="CONTROL_TIME">2026-12-01 07:00:00</SimpleData>
+<SimpleData name="RELEASE_TIME">2026-12-31 23:59:00</SimpleData>
+<SimpleData name="EVENT_NAME"></SimpleData>
+<SimpleData name="ROUTE">臺中市和平區省道台8臨37線0K+0~24K+0</SimpleData>
+<SimpleData name="NOTICE_CATEGORY">災阻</SimpleData>
+<SimpleData name="DISASTER_KIND">道路 預警性封閉</SimpleData>
+<SimpleData name="STATUS">常態性午後之夜間預警性封閉。</SimpleData>
+<SimpleData name="IMPLEMENT">每日開放3個時段供公務及梨山地區民眾基本維生通行，天候狀況不佳或因颱風豪雨地震等因素，即封閉道路禁止通行。</SimpleData>
+</SchemaData></ExtendedData><LineString><coordinates>121.0,24.2 121.05,24.21 121.1,24.22</coordinates></LineString></Placemark>
+<Placemark><name>桃園市復興區省道台7線49K+800~49K+800</name><ExtendedData><SchemaData>
+<SimpleData name="UNIT">交通部公路局</SimpleData>
+<SimpleData name="NOTICE_TIME">2026-12-01 07:00:00</SimpleData>
+<SimpleData name="CONTROL_TIME">2026-12-01 07:00:00</SimpleData>
+<SimpleData name="RELEASE_TIME">2026-12-31 23:59:00</SimpleData>
+<SimpleData name="EVENT_NAME"></SimpleData>
+<SimpleData name="ROUTE">桃園市復興區省道台7線49K+800~49K+800</SimpleData>
+<SimpleData name="NOTICE_CATEGORY">災阻</SimpleData>
+<SimpleData name="DISASTER_KIND">道路 邊坡坍方</SimpleData>
+<SimpleData name="STATUS">邊坡坍方，導致雙向道路受阻無法通行。</SimpleData>
+<SimpleData name="IMPLEMENT">汽車請改走國五往返宜蘭桃園，機車請改走台2線及台9線往返宜蘭桃園。</SimpleData>
+</SchemaData></ExtendedData><LineString><coordinates>121.406320,24.674390</coordinates></LineString></Placemark>
+<Placemark><name>新北市坪林區省道台9線32K+480~32K+520</name><ExtendedData><SchemaData>
+<SimpleData name="UNIT">交通部公路局</SimpleData>
+<SimpleData name="NOTICE_TIME">2026-12-01 07:00:00</SimpleData>
+<SimpleData name="CONTROL_TIME">2026-12-01 07:00:00</SimpleData>
+<SimpleData name="RELEASE_TIME">2026-12-31 23:59:00</SimpleData>
+<SimpleData name="EVENT_NAME"></SimpleData>
+<SimpleData name="ROUTE">新北市坪林區省道台9線32K+480~32K+520</SimpleData>
+<SimpleData name="NOTICE_CATEGORY">災阻</SimpleData>
+<SimpleData name="DISASTER_KIND">道路 道路落石</SimpleData>
+<SimpleData name="STATUS">零星落石掉落阻斷1車道</SimpleData>
+<SimpleData name="IMPLEMENT">交通引導人員引導車輛緩慢通行</SimpleData>
+</SchemaData></ExtendedData><LineString><coordinates>121.70,24.94 121.701,24.941</coordinates></LineString></Placemark>
+</Document></kml>

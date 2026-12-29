@@ -433,7 +433,17 @@ final class Router: @unchecked Sendable {
         return o
     }
     /// 路線上的封閉和管制
-    func hits(_ r: RouteResult, _ all: [Shut]) -> [Hit] { all.isEmpty ? [] : Roads.hits(r.line, names(r), all) }
+    /// 照現在出發算幾點會經過：前面留 30 分、後面多留四成再加 30 分，這段時間都沒在封才算過得去
+    func hits(_ r: RouteResult, _ all: [Shut]) -> [Hit] {
+        guard !all.isEmpty else { return [] }
+        let now = Roads.now(), pace = r.seconds / max(1, r.km * 1000)
+        return Roads.hits(r.line, names(r), all).map { h in
+            var h = h
+            h.eta = now + h.s * pace * 1.2
+            h.clear = h.shut.level == 2 && !h.shut.busy(max(now, now + h.s * pace - 1800), now + max(h.s, h.end) * pace * 1.4 + 1800)
+            return h
+        }
+    }
 
     static func road(_ n: [String]) -> String {
         let han: (String) -> Bool = { $0.unicodeScalars.contains { (0x4e00...0x9fff).contains($0.value) } }

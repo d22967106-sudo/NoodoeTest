@@ -1161,6 +1161,9 @@ enum SelfTest {
         }
         return best
     }
+    static func file(_ n: String) -> Data? { try? Data(contentsOf: URL(fileURLWithPath: (env["NT_DIR"] ?? "") + "/" + n)) }
+    static func sample2() -> Data? { file("control.kml") }
+    static func at(_ s: String) -> Date { ISO8601DateFormatter().date(from: s + ":00+08:00") ?? Date() }
     static func sample() -> Data? { try? Data(contentsOf: URL(fileURLWithPath: (env["NT_DIR"] ?? "") + "/pbs.json")) }
 
     /// 警廣的真實內容（12/28 凌晨抓的）判斷得對不對；真的網站連不連得到
@@ -1172,6 +1175,7 @@ enum SelfTest {
         check(ok, "30 筆真實路況：封閉 \(got.joined(separator: "、"))；要等放行 \(slow.joined(separator: "、"))；其他（過期、只封車道、快速公路、市區）都不列")
         if let x = l.first(where: { $0.road == "3" }) { check(x.title == "台3線 98.9 公里處全線封閉" && (x.end == "到 2027 年 6 月 29 日" || x.end == "到 6 月 29 日"), "寫成「\(x.title)」「\(x.end)」「\(x.text.prefix(30))…」") }
         check(Shut.parse(Data("<html>維護中</html>".utf8)) == nil && Shut.parse(Data("{\"result\":[]}".utf8))?.isEmpty == true, "網站回別的東西、或空的，都不會出錯")
+        await shuts2(check)
         // 路線比對：離封閉點多遠、避開多走多少、避開以後有沒有真的繞過去
         func at(_ a: Double, _ b: Double) -> CLLocationCoordinate2D { .init(latitude: a, longitude: b) }
         // 圖上真正的位置：員林一橋在警廣座標的北邊 820 公尺。照座標避開的話，會在錯的地方繞一下又騎回那座橋
@@ -1221,10 +1225,52 @@ enum SelfTest {
         check(high - m0 < 170 && mem() - m0 < 90, String(format: "算 3 次 12 個中繼點、1 次到不了、60 次隨機方向重算：記憶體 %d MB，瞬間最高 %d，算完 %d，共 %.1f 秒", m0, high, mem(), -t9.timeIntervalSinceNow))
         // 真的上網抓一次（GitHub 的機器在國外，連不到不算錯）
         let old = Roads.stub, wet = Rain.stub
+        let old2 = Roads.stub2; Roads.stub2 = nil
         Roads.stub = nil; Rain.stub = nil; Roads.shared.forget(); Rain.shared.forget()
         await Roads.shared.load(most: 25); await Rain.shared.load(most: 20, gap: 0)
         say("真的網站：警廣 \(Roads.shared.fail.isEmpty ? "抓到 \(Roads.shared.list.count) 處" : "沒抓到（\(Roads.shared.fail)）")；雷達圖 \(Rain.shared.fail.isEmpty ? "\(Rain.shared.frames.count) 張，有雨的點 \(Rain.shared.frames.map { f in f.wet.filter { $0 }.count })" : "沒抓到（\(Rain.shared.fail)）")")
+        say("真的網站：公路局 \(Roads.shared.control ? "抓到" : "沒抓到")"); Roads.stub2 = old2
         Roads.stub = old; Rain.stub = wet; Roads.shared.forget(); Rain.shared.forget()
+    }
+
+    /// 1.0.11：封閉看時段、看方向、公路局的管制清單（12/29 晚上的真實內容，見 map/shut.py）
+    @MainActor static func shuts2(_ check: (Bool, String) -> Void) async {
+        guard let d = file("pbs2.json"), let c = sample2(), let l = Shut.parse(d, now: at("2026-12-29T22:15")), let k = Shut.control(c) else { check(false, "沒有 12/29 的樣本"); return }
+        func show(_ x: Shut) -> String { "\(x.road)@\(Int(x.a ?? 0)) \(x.clock.isEmpty ? "整天" : x.clock) \(x.way)" }
+        let got = l.filter { $0.level == 2 }.map(show).sorted()
+        let want = ["1丁@7 每天 9:00 到 17:00 0", "1甲@16 每天 22:00 到隔天 6:00 0", "20@105 每週二、四整天，每天 14:00 到隔天 7:00 0", "28@7 每天 8:00 到 17:00 1", "3@98 整天 0", "7@49 每天 18:00 到隔天 8:00 0", "8@114 每天 16:30 到隔天 6:30 0", "8@150 整天 0", "8@167 每天 18:00 到隔天 6:30 0", "9@426 整天 -1"].sorted()
+        check(got == want, "12/29 警廣 17 筆：該列的 10 筆都對，封一邊借對向走的不列" + (got == want ? "" : "；拿到 \(got)"))
+        let g2 = k.map(show).sorted(), w2 = ["16臨29@0 每天 17:30 到隔天 7:00 0", "20臨105@0 每週二、三、四整天，每天 14:00 到隔天 7:00 0", "20臨105@36 每週二、三、四整天，每天 14:00 到隔天 7:00 0", "21@110 每天 17:30 到隔天 7:00 0", "7@47 每天 18:00 到隔天 8:00 0", "7@49 整天 0", "8臨37@0 整天 0"].sorted()
+        check(g2 == w2, "公路局管制 8 筆：列 7 筆，引導慢行過得去的不列" + (g2 == w2 ? "" : "；拿到 \(g2)"))
+        let m = Shut.merge(l, k), add = m.dropFirst(l.count).map { "\($0.road)@\(Int($0.a ?? 0))" }.sorted()
+        check(add == ["16臨29@0", "21@110", "7@49", "8臨37@0"], "兩份合起來：重複的只留一份，多出 \(add.joined(separator: "、"))")
+        check(Shut.control(Data("<html>".utf8)) == nil, "公路局網站回別的東西：不會出錯")
+        if let x = l.first(where: { $0.road == "1甲" }) {
+            let ok = [("2026-12-29T15:00", false), ("2026-12-29T21:50", false), ("2026-12-29T23:00", true), ("2026-12-30T03:00", true), ("2026-12-30T23:00", false)].allSatisfy { x.busy(at($0.0), at($0.0)) == $0.1 }
+            check(ok, "台1甲 12/6–12/29 每晚 10 點到 6 點：白天不算、最後一晚過半夜還算、隔天晚上就不算")
+        }
+        if let x = l.first(where: { $0.road == "20" }) { check(x.busy(at("2026-12-29T10:00"), at("2026-12-29T10:00")) && !x.busy(at("2026-12-30T10:00"), at("2026-12-30T10:00")), "台20 週二整天封、週三上午可以走") }
+        // 真的路線
+        func p(_ a: Double, _ b: Double) -> CLLocationCoordinate2D { .init(latitude: a, longitude: b) }
+        let keep = Roads.fake
+        defer { Roads.fake = keep }
+        if let r = try? Router.shared.route(p(23.5930, 120.8830), p(23.4870, 120.8850)) {
+            Roads.fake = at("2026-12-30T10:00"); let a = Router.shared.hits(r, m).first { $0.shut.road == "21" }
+            Roads.fake = at("2026-12-30T18:00"); let b = Router.shared.hits(r, m).first { $0.shut.road == "21" }
+            Roads.fake = at("2026-12-30T16:50"); let c = Router.shared.hits(r, m).first { $0.shut.road == "21" }
+            check(a?.clear == true && b?.stop == true && c?.stop == true, "新中橫 \(kmText(r.km))：早上 10 點走過得去，傍晚 6 點會問，4 點 50 分來不及也會問")
+            // 臨時便道：圖上沒有編號，只能照公路局附的線比
+            let dots = stride(from: r.line.count / 3, to: r.line.count / 2, by: 1).map { [r.line[$0].latitude, r.line[$0].longitude] }
+            let t = Shut(road: "99臨1", a: 0, b: 5, lat: dots[0][0], lon: dots[0][1], level: 2, kind: "坍方封閉", until: nil, text: "測試", mod: "", dots: dots)
+            let h = Router.shared.hits(r, [t])
+            check(h.count == 1 && h[0].cut.count >= 3 && h[0].stop, "便道照公路局的線比對：碰到 \(h.first?.cut.count ?? 0) 點")
+        } else { check(false, "新中橫算不出路線") }
+        // 只封往東：往西不問
+        if let x = l.first(where: { $0.road == "28" }), let e = try? Router.shared.route(p(22.87911, 120.28695), p(22.87862, 120.31089)), let w = try? Router.shared.route(p(22.87862, 120.31089), p(22.87911, 120.28695)) {
+            Roads.fake = at("2026-12-30T10:00")
+            let a = Router.shared.hits(e, [x]), b = Router.shared.hits(w, [x])
+            check(a.first?.stop == true && b.isEmpty, "台28 只封往東：往東會問、往西不問（\(a.count)、\(b.count)）")
+        } else { check(false, "台28 算不出路線") }
     }
 
     /// 前面有沒有雨：判斷、顯示、消失
