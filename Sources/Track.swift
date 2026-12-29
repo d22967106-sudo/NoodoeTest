@@ -166,7 +166,7 @@ struct Follower {
         let base = max(min(f.acc, 40) * 0.6, drift), tol = 30 + base
         var w = nearest(f.at, c, a, b, go)
         // 出隧道剛好停紅燈，車速是 0，只找附近會找不到：從上次對得上的時間算，可能騎了多遠就往前找多遠
-        if first || good != nil, (w?.d ?? 1e9) > tol {
+        if first, (w?.d ?? 1e9) > tol {
             let far = first ? pos + 400 : pos + 30 * min(f.time - good!, 1800) + 60
             if far > b, let n = nearest(f.at, c, b, far, go), n.d <= tol { w = n }
         }
