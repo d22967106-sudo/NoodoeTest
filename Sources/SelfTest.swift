@@ -1185,7 +1185,10 @@ enum SelfTest {
             guard let r = try? Router.shared.route(a, b) else { say("✗ \(n) 算不出來"); continue }
             let t = Date(), h = Router.shared.hits(r, l.filter { $0.level == 2 }), ms = -t.timeIntervalSinceNow * 1000
             guard let x = h.first(where: { $0.shut.road == road }) else { check(false, "\(n)：沒比對到台\(road)線的封閉"); continue }
-            let t1 = Date(), z = try? Router.shared.route(a, b, avoid: x.cut), m1 = -t1.timeIntervalSinceNow * 1000, still = z.map { Router.shared.hits($0, [x.shut]).count } ?? -1
+            let t1 = Date()
+            var no = x.cut, z = try? Router.shared.route(a, b, avoid: no), rounds = 1      // 跟 Planner.around 一樣：避了還碰得到就再加，最多 5 次
+            while rounds < 5, let y = z, case let more = Router.shared.hits(y, [x.shut]), !more.isEmpty { no += more.flatMap(\.cut); z = try? Router.shared.route(a, b, avoid: no); rounds += 1 }
+            let m1 = -t1.timeIntervalSinceNow * 1000, still = z.map { Router.shared.hits($0, [x.shut]).count } ?? -1
             let was = real.map { gap(r.line, $0) } ?? 0, now = real.flatMap { q in z.map { gap($0.line, q) } } ?? 99, more = z.map { $0.km - r.km } ?? 999
             check(road == "8" ? still != 0 : still == 0 && x.exact == (real != nil) && was < 8 && now > 8 && more < 3, String(format: "%@：在第 %.1f 公里碰到%@（%@，%d 段，比對 %.0f 毫秒）；避開後 %@", n, x.s / 1000, x.shut.title, x.exact ? "知道是哪座橋" : x.sure ? "照里程牌" : "可能", x.cut.count, ms, z == nil ? "沒有路" : String(format: "多 %.1f 公里、%.0f 秒，離那座橋 %.0f 公尺，還碰到 %d 處，算了 %.0f 毫秒", more, z!.seconds - r.seconds, now, still, m1)))
         }
