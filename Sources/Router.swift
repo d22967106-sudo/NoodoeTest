@@ -437,10 +437,12 @@ final class Router: @unchecked Sendable {
     func hits(_ r: RouteResult, _ all: [Shut]) -> [Hit] {
         guard !all.isEmpty else { return [] }
         let now = Roads.now(), pace = r.seconds / max(1, r.km * 1000)
-        return Roads.hits(r.line, names(r), all).map { h in
+        return Roads.hits(r.line, names(r), all).compactMap { h in
             var h = h
             h.eta = now + h.s * pace * 1.2
-            h.clear = h.shut.level == 2 && !h.shut.busy(max(now, now + h.s * pace - 1800), now + max(h.s, h.end) * pace * 1.4 + 1800)
+            let idle = !h.shut.busy(max(now, now + h.s * pace - 1800), now + max(h.s, h.end) * pace * 1.4 + 1800)
+            if h.shut.level == 0, idle { return nil }      // 經過時沒在施工
+            h.clear = h.shut.level == 2 && idle
             return h
         }
     }

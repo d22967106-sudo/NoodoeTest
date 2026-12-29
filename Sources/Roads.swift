@@ -78,7 +78,7 @@ struct Shut: Identifiable, Sendable, Equatable {
     let road: String                    // 「3」「14甲」，和離線圖檔裡的路名一樣
     let a: Double?, b: Double?          // 從幾公里到幾公里
     let lat: Double, lon: Double
-    let level: Int                      // 2＝過不去，1＝要等放行
+    let level: Int                      // 2＝過不去，1＝要等放行，0＝過得去，但有施工或封一部分（kind 寫封哪裡）
     let kind: String                    // 全線封閉、夜間封閉、預警性封閉、部分日子不開放、定時放行
     let until: Date?, text: String, mod: String
     var way = 0                         // 只封一邊：1＝往南、往東（里程變大），-1＝往北、往西；0＝兩邊都封
@@ -196,7 +196,7 @@ struct Shut: Identifiable, Sendable, Equatable {
         var o = rows.compactMap { one($0, today) }
         o.sort { $0.mod > $1.mod }
         var k: [Shut] = []      // 同一處常有好幾筆，留最新的
-        for x in o where !k.contains(where: { $0.road == x.road && $0.level == x.level && abs(($0.a ?? 0) - (x.a ?? 0)) < 1 && abs(($0.b ?? 0) - (x.b ?? 0)) < 1 }) { k.append(x) }
+        for x in o where !k.contains(where: { $0.road == x.road && $0.level == x.level && abs(($0.a ?? 0) - (x.a ?? 0)) < 1 && abs(($0.b ?? 0) - (x.b ?? 0)) < 1 && (x.level > 0 || $0.since == x.since) }) { k.append(x) }      // 施工常一天一筆，今天和明天的都要留
         return k
     }
     private static func cut(_ s: String, _ by: String) -> [String] { s.split(whereSeparator: { by.contains($0) }).map(String.init) }
@@ -222,6 +222,19 @@ struct Shut: Identifiable, Sendable, Equatable {
         }
         if Rx.has("調撥|單線雙向", t), !Rx.has("夜間|預警", word) { strong = false }      // 有一邊可以走
         return (strong, timed, ways.count == 1 ? ways.first ?? 0 : 0, word)
+    }
+    /// 過得去、但有施工或封一部分的，寫成一句；不用通知的回 nil（12/29 他說「有封路施工，單向也通知」）
+    private static func work(_ t: String) -> String? {
+        guard Rx.has("工程|施工|作業|刨|銑|修復|修護|整修|重鋪|挖掘|管線|鋪設|封閉", t), !Rx.has("已排除|高乘載|無佔用車道|未佔用車道", t) else { return nil }
+        let l = Set(Rx.all("(\(side))(?:車道|線)?[^,。;\n]{0,6}封閉|封閉[^,。;\n]{0,8}?(\(side))", t).compactMap { $0.g[1] ?? $0.g[2] })
+        if let a = l.first { return (l.count == 1 ? "只封\(a)" : "封一邊") + (Rx.has(share, t) ? "，借對向車道走" : "") }
+        if Rx.has("單線|輪放", t) { return "單線輪流通行" }
+        if t.contains("單向"), Rx.has(share, t) { return "封一邊，借對向車道走" }
+        if Rx.has("綠美化|路容|割草|垃圾|清洗|巡查|修剪", t), !t.contains("封閉") { return nil }      // 例行整理，沒封車道就不列
+        if Rx.has("機車道|機慢車|機踏車", t) { return "機車道施工" }
+        if Rx.has("(?:外側|內側|內外|慢|外|內|一|1|單|部分|中間)車道|車道縮減|車道封閉|封閉車道", t) { return "封部分車道" }
+        if Rx.has("路肩|分隔島|安全島|停靠避車彎", t) { return nil }
+        return "施工管制"
     }
     private static func minute(_ g: ArraySlice<String?>) -> Int {
         let g = Array(g), w = g[0] ?? ""
@@ -321,16 +334,17 @@ struct Shut: Identifiable, Sendable, Equatable {
             t = (t as NSString).substring(from: m.to).trimmingCharacters(in: .whitespacesAndNewlines)
         }
         let (strong, timed, way, word) = judge(t)
-        guard strong || timed else { return nil }
+        let part = strong || timed ? nil : work(t)
+        guard strong || timed || part != nil else { return nil }
         let h = str("happendate").split(separator: "-").compactMap { Int($0) }, from = h.count == 3 ? day(h[0], h[1], h[2]) ?? today : today
         let d = dates(t, cal.component(.year, from: from), cal.component(.month, from: from))
         var end = d.filter { !$0.open }.map(\.at).max()
         if d.isEmpty, !t.contains("每日"), Rx.has("今\\(?\\d*\\)?日|翌\\(?\\d*\\)?日上|翌\\(\\d+\\)日|明天|今晚|傍晚", t) { end = cal.date(byAdding: .day, value: 1, to: from) }
-        let when = strong ? hours(t) : [], late = when.contains { $0.b <= $0.a }      // 封到隔天早上的，最後一天過了半夜還算
+        let when = strong || part != nil ? hours(t) : [], late = when.contains { $0.b <= $0.a }      // 封到隔天早上的，最後一天過了半夜還算
         if let end, (late ? cal.date(byAdding: .day, value: 1, to: end) ?? end : end) < today { return nil }                                                                 // 過期了
         if let s = d.map(\.at).min(), let z = cal.date(byAdding: .day, value: 2, to: today), s > z { return nil }      // 還沒開始
-        let kind = !strong ? "定時放行" : way != 0 ? "單向封閉（往\(way > 0 ? "南、往東" : "北、往西")）" : Rx.has("夜間|晚間|晚上|翌日|隔日", t) ? "夜間封閉" : word.contains("預警") ? "預警性封閉" : word.contains("不開放通行") ? "部分日子不開放" : "全線封閉"
-        return Shut(road: (g[1] ?? "") + (g[2] ?? ""), a: a, b: b, lat: la, lon: lo, level: strong ? 2 : 1, kind: kind, until: end, text: t, mod: str("modDttm"), way: way, hours: when, days: strong ? days(t) : [], since: d.map(\.at).min())
+        let kind = part ?? (!strong ? "定時放行" : way != 0 ? "單向封閉（往\(way > 0 ? "南、往東" : "北、往西")）" : Rx.has("夜間|晚間|晚上|翌日|隔日", t) ? "夜間封閉" : word.contains("預警") ? "預警性封閉" : word.contains("不開放通行") ? "部分日子不開放" : "全線封閉")
+        return Shut(road: (g[1] ?? "") + (g[2] ?? ""), a: a, b: b, lat: la, lon: lo, level: strong ? 2 : timed ? 1 : 0, kind: kind, until: end, text: t, mod: str("modDttm"), way: way, hours: when, days: strong || part != nil ? days(t) : [], since: d.map(\.at).min())
     }
 }
 
@@ -341,8 +355,11 @@ struct Hit: Identifiable, Sendable {
     var end = 0.0                       // 離開封閉那段是第幾公尺
     var eta: Date?                      // 大約幾點經過
     var clear = false                   // 照現在出發，經過時剛好沒在封
+    var other = false                   // 只封對向，騎的這邊沒封
     /// 會擋到路，要問車主
-    var stop: Bool { shut.level == 2 && !clear }
+    var stop: Bool { shut.level == 2 && !clear && !other }
+    /// 過得去，但要讓車主知道：施工、封一邊、封部分車道
+    var note: Bool { shut.level == 0 || (other && !clear) }
 }
 
 @MainActor final class Roads: ObservableObject {
@@ -458,7 +475,7 @@ struct Hit: Identifiable, Sendable {
         switch r {
         case .success(let x):
             at = Date(); pbs = x.1; list = Shut.merge(pbs, ctl); fail = ""
-            log?(String(format: "🚧 警廣路況 %d KB、%.1f 秒：省道封閉 %d 處、定時放行 %d 處", x.0 / 1024, -t.timeIntervalSinceNow, x.1.filter { $0.level == 2 }.count, x.1.filter { $0.level == 1 }.count))
+            log?(String(format: "🚧 警廣路況 %d KB、%.1f 秒：省道封閉 %d 處、定時放行 %d 處、施工 %d 處", x.0 / 1024, -t.timeIntervalSinceNow, x.1.filter { $0.level == 2 }.count, x.1.filter { $0.level == 1 }.count, x.1.filter { $0.level == 0 }.count))
         case .failure(let e):
             fail = e.s
             log?("⚠️ 沒查到省道封閉：\(e.s)")
@@ -507,7 +524,7 @@ struct Hit: Identifiable, Sendable {
                 sure = true
             } else if !z.isEmpty {
                 part = mine.filter { over($0, z) }
-                let core = x.zones(x.level == 1 ? 0.3 : 0.1)
+                let core = x.zones(x.level < 2 ? 0.3 : 0.1)
                 sure = part.contains { over($0, core) }
             } else { part = mine.filter { Router.km($0.mid, x.at) <= 1 + span } }
             if part.isEmpty, x.dots.count > 1 {      // 公路局附的線：路線有一段貼著它走才算（臨時便道、圖上編號不同的）
@@ -545,21 +562,22 @@ struct Hit: Identifiable, Sendable {
                 out.append(Hit(shut: x, s: s[i] + (s[i + 1] - s[i]) * best.t, sure: false, exact: false, mark: p, cut: [p]))
                 continue
             }
-            if x.level == 1, !sure { continue }
-            // 只封一個方向的：騎的方向相反就不算。看不出方向的照算
+            if x.level < 2, !sure { continue }
+            // 只封一個方向的：騎的方向相反就只通知、不問。看不出方向的照問
+            var other = false
             if x.way != 0 {
-                part = part.filter { e in
+                let mine = part.filter { e in
                     guard let p = Posts.km(x.road, line[e.a]), let q = Posts.km(x.road, line[e.b]), abs(q - p) > 0.01 else { return true }
                     return (q > p ? 1 : -1) == x.way
                 }
-                if part.isEmpty { continue }
+                if mine.isEmpty { other = true } else { part = mine }
             }
             // 標在最像的地方：公里數離文字寫的最近的那一小段
             let lo = spot?.lo ?? x.a ?? 0, hi = spot?.hi ?? (x.a ?? 0) + span
             func off(_ e: Bit) -> Double { max(0, max(lo - e.hi, e.lo - hi)) }
             let m = part.min { off($0) < off($1) } ?? part[0]
             var h = Hit(shut: x, s: s[m.a], sure: sure, exact: spot != nil, mark: m.mid, cut: part.map(\.mid))
-            h.end = s[part.map(\.b).max() ?? m.b]
+            h.end = s[part.map(\.b).max() ?? m.b]; h.other = other
             out.append(h)
         }
         return out.sorted { $0.s < $1.s }

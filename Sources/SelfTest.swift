@@ -1173,7 +1173,7 @@ enum SelfTest {
         let got = l.filter { $0.level == 2 }.map { "\($0.road) \($0.kind)" }.sorted(), slow = l.filter { $0.level == 1 }.map { "\($0.road) \(Int($0.a ?? 0))" }.sorted()
         let ok = got.count == 7 && ["3 全線封閉", "8 夜間封閉", "7 夜間封閉", "17 全線封閉", "1甲 夜間封閉", "20 部分日子不開放"].allSatisfy { got.contains($0) } && got.contains { $0.hasPrefix("14甲") } && slow == ["20 160", "21 132", "7 49", "7 92", "8 141"]
         check(ok, "30 筆真實路況：封閉 \(got.joined(separator: "、"))；要等放行 \(slow.joined(separator: "、"))；其他（過期、只封車道、快速公路、市區）都不列")
-        if let x = l.first(where: { $0.road == "3" }) { check(x.title == "台3線 98.9 公里處全線封閉" && (x.end == "到 2027 年 6 月 29 日" || x.end == "到 6 月 29 日"), "寫成「\(x.title)」「\(x.end)」「\(x.text.prefix(30))…」") }
+        if let x = l.first(where: { $0.road == "3" && $0.level == 2 }) { check(x.title == "台3線 98.9 公里處全線封閉" && (x.end == "到 2027 年 6 月 29 日" || x.end == "到 6 月 29 日"), "寫成「\(x.title)」「\(x.end)」「\(x.text.prefix(30))…」") }
         check(Shut.parse(Data("<html>維護中</html>".utf8)) == nil && Shut.parse(Data("{\"result\":[]}".utf8))?.isEmpty == true, "網站回別的東西、或空的，都不會出錯")
         await shuts2(check)
         // 路線比對：離封閉點多遠、避開多走多少、避開以後有沒有真的繞過去
@@ -1240,16 +1240,19 @@ enum SelfTest {
         let got = l.filter { $0.level == 2 }.map(show).sorted()
         let want = ["1丁@7 每天 9:00 到 17:00 0", "1甲@16 每天 22:00 到隔天 6:00 0", "20@105 每週二、四整天，每天 14:00 到隔天 7:00 0", "28@7 每天 8:00 到 17:00 1", "3@98 整天 0", "7@49 每天 18:00 到隔天 8:00 0", "8@114 每天 16:30 到隔天 6:30 0", "8@150 整天 0", "8@167 每天 18:00 到隔天 6:30 0", "9@426 整天 -1"].sorted()
         check(got == want, "12/29 警廣 17 筆：該列的 10 筆都對，封一邊借對向走的不列" + (got == want ? "" : "；拿到 \(got)"))
+        let dig = l.filter { $0.level == 0 }.map { "\($0.road)@\(Int($0.a ?? 0)) \($0.kind)" }.sorted()
+        let w0 = ["11丙@0 封一邊，借對向車道走", "11@8 只封北上，借對向車道走", "2乙@15 封一邊，借對向車道走", "9@117 只封南下，借對向車道走", "9@225 封部分車道"].sorted()
+        check(dig == w0, "過得去的施工：\(dig.joined(separator: "、"))" + (dig == w0 ? "" : "；應該是 \(w0)"))
         let g2 = k.map(show).sorted(), w2 = ["16臨29@0 每天 17:30 到隔天 7:00 0", "20臨105@0 每週二、三、四整天，每天 14:00 到隔天 7:00 0", "20臨105@36 每週二、三、四整天，每天 14:00 到隔天 7:00 0", "21@110 每天 17:30 到隔天 7:00 0", "7@47 每天 18:00 到隔天 8:00 0", "7@49 整天 0", "8臨37@0 整天 0"].sorted()
         check(g2 == w2, "公路局管制 8 筆：列 7 筆，引導慢行過得去的不列" + (g2 == w2 ? "" : "；拿到 \(g2)"))
         let m = Shut.merge(l, k), add = m.dropFirst(l.count).map { "\($0.road)@\(Int($0.a ?? 0))" }.sorted()
         check(add == ["16臨29@0", "21@110", "7@49", "8臨37@0"], "兩份合起來：重複的只留一份，多出 \(add.joined(separator: "、"))")
         check(Shut.control(Data("<html>".utf8)) == nil, "公路局網站回別的東西：不會出錯")
-        if let x = l.first(where: { $0.road == "1甲" }) {
+        if let x = l.first(where: { $0.road == "1甲" && $0.level == 2 }) {
             let ok = [("2026-12-29T15:00", false), ("2026-12-29T21:50", false), ("2026-12-29T23:00", true), ("2026-12-30T03:00", true), ("2026-12-30T23:00", false)].allSatisfy { x.busy(at($0.0), at($0.0)) == $0.1 }
             check(ok, "台1甲 12/6–12/29 每晚 10 點到 6 點：白天不算、最後一晚過半夜還算、隔天晚上就不算")
         }
-        if let x = l.first(where: { $0.road == "20" }) { check(x.busy(at("2026-12-29T10:00"), at("2026-12-29T10:00")) && !x.busy(at("2026-12-30T10:00"), at("2026-12-30T10:00")), "台20 週二整天封、週三上午可以走") }
+        if let x = l.first(where: { $0.road == "20" && $0.level == 2 }) { check(x.busy(at("2026-12-29T10:00"), at("2026-12-29T10:00")) && !x.busy(at("2026-12-30T10:00"), at("2026-12-30T10:00")), "台20 週二整天封、週三上午可以走") }
         // 真的路線
         func p(_ a: Double, _ b: Double) -> CLLocationCoordinate2D { .init(latitude: a, longitude: b) }
         let keep = Roads.fake
@@ -1266,10 +1269,11 @@ enum SelfTest {
             check(h.count == 1 && h[0].cut.count >= 3 && h[0].stop, "便道照公路局的線比對：碰到 \(h.first?.cut.count ?? 0) 點")
         } else { check(false, "新中橫算不出路線") }
         // 只封往東：往西不問
-        if let x = l.first(where: { $0.road == "28" }), let e = try? Router.shared.route(p(22.87911, 120.28695), p(22.87862, 120.31089)), let w = try? Router.shared.route(p(22.87862, 120.31089), p(22.87911, 120.28695)) {
+        if let x = l.first(where: { $0.road == "28" && $0.level == 2 }), let e = try? Router.shared.route(p(22.87911, 120.28695), p(22.87862, 120.31089)), let w = try? Router.shared.route(p(22.87862, 120.31089), p(22.87911, 120.28695)) {
             Roads.fake = at("2026-12-30T10:00")
             let a = Router.shared.hits(e, [x]), b = Router.shared.hits(w, [x])
-            check(a.first?.stop == true && b.isEmpty, "台28 只封往東：往東會問、往西不問（\(a.count)、\(b.count)）")
+            check(a.first?.stop == true && b.count == 1 && b[0].note && !b[0].stop, "台28 只封往東：往東會問、往西只通知")
+            Roads.fake = at("2026-12-30T20:00"); check(!Router.shared.hits(w, [x]).contains(where: \.note), "晚上 8 點經過，沒在施工：不通知")
         } else { check(false, "台28 算不出路線") }
     }
 

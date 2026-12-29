@@ -95,18 +95,35 @@ def judge(t):
             if not single and '放行' in c or '開放時段' in c or '開放通行時間' in c: timed=True
     if re.search('調撥|單線雙向',t) and not re.search('夜間|預警',word): strong=False
     return (2 if strong else 1 if timed else 0), (way.pop() if len(way)==1 else 0), word
+WORK='工程|施工|作業|刨|銑|修復|修護|整修|重鋪|挖掘|管線|鋪設|封閉'
+IDLE='已排除|高乘載|無佔用車道|未佔用車道'
+TIDY='綠美化|路容|割草|垃圾|清洗|巡查|修剪'       # 例行整理，沒封車道就不列
+NEAR='('+SIDE+')(?:車道|線)?[^,。;\n]{0,6}封閉|封閉[^,。;\n]{0,8}?('+SIDE+')'
+def work(t):
+    """過得去、但有施工或封一部分的，寫成一句；不用通知的回 None（12/29 他說「有封路施工，單向也通知」）"""
+    if not re.search(WORK,t) or re.search(IDLE,t): return None
+    side={a or b for a,b in re.findall(NEAR,t)}
+    if side: return ('只封'+side.pop() if len(side)==1 else '封一邊')+('，借對向車道走' if re.search(SHARE,t) else '')
+    if re.search('單線|輪放',t): return '單線輪流通行'
+    if '單向' in t and re.search(SHARE,t): return '封一邊，借對向車道走'
+    if re.search(TIDY,t) and '封閉' not in t: return None
+    if re.search('機車道|機慢車|機踏車',t): return '機車道施工'
+    if re.search('(?:外側|內側|內外|慢|外|內|一|1|單|部分|中間)車道|車道縮減|車道封閉|封閉車道',t): return '封部分車道'
+    if re.search('路肩|分隔島|安全島|停靠避車彎',t): return None
+    return '施工管制'
 def pbs(r,today):
     t=half(r['comment']); a=b=None
     m=re.match(r'^\S{0,4}?在([\d.]+)公里(?:到([\d.]+)公里)?(?:之間)?',t)
     if m: a=float(m[1]); b=float(m[2] or a); a,b=min(a,b),max(a,b); t=t[m.end():].strip()
     lv,way,w=judge(t)
-    if not lv: return None
+    lab=None if lv else work(t)
+    if not lv and not lab: return None
     h=dt.date.fromisoformat(r['happendate']); d=dates(t,h.year,h.month); end=max((x for x,o in d if not o),default=None)
     if not d and '每日' not in t and re.search(r'今\(?\d*\)?日|翌\(?\d*\)?日上|翌\(\d+\)日|明天|今晚|傍晚',t): end=h+dt.timedelta(1)
     late=any(q<=p for p,q in hours(t))      # 封到隔天早上的，最後一天要多留一天
     if end and end+dt.timedelta(1 if late else 0)<today: return None
     if d and min(x for x,_ in d)>today+dt.timedelta(2): return None
-    return dict(a=a,b=b,lv=lv,way=way,end=end,start=min((x for x,_ in d),default=None),hours=hours(t) if lv==2 else [],days=days(t),t=t)
+    return dict(a=a,b=b,lv=lv,way=way,end=end,start=min((x for x,_ in d),default=None),hours=hours(t) if lv!=1 else [],days=days(t),lab=lab,t=t)
 ROUTE=re.compile(r'台(\d{1,2})([甲乙丙丁戊己])?(臨\d*)?線?(\d+)K(?:\+?(\d+))?(?:~(\d+)K(?:\+?(\d+))?)?')
 def control(r):
     """公路局的官方管制清單"""
@@ -139,7 +156,7 @@ if __name__=='__main__':
             area=half((r.get('areaNm') or '')+' '+(r.get('road') or '')); m=re.search(r'台(\d{1,2})([甲乙丙丁戊己])?線?\s*$',area.strip())
             if not m or int(m[1]) in{61,62,63,64,65,66,68,72,74,76,78,82,84,86,88}: continue
             x=pbs(r,today); t=half(r['comment']).replace('\n',' ')
-            print(f'{m[1]+(m[2] or ""):<4}', f"{'封閉' if x['lv']==2 else '等放行'} {say(x)} 週{sorted(x['days'])} 向{x['way']} {x['start']}→{x['end']}" if x else '—', '｜',t[:58])
+            print(f'{m[1]+(m[2] or ""):<4}', f"{x['lab'] or ('封閉' if x['lv']==2 else '等放行')} {say(x)} 週{sorted(x['days'])} 向{x['way']} {x['start']}→{x['end']}" if x else '—', '｜',t[:58])
     if os.path.exists(H+'/control.kml'):
         print('== control.kml')
         for r in [dict(re.findall(r'<SimpleData name="(\w+)">([^<]*)<',q)) for q in open(H+'/control.kml',encoding='utf-8').read().split('<Placemark')[1:]]:
