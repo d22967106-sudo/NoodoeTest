@@ -94,6 +94,14 @@ def best(act, a, b, h=None, n=None):
         if u: t, L, u = dodge(act, a, b, CAND[i], h, t, L, u); c = rate(act, t, u)
         if top is None or c < top[0]: top = (c, t, L)
     return top[1:]
+def near(act, a, b, avoid, wide=None):
+    """避開封閉或施工：只比公里數，一定挑最短的；差 30 公尺以內才看分數。直線 12 公里以上用找得更細的引擎（Router.make 的 wide）"""
+    e = wide if wide and km(*a, *b) > 12 else act; P = []
+    for o in ({'use_distance': 1.0}, CAND[0], {'use_distance': .98}):
+        try: t = ask(e, a, b, avoid, o)
+        except Exception: continue
+        P.append((t['summary']['length'], t))
+    m = min(x[0] for x in P); return min((t for l, t in P if l <= m + .03), key=lambda t: rate(act, t, ()))
 def kind(d):
     a = abs(d); r = d > 0
     return 8 if a < 25 else (9 if r else 16) if a < 55 else (10 if r else 15) if a <= 130 else (11 if r else 14)

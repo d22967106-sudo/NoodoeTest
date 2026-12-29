@@ -36,6 +36,9 @@ final class Planner: NSObject, ObservableObject, CLLocationManagerDelegate {
     @Published var hits: [Hit] = []            // 這條路線會碰到的封閉、管制，照先後
     @Published var ways: [String: Way] = [:]   // 每一處避開的話怎麼走
     @Published var dodged: [Shut] = []         // 說好要避開的
+    @Published var trying: String?             // 正在算怎麼避開哪一處施工
+    @Published var stuck = Set<String>()       // 沒有別的路可以繞的施工
+    private(set) var first: RouteResult?       // 避開以前的路線，用來寫多走多少
     @Published var soak: Soak?                 // 照現在出發，前 20 分鐘會不會遇到雨
     @Published var unsure = ""                 // 沒查到的，要說出來，不能讓人以為沒事
     /// 避開一處的走法。route 是 nil＝繞不開
@@ -111,7 +114,7 @@ final class Planner: NSObject, ObservableObject, CLLocationManagerDelegate {
 
     func clear() { from = nil; to = nil; via = []; tripID = nil; forget(); go() }
     /// 換一趟：避開過的、選過照走的都重新來
-    private func forget() { avoid = []; dodged = []; Roads.shared.passed = [] }
+    private func forget() { avoid = []; dodged = []; first = nil; stuck = []; Roads.shared.passed = [] }
 
     // MARK: 行程
     var trip: Trip? { trips.first { $0.id == tripID } }
@@ -155,7 +158,7 @@ final class Planner: NSObject, ObservableObject, CLLocationManagerDelegate {
     func back(_ r: RouteResult?, _ old: [Shut]) {
         job += 1
         result = r; busy = false; waiting = false; error = nil; hits = []; ways = [:]
-        avoid = r?.avoid ?? []; dodged = old
+        avoid = r?.avoid ?? []; dodged = old; first = nil; stuck = []; trying = nil
     }
     /// 騎到一半結束：留下還沒到的中繼點，從現在的位置重算
     func again(_ left: [Place]) {
@@ -194,6 +197,7 @@ final class Planner: NSObject, ObservableObject, CLLocationManagerDelegate {
     }
 
     func go() {
+        first = nil; stuck = []; trying = nil
         error = nil
         result = nil
         waiting = false
@@ -272,6 +276,7 @@ final class Planner: NSObject, ObservableObject, CLLocationManagerDelegate {
         let km = z.km - r.km, sec = z.seconds - r.seconds
         let t = abs(sec) < 90 ? "\(Int(abs(sec).rounded())) 秒" : minText(Int((abs(sec) / 60).rounded()))      // 平常走最短的，所以避開有時反而比較快
         let wide = l.allSatisfy(\.exact) ? "" : "（前後 600 公尺一起避開）"      // 不知道是哪座橋、隧道的，位置會差幾百公尺
+        if km <= -0.1 { return Way(route: z, more: "避開的話反而少 \(kmText(-km))" + (sec > 5 ? "，但多 \(t)" : "") + wide) }      // 避開只比距離，原本的路線會顧到彎少一點
         if km < 0.1 { return Way(route: z, more: (sec < 5 ? "避開的話時間差不多" : "避開的話只多 \(t)") + wide) }
         return Way(route: z, more: "避開的話多 \(kmText(km))" + (sec < -60 ? "，但快 \(t)" : sec < 5 ? "，時間差不多" : "、\(t)") + wide)
     }
@@ -285,13 +290,31 @@ final class Planner: NSObject, ObservableObject, CLLocationManagerDelegate {
     /// 避開：直接換上先算好的
     func dodge(_ x: Hit) {
         guard let z = ways[x.id]?.route else { return }
+        if dodged.isEmpty { first = result }
         dodged.append(x.shut); Roads.shared.passed.insert(x.id)
         take(z)
+    }
+    /// 避開一處施工：按了才算，算好直接換過去
+    func dodge(work x: Hit) async {
+        guard trying == nil, let r = result else { return }
+        trying = x.id
+        let w = await Self.around([x], r, self)
+        trying = nil
+        guard result?.id == r.id else { return }
+        guard w.route != nil else { stuck.insert(x.id); return }
+        ways[x.id] = w
+        dodge(x)
+    }
+    /// 避開以後比原來的路線多多少
+    var cost: String {
+        guard let a = first, let b = result, a.id != b.id else { return "" }
+        let k = b.km - a.km, s = b.seconds - a.seconds, t = abs(s) < 90 ? "\(Int(abs(s).rounded())) 秒" : minText(Int((abs(s) / 60).rounded()))
+        return (abs(k) < 0.05 ? "距離差不多" : "\(k > 0 ? "多" : "少") \(kmText(abs(k)))") + "、" + (abs(s) < 5 ? "時間差不多" : "\(s > 0 ? "多" : "少") \(t)")
     }
     /// 照原路走
     func keep(_ x: Hit) { Roads.shared.passed.insert(x.id); objectWillChange.send() }
     /// 不避了，改回原來的路
-    func undo() { for x in dodged { Roads.shared.passed.remove(x.id) }; dodged = []; avoid = []; go() }
+    func undo() { for x in dodged { Roads.shared.passed.remove(x.id) }; dodged = []; avoid = []; first = nil; stuck = []; go() }
     private func take(_ z: RouteResult) {
         avoid = z.avoid; result = z; hits = []; ways = [:]
         let my = job
@@ -317,6 +340,7 @@ final class Planner: NSObject, ObservableObject, CLLocationManagerDelegate {
     /// 出發前選了避開
     func dodge(_ w: Warn) -> RouteResult? {
         guard let z = w.way?.route else { return nil }
+        if dodged.isEmpty { first = result }
         for x in w.shuts { dodged.append(x.shut); Roads.shared.passed.insert(x.id) }
         avoid = z.avoid; result = z; hits = []; ways = [:]
         return z
@@ -1148,7 +1172,7 @@ struct RouteHome: View {
         if !p.dodged.isEmpty {
             HStack(spacing: 10) {
                 Image(systemName: "arrow.triangle.branch").font(.subheadline.weight(.semibold)).foregroundStyle(Tea.accent)
-                Text("已避開" + p.dodged.map(\.title).joined(separator: "、")).font(.footnote).foregroundStyle(Tea.ink).fixedSize(horizontal: false, vertical: true)
+                Text("已避開" + p.dodged.map(\.title).joined(separator: "、") + (p.cost.isEmpty ? "" : "\n比原路" + p.cost)).font(.footnote).foregroundStyle(Tea.ink).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
                 Button("改回原路") { p.undo() }.buttonStyle(TeaLine())
             }.padding(12).background(Tea.soft, in: RoundedRectangle(cornerRadius: 14))
@@ -1163,39 +1187,38 @@ struct RouteHome: View {
         }
         // 過得去的施工、封一邊、封部分車道：只通知，點開看原文
         let works = p.hits.filter(\.note)
-        if !works.isEmpty {
-            Button { digs.toggle() } label: {
-                HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: "cone.fill").font(.subheadline.weight(.semibold)).foregroundStyle(Tea.accent)
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("途中有施工 \(works.count) 處，過得去").fontWeight(.semibold).foregroundStyle(Tea.ink)
-                        ForEach(digs ? works : Array(works.prefix(4))) { x in
-                            Text("台\(x.shut.road)線 \(x.shut.place)：\(x.shut.kind)" + (x.other ? "，你走另一邊" : "") + (x.shut.clock.isEmpty ? "" : "（\(x.shut.clock)）")).foregroundStyle(Tea.ink)
-                            if digs { Text(x.shut.text).foregroundStyle(Tea.sub) }
-                        }
-                        if !digs, works.count > 4 { Text("還有 \(works.count - 4) 處，點開看").foregroundStyle(Tea.sub) }
-                    }.font(.footnote).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
-                    Image(systemName: digs ? "chevron.up" : "chevron.down").font(.caption.weight(.semibold)).foregroundStyle(Tea.sub)
-                }.padding(12).background(Tea.soft, in: RoundedRectangle(cornerRadius: 14))
-            }.buttonStyle(.plain)
-        }
+        if !works.isEmpty { list("cone.fill", "途中有施工 \(works.count) 處，過得去", works, $digs) }
         let slow = p.hits.filter { $0.shut.level == 1 }
-        if !slow.isEmpty {
-            Button { waits.toggle() } label: {
-                HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: "hourglass").font(.subheadline.weight(.semibold)).foregroundStyle(Tea.accent)
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("途中要等放行：" + slow.map { "台\($0.shut.road)線 \($0.shut.place)" }.joined(separator: "、")).foregroundStyle(Tea.ink)
-                        if waits { ForEach(slow) { x in Text("台\(x.shut.road)線 \(x.shut.place)（\(x.shut.end)）\n\(x.shut.text)").foregroundStyle(Tea.sub) } }
-                    }.font(.footnote).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
-                    Image(systemName: waits ? "chevron.up" : "chevron.down").font(.caption.weight(.semibold)).foregroundStyle(Tea.sub)
-                }.padding(12).background(Tea.soft, in: RoundedRectangle(cornerRadius: 14))
-            }.buttonStyle(.plain)
-        }
+        if !slow.isEmpty { list("hourglass", "途中要等放行 \(slow.count) 處", slow, $waits) }
         if let k = p.soak { rainRow(k).padding(12).background(Tea.soft, in: RoundedRectangle(cornerRadius: 14)) }
         if !p.unsure.isEmpty { Text(p.unsure).font(.caption).foregroundStyle(Tea.sub) }
+    }
+    /// 過得去的那些：點標題看原文，每一處都可以按「避開」
+    private func list(_ icon: String, _ title: String, _ l: [Hit], _ open: Binding<Bool>) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Button { open.wrappedValue.toggle() } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: icon).font(.subheadline.weight(.semibold)).foregroundStyle(Tea.accent)
+                    Text(title).font(.footnote.weight(.semibold)).foregroundStyle(Tea.ink)
+                    Spacer(minLength: 0)
+                    Image(systemName: open.wrappedValue ? "chevron.up" : "chevron.down").font(.caption.weight(.semibold)).foregroundStyle(Tea.sub)
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain)
+            ForEach(open.wrappedValue ? l : Array(l.prefix(4))) { x in
+                HStack(alignment: .center, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("台\(x.shut.road)線 \(x.shut.place)：\(x.shut.kind)" + (x.other ? "，你走另一邊" : "") + (x.shut.clock.isEmpty ? "" : "（\(x.shut.clock)）")).foregroundStyle(Tea.ink)
+                        if open.wrappedValue { Text(x.shut.text + "\n" + x.shut.end).foregroundStyle(Tea.sub) }
+                        if p.stuck.contains(x.id) { Text("沒有別的路可以繞").foregroundStyle(Tea.brick) }
+                    }.font(.footnote).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    if !x.other, !p.stuck.contains(x.id) {
+                        if p.trying == x.id { ProgressView().frame(width: 54) } else { Button("避開") { Task { await p.dodge(work: x) } }.buttonStyle(TeaChip()).disabled(p.trying != nil) }
+                    }
+                }
+            }
+            if !open.wrappedValue, l.count > 4 { Text("還有 \(l.count - 4) 處，點開看").font(.footnote).foregroundStyle(Tea.sub) }
+        }.padding(12).background(Tea.soft, in: RoundedRectangle(cornerRadius: 14))
     }
     private static func hm(_ d: Date?) -> String {
         guard let d else { return "" }
@@ -1413,6 +1436,18 @@ struct RouteHome: View {
         if let r = p.result { calm = await p.check(r) }
         say(p.hits.contains { $0.shut.road == "8" && $0.clear } && !p.hits.contains(where: \.stop) && (calm?.shuts.isEmpty ?? true), "台8線夜間封閉，早上 10 點走：只寫一行，出發不問")
         await nap(3); await SelfTest.shot("44clear")
+        // 過得去的施工也可以按「避開」（台1線 111.7–112.3 公里只封北上，12/28 白天）
+        Roads.fake = SelfTest.at("2026-12-28T10:00"); p.clear(); p.from = Place(name: "後龍南", detail: "", lat: 24.5849, lon: 120.76784); p.setTo(Place(name: "後龍北", detail: "", lat: 24.62111, lon: 120.80826))
+        _ = await until(40) { p.hits.contains(where: \.note) }
+        if let x = p.hits.first(where: { $0.note && $0.shut.road == "1" }), let r = p.result {
+            say(!x.stop && x.shut.kind.hasPrefix("只封北上"), "施工只通知：台1線 \(x.shut.place) \(x.shut.kind)")
+            await nap(3); await SelfTest.shot("45work")
+            await p.dodge(work: x); _ = await until(20) { p.result?.id != r.id }; await nap(3)
+            say(p.dodged.count == 1 && p.result?.id != r.id && !p.hits.contains { $0.id == x.id }, "施工按避開：換了路線，比原路\(p.cost)")
+            await SelfTest.shot("46worked")
+            p.undo(); _ = await until(30) { p.hits.contains { $0.id == x.id } }
+            say(p.dodged.isEmpty && abs((p.result?.km ?? 0) - r.km) < 0.02, "改回原路：\(p.result.map { kmText($0.km) } ?? "")")
+        } else { say(false, "台1線的施工沒有列出來：\(p.hits.map(\.shut.title))") }
         // 查不到的時候要說出來
         Roads.stub = { nil }; Roads.stub2 = { nil }; Rain.stub = { nil }; Roads.shared.forget(); Rain.shared.forget()
         p.clear(); p.setTo(Place(name: "獅潭", detail: "", lat: 24.5410, lon: 120.9180)); _ = await until(40) { !p.unsure.isEmpty }

@@ -1189,6 +1189,13 @@ enum SelfTest {
             let was = real.map { gap(r.line, $0) } ?? 0, now = real.flatMap { q in z.map { gap($0.line, q) } } ?? 99, more = z.map { $0.km - r.km } ?? 999
             check(road == "8" ? still != 0 : still == 0 && x.exact == (real != nil) && was < 8 && now > 8 && more < 3, String(format: "%@：在第 %.1f 公里碰到%@（%@，%d 段，比對 %.0f 毫秒）；避開後 %@", n, x.s / 1000, x.shut.title, x.exact ? "知道是哪座橋" : x.sure ? "照里程牌" : "可能", x.cut.count, ms, z == nil ? "沒有路" : String(format: "多 %.1f 公里、%.0f 秒，離那座橋 %.0f 公尺，還碰到 %d 處，算了 %.0f 毫秒", more, z!.seconds - r.seconds, now, still, m1)))
         }
+        // 避開時一定挑最短的：和電腦版 plan.near() 同一個答案
+        let shy: [(String, CLLocationCoordinate2D, CLLocationCoordinate2D, CLLocationCoordinate2D, Double)] = [("新莊→台北車站", at(25.0360, 121.4500), at(25.0478, 121.5170), at(25.051626, 121.484546), 9.231), ("板橋→港墘", at(25.0143, 121.4637), at(25.0800, 121.5752), at(25.064284, 121.508812), 16.467),
+                                                                                                                       ("桃園→新竹", at(24.9890, 121.3130), at(24.8016, 120.9717), at(24.902521, 121.124836), 47.765), ("台中→豐原", at(24.1369, 120.6869), at(24.2543, 120.7236), at(24.193002, 120.702549), 14.895)]
+        for (n, a, b, no, want) in shy {
+            let z = try? Router.shared.route(a, b, avoid: [no])
+            check(abs((z?.km ?? 999) - want) < 0.02, String(format: "避開後最短 %@：%.3f 公里（電腦版 %.3f），算了 %d 毫秒", n, z?.km ?? 0, want, z?.ms ?? 0))
+        }
         // 長途：1.0.7 的設定在中段不看小一點的路，宜蘭到台東會繞武嶺和西部
         let far: [(String, CLLocationCoordinate2D, CLLocationCoordinate2D, Double)] = [("宜蘭→台東", at(24.7543, 121.7583), at(22.7930, 121.1230), 330.0), ("新莊→虎尾", at(25.0360, 121.4500), at(23.7080, 120.4320), 240), ("新竹→高雄", at(24.8018, 120.9716), at(22.6394, 120.3022), 330), ("台南→高雄", at(22.9971, 120.2126), at(22.6394, 120.3022), 47)]
         for (n, a, b, most) in far {

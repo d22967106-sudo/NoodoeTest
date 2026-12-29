@@ -38,7 +38,8 @@ final class Router: @unchecked Sendable {
     private static let base: [String: Any] = ["top_speed": 80, "use_ferry": 0.1, "use_tracks": 0, "use_trails": 0, "use_living_streets": 0.1, "use_tolls": 0]
     /// 選路「幾乎最短」（1.0.10 起）：這幾組設定各算一條，挑分數最低的，見 best()
     private static let sets: [[String: Any]] = {
-        let l: [[String: Any]] = [["use_distance": 0.95], ["use_distance": 0.95, "alley_penalty": 120, "maneuver_penalty": 40], ["use_distance": 0.8], ["use_distance": 0.9, "maneuver_penalty": 40]]
+        let l: [[String: Any]] = [["use_distance": 0.95], ["use_distance": 0.95, "alley_penalty": 120, "maneuver_penalty": 40], ["use_distance": 0.8], ["use_distance": 0.9, "maneuver_penalty": 40],
+                                  ["use_distance": 0.98], ["use_distance": 1.0]]      // 最後兩組只有避開時用，見 best(near:)
         return l.map { x in Router.base.merging(x) { _, y in y } }
     }()
 
@@ -206,9 +207,19 @@ final class Router: @unchecked Sendable {
         return h != nil ? (d < 12 ? 2 : 1) : via || d >= 40 ? 2 : 4
     }
     /// 算前 n 組，挑分數最低的。1.0.9 以前只算一條，而且是用秒數選：小路的每個路口都被引擎罰分，會選又遠又慢的大路（12/28 查到）
-    private func best(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D, _ h: Double?, _ shut: [CLLocationCoordinate2D], _ n: Int) throws -> Pick {
+    private func best(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D, _ h: Double?, _ shut: [CLLocationCoordinate2D], _ n: Int, near: Bool = false) throws -> Pick {
         // 避開封閉的長途：另外開一個找得更細的，才不會漏掉旁邊的便道；用完就丟，把多用的記憶體還回去
-        let big = try !shut.isEmpty && Self.km(a, b) > 40 ? make("wide.json", wide: true) : nil
+        let big = try !shut.isEmpty && Self.km(a, b) > (near ? 12 : 40) ? make("wide.json", wide: true) : nil
+        // 車主按「避開」：一定挑公里數最短的（12/30 他說「一定找最短距離」），彎多一點沒關係；差 30 公尺以內才看分數
+        if near {
+            let l = [5, 0, 4].compactMap { i -> Pick? in
+                guard let t = try? ask(a, b, nil, shut, opt: i, big: big), let g = t.legs.first else { return nil }
+                let l = Self.decode(g.shape)
+                return l.isEmpty ? nil : Pick(score: rate(t, l, 0), trip: t, line: l, u: [], opt: i)
+            }
+            guard let m = l.map(\.trip.summary.length).min(), let w = l.filter({ $0.trip.summary.length <= m + 0.03 }).min(by: { $0.score < $1.score }) else { throw Err("算路線失敗：沒有別的路") }
+            return w
+        }
         var pool: [Pick] = [], seen: Set<String> = [], fail: Error = Err("算路線失敗：沒有結果")
         for i in 0..<n {
             if i == 2, pool.isEmpty { break }      // 兩組都到不了，後面的也一樣
@@ -272,13 +283,13 @@ final class Router: @unchecked Sendable {
 
     /// heading＝騎車中重算時的車頭方向；via＝依序經過的中繼點；avoid＝不能走的地方
     func route(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D, heading: Double? = nil, via: [Place] = [], avoid: [CLLocationCoordinate2D] = []) throws -> RouteResult {
-        let t0 = Date(), hooks = OfflineSearch.shared?.hooks ?? []
+        let t0 = Date(), hooks = OfflineSearch.shared?.hooks ?? [], near = heading == nil && !avoid.isEmpty
         var line: [CLLocationCoordinate2D] = [], turns: [Turn] = [], shapes: [String] = [], vias: [Via] = []
         var km = 0.0, sec = 0.0, main = false, ferry = false, from = a, head = heading
         for (n, to) in (via.map(\.at) + [b]).enumerated() {
             var part: (Resp.Trip, [CLLocationCoordinate2D])
             do {
-                if n > 0 { part = try leg(from, to, head, avoid) } else { let w = try best(from, to, head, avoid, Self.count(from, to, head, !via.isEmpty)); part = (w.trip, w.line) }
+                if n > 0 { part = try leg(from, to, head, avoid, near) } else { let w = try best(from, to, head, avoid, Self.count(from, to, head, !via.isEmpty), near: near); part = (w.trip, w.line) }
             } catch {
                 if via.isEmpty { throw error }
                 throw Err("往「\(n < via.count ? via[n].name : "目的地")」：\(error.localizedDescription)")
@@ -328,13 +339,13 @@ final class Router: @unchecked Sendable {
     }
 
     /// 中繼點之後的一段：照原方向往前走；要多騎 0.4 公里以上的話，就直接從中繼點往回走
-    private func leg(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D, _ h: Double?, _ shut: [CLLocationCoordinate2D]) throws -> (Resp.Trip, [CLLocationCoordinate2D]) {
+    private func leg(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D, _ h: Double?, _ shut: [CLLocationCoordinate2D], _ near: Bool = false) throws -> (Resp.Trip, [CLLocationCoordinate2D]) {
         let way = h.map { Int(($0 + 720).truncatingRemainder(dividingBy: 360) / 10) } ?? -1
-        let k = String(format: "%.5f,%.5f,%.5f,%.5f,%d", a.latitude, a.longitude, b.latitude, b.longitude, way) + shut.map { String(format: "|%.5f,%.5f", $0.latitude, $0.longitude) }.joined()
+        let k = String(format: "%.5f,%.5f,%.5f,%.5f,%d", a.latitude, a.longitude, b.latitude, b.longitude, near ? -2 : way) + shut.map { String(format: "|%.5f,%.5f", $0.latitude, $0.longitude) }.joined()
         lock.lock(); let old = memo[k]; lock.unlock()
         if let old { return old }
-        var w = try best(a, b, h, shut, 2)
-        if h != nil, let x = try? best(a, b, nil, shut, 2), w.score > x.score + 0.4 { w = x }
+        var w = try best(a, b, h, shut, 2, near: near)
+        if !near, h != nil, let x = try? best(a, b, nil, shut, 2), w.score > x.score + 0.4 { w = x }
         let p = (w.trip, w.line)
         lock.lock(); if memo.count > 400 { memo = [:] }; memo[k] = p; lock.unlock()
         return p
