@@ -4,7 +4,7 @@
 用法：python3 lab.py 資料夾 short 350 ｜ miss 150 ｜ long ｜ via 400 ｜ side 400 ｜ fixed ｜ one 緯度,經度 緯度,經度"""
 import sys,json,random,math,os,sqlite3,time,statistics as st,warnings; warnings.filterwarnings('ignore')
 from multiprocessing import Pool
-import valhalla
+import valhalla,plan
 from plan import CAND,ask,best,bends,alley,rate,km,decode,bearing,diff,along,uturns,tidy
 HERE=os.path.dirname(os.path.abspath(__file__)); DIR=sys.argv[1] if len(sys.argv)>1 else '.'
 def engine():
@@ -52,9 +52,10 @@ def again(p,b,h,v=8,strays=1,f=pick,most=MOST,need=NEED):
         gone+=d+.025; spent+=used; t,L=z,M; sec,ln=t['summary']['time'],t['summary']['length']
     m=first(t); return ln+gone,1000*(gone+(cum(L)[m['begin_shape_index']] if m else 9)),t,L
 def score(t,L): return rate(N,t,uturns(t,L))
+def near(t,L): return score(t,L)-(plan.EACH-.06)*bends(t)      # 中繼點要不要往回走，彎只算 60 公尺：用 400 會變成四成都要迴轉
 def leg(a,b,h):
     """Router.leg()：中繼點之後照原方向走；要多 0.4 公里以上，就從中繼點往回走"""
-    p=best(N,a,b,h,2); x=best(N,a,b,None,2); return x if score(*p)>score(*x)+.4 else p
+    p=best(N,a,b,h,2); x=best(N,a,b,None,2); return x if near(*p)>near(*x)+.4 else p
 def side(a,b,h):
     """Router.side()：目的地周圍挑「騎的＋走的」最少的一側。走 1 公尺算騎 5.3 公尺，差不到 100 公尺就不換"""
     def cost(q,reach):

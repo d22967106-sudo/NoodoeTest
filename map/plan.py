@@ -4,7 +4,9 @@
 3. 30 公尺內「左轉又右轉」回到同一條路（快慢車道互換）併成直走；15 公尺內連兩個彎併成一個"""
 import math
 OPT = {'motorcycle': {'top_speed': 80, 'use_ferry': 0.1, 'use_tracks': 0, 'use_trails': 0, 'use_living_streets': 0.1, 'use_tolls': 0}}
-CAND = [{'use_distance': .95}, {'use_distance': .95, 'alley_penalty': 120, 'maneuver_penalty': 40}, {'use_distance': .8}, {'use_distance': .9, 'maneuver_penalty': 40}]
+CAND = [{'use_distance': .95}, {'use_distance': .95, 'alley_penalty': 120, 'maneuver_penalty': 40}, {'use_distance': .8}, {'use_distance': .9, 'maneuver_penalty': 120}]
+ORDER = (1, 0, 3, 2)      # 先算哪幾組；出發前第 1、3 組各多要兩條備選，騎車中不要
+EACH = .4                 # 少一個彎，值得多騎幾公里。12/30 拿 13 條公共地點的路線跟 Google 機車模式比，.4 最接近（平均差 1.0 公里，.06 時差 1.4）
 MORE = (.4, 60)                                                                                    # 避開迴轉最多多走幾公里、幾秒
 BEND = (9, 10, 11, 12, 13, 14, 15, 16)
 SIDE = {9: 1, 10: 1, 11: 1, 18: 1, 20: 1, 23: 1, 14: -1, 15: -1, 16: -1, 19: -1, 21: -1, 24: -1}   # 右 1、左 -1
@@ -29,12 +31,14 @@ def along(L, i, step, far=.018):
     s = 0
     while 0 <= i + step < len(L) and s < far: s += km(*L[i], *L[i + step]); i += step
     return L[i]
-def ask(act, a, b, avoid=(), opt=None, h=None, reach=40):
+def ask(act, a, b, avoid=(), opt=None, h=None, reach=40): return asks(act, a, b, avoid, opt, h, reach, 0)[0]
+def asks(act, a, b, avoid=(), opt=None, h=None, reach=40, more=2):
     """opt＝CAND 其中一組；h＝騎車中的車頭方向；reach＝終點幾公尺內的路都可以"""
     q = {'locations': [{'lat': a[0], 'lon': a[1], 'radius': 40 if h is None else 20}, {'lat': b[0], 'lon': b[1], 'radius': reach}], 'costing': 'motorcycle', 'costing_options': {'motorcycle': {**OPT['motorcycle'], **(opt or {})}}, 'directions_type': 'maneuvers', 'units': 'kilometers', 'roundabout_exits': False}
     if h is not None: q['locations'][0].update(heading=int(round(h)) % 360, heading_tolerance=60)
     if avoid: q['exclude_locations'] = [{'lat': x[0], 'lon': x[1]} for x in avoid]
-    return act.route(q)['trip']
+    if more: q['alternates'] = more
+    r = act.route(q); return [r['trip']] + [x['trip'] for x in r.get('alternates', [])]
 def names(m): return set((m.get('begin_street_names') or []) + (m.get('street_names') or []))
 def back(p, m, z, L):
     """m、z 兩個彎同方向、隔不到 60 公尺，又回到同一條路＝其實是迴轉"""
@@ -58,7 +62,7 @@ def alley(act, t):
     try: e = act.trace_attributes({'encoded_polyline': t['legs'][0]['shape'], 'shape_match': 'edge_walk', 'costing': 'motorcycle', 'costing_options': OPT, 'filters': {'attributes': ['edge.length', 'edge.use'], 'action': 'include'}})['edges']
     except Exception: return 0
     return sum(x['length'] for x in e if x['use'] in ('alley', 'driveway', 'parking_aisle'))
-def rate(act, t, u): return t['summary']['length'] + .06 * bends(t) + .5 * alley(act, t) + .15 * len(u)      # 一個彎算 60 公尺、巷子算一倍半、迴轉算 150 公尺
+def rate(act, t, u): return t['summary']['length'] + EACH * bends(t) + .5 * alley(act, t) + .15 * len(u)      # 一個彎算 400 公尺、巷子算一倍半、迴轉算 150 公尺
 def dodge(act, a, b, opt, h, t, L, u, more=MORE):
     """避開迴轉點重算，多走不遠就用新的；已經超過就不用再試"""
     s0, g0 = t['summary'], km(*b, *L[-1]); top = (len(u), 0, t, L, u); avoid = []
@@ -79,16 +83,17 @@ def sets(a, b, h=None, via=False):
 def best(act, a, b, h=None, n=None):
     """算前 n 組，挑分數最低的"""
     pool = []; seen = set(); err = None
-    for i, o in enumerate(CAND[:n or sets(a, b, h)]):
-        if i == 2 and not pool: break
-        try: t = ask(act, a, b, (), o, h)
+    for k, i in enumerate(ORDER[:n or sets(a, b, h)]):
+        if k == 2 and not pool: break
+        try: T = asks(act, a, b, (), CAND[i], h, more=2 if h is None and i in (1, 3) else 0)
         except Exception as e: err = e; continue
-        s = t['legs'][0]['shape']
-        if s in seen: continue
-        seen.add(s); L = decode(s); u = uturns(t, L); pool.append((rate(act, t, u) - .15 * len(u), i, t, L, u))
+        for t in T:
+            s = t['legs'][0]['shape']
+            if s in seen: continue
+            seen.add(s); L = decode(s); u = uturns(t, L); pool.append((rate(act, t, u) - .15 * len(u), k, t, L, u, i))
     if not pool: raise err
     top = None
-    for low, i, t, L, u in sorted(pool, key=lambda x: x[:2]):      # 從最有希望的開始避開迴轉；後面的不可能更好就不用算
+    for low, _, t, L, u, i in sorted(pool, key=lambda x: x[:2]):      # 從最有希望的開始避開迴轉；後面的不可能更好就不用算
         if top and top[0] <= low: break
         c = low
         if u: t, L, u = dodge(act, a, b, CAND[i], h, t, L, u); c = rate(act, t, u)
