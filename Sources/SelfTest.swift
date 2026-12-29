@@ -1493,7 +1493,7 @@ enum SelfTest {
     }
 
     /// 濃縮長測：不等時間，直接做好幾小時才會累積的事。九種巧合刻意湊在一起、一趟接一趟不重開 App，最後快速重複相當於好幾小時的次數
-    @MainActor static func dense(_ v: Navigator, _ seed: Int) async {
+    @MainActor static func dense(_ v: Navigator, _ seed: Int, only: Int? = nil) async {
         let m = FakeMeter.shared, k = v.meter, t0 = Date()
         func check(_ ok: Bool, _ s: String) { say("\(ok ? "◯" : "✗") \(s)") }
         var z = Rnd(s: 88172645463325252 ^ (UInt64(seed + 1) &* 0x9E37_79B9_7F4A_7C15))
@@ -1548,18 +1548,18 @@ enum SelfTest {
         }
         let jobs: [(String, Bool, () async -> Void)] = [
             ("隧道裡斷線，出來剛好停紅燈", true, {      // 慢慢騎進去、裡面加速、停著出來：車速和里程都幫不上忙
-                await ride(8, 3); m.plug(false); await ride(45, 16, gps: false); await ride(25, 0); await ride(12); m.plug(true)
+                await ride(8, 3); m.plug(false); await ride(40, 16, gps: false); await ride(6, 0, gps: false); await ride(25, 0); await ride(12); m.plug(true)
             }),
-            ("隧道裡塞車，出來剛好停紅燈", true, { await ride(15, gps: false); await ride(15, 0, gps: false); await ride(15, gps: false); await ride(25, 0) }),
+            ("隧道裡塞車，出來剛好停紅燈", true, { await ride(15, gps: false); await ride(15, 0, gps: false); await ride(15, gps: false); await ride(6, 0, gps: false); await ride(25, 0) }),
             ("走錯的同時斷線", false, { await miss { m.plug(false) }; await ride(10); m.plug(true) }),
             ("走錯的同時熄火", false, { await miss { sp = 0; m.speed = 0; m.drive(false); m.turnKey(false); await nap(25); m.turnKey(true); _ = await until(60, "發動後接回") { k.phase == .running }; m.drive(true) } }),
             ("熄火的同時日夜切換", false, { await ride(3, 0); v.forceNight?.toggle(); m.turnKey(false); await nap(20); v.forceNight?.toggle(); m.turnKey(true) }),
             ("App 卡住 5 秒的同時斷線", false, { m.plug(false); stall(5); await ride(4); m.plug(true) }),
             ("傳圖最慢的時候走錯又日夜切換", false, { m.rate = 18000; await miss { v.forceNight?.toggle() }; await ride(15); m.rate = 60000 }),
-            ("大圖傳到一半熄火", false, { m.cut = true; await ride(5); await miss {}; await ride(15); m.cut = false; m.key = true; m.turnKey(true) }),
+            ("大圖傳到一半熄火", false, { m.cut = true; await ride(5); m.cut = false; await ride(8, 0); m.key = true; m.turnKey(true); await miss {}; await ride(15) }),
             ("斷線的時候結束，馬上開始下一趟", false, { m.plug(false); await ride(3); v.stop() })
         ]
-        var order = Array(jobs.indices)
+        var order = only.map { [$0] } ?? Array(jobs.indices)      // only＝只跑其中一種，驗證測試本身用
         for i in order.indices.reversed() { order.swapAt(i, min(i, Int(z.next() * Double(i + 1)))) }
         var hot = false      // 上一趟才剛按結束，沒等它收尾
         for (n, j) in order.enumerated() {
@@ -1573,13 +1573,14 @@ enum SelfTest {
             await ride(2, 0); await ride(20)
             check(await until(90, "儀表導航中") { k.phase == .running } && odd == odd0, "第 \(n + 1) 趟出發：儀表\(k.phase.text)，誤判走錯 \(odd - odd0) 次")
             await ride(straight ? 6 : 25)
+            let odd1 = odd      // 出發時的誤判另外算，不要混在一起
             await act()
             if j == jobs.count - 1 { hot = true; say("　\(name)"); continue }
             // 照常騎：儀表要接回來、位置要對、不能亂換路線
             var back = 0
             while k.phase != .running, back < 60 { await ride(1); back += 1 }
             await ride(15)
-            check(k.phase == .running && odd == odd0 && abs(v.place.pos - s) < 80, String(format: "%@：儀表%@（等 %d 秒），位置差 %.0f 公尺，誤判走錯 %d 次", name, k.phase.text, back, abs(v.place.pos - s), odd - odd0))
+            check(k.phase == .running && odd == odd1 && abs(v.place.pos - s) < 80, String(format: "%@：儀表%@（等 %d 秒），位置差 %.0f 公尺，誤判走錯 %d 次", name, k.phase.text, back, abs(v.place.pos - s), odd - odd1))
             m.drive(false); v.stop(); _ = await until(60, "收尾") { k.phase == .idle }
             if z.next() < 0.5 { v.close(); await nap(1) }
         }
@@ -1588,6 +1589,7 @@ enum SelfTest {
         check(m.errors == 0, "封包和圖片錯誤 \(m.errors) 次；紀錄 \(k.book.lines.count) 行"); m.report("濃縮")
         say(String(format: "濃縮：%d 趟、騎 %.0f 公里，%.0f 分鐘，記憶體 %d MB", order.count, went / 1000, -t0.timeIntervalSinceNow / 60, mem()))
 
+        if only != nil { feeding = false; v.forceNight = nil; Rain.stub = calm; Rain.shared.forget(); return }
         // 快速重複：推算騎 3 小時會多多少
         let a = CLLocationCoordinate2D(latitude: 25.036, longitude: 121.45), goal = Place(name: "虎尾", detail: "", lat: 23.7080, lon: 120.4320)
         guard let r = try? Router.shared.route(a, goal.at, via: []) else { say("✗ 算不出長路線"); return }

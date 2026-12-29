@@ -1604,7 +1604,7 @@ struct RouteHome: View {
         if only.isEmpty || only.contains("rival") { await SelfTest.rival(nav) }
         if only.isEmpty || only.contains("link") { await SelfTest.link(nav) }
         if only.isEmpty || only.contains("clock") { await SelfTest.clock(nav) }
-        if let x = only.first(where: { $0.hasPrefix("dense=") }) { await SelfTest.dense(nav, Int(x.dropFirst(6)) ?? 0) }      // dense=種子
+        if let x = only.first(where: { $0.hasPrefix("dense=") }) { let q = x.dropFirst(6).split(separator: "-").compactMap { Int($0) }; await SelfTest.dense(nav, q.first ?? 0, only: q.count > 1 ? q[1] : nil) }      // dense=種子，或 dense=種子-第幾種
         if let x = only.first(where: { $0.hasPrefix("real=") }) {      // real=幾小時-種子
             let q = x.dropFirst(5).split(separator: "-"); FakeMeter.shared.meter = nav.meter
             await SelfTest.real(nav, Double(q.first ?? "") ?? 0.5, Int(q.last ?? "") ?? 0)
