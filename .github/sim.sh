@@ -24,6 +24,8 @@ run() {
       "T| HEAP "*) n=${l#T| HEAP }; P=$(pgrep -nx NoodoeTest)
         echo "--- 記憶體 $n $(date +%T)"; sudo vmmap -summary "$P" </dev/null 2>/dev/null | sed -n '/REGION TYPE/,$p' | cut -c1-150 | grep -vE '^ *$' | head -60
         sudo heap -s "$P" </dev/null 2>/dev/null | grep -vE '^ *$' | cut -c1-150 | head -60
+        case "$n" in d*) sudo heap -s "$P" </dev/null > "/tmp/hp_$n.txt" 2>/dev/null;; esac
+        [ "$n" = d1 ] && python3 .github/heapdiff.py /tmp/hp_d0.txt /tmp/hp_d1.txt
         case "$n" in m*) sudo malloc_history "$P" -allBySize </dev/null > "/tmp/mh_$n.txt" 2>/tmp/mh_err.txt; echo "malloc_history $n $(grep -c 'bytes:' /tmp/mh_$n.txt) 行 $(head -c 200 /tmp/mh_err.txt)";; esac
         [ "$n" = m2 ] && { python3 .github/memdiff.py /tmp/mh_m0.txt /tmp/mh_m1.txt; echo "======== 後半"; python3 .github/memdiff.py /tmp/mh_m1.txt /tmp/mh_m2.txt; sudo leaks "$P" </dev/null 2>/dev/null | cut -c1-200 | grep -vE '^Load|^Binary' | head -50; }
         touch "map/nt_$n.ok";;
