@@ -1,0 +1,42 @@
+Wed Dec 30 12:10:18 UTC 2026
+Mach Virtual Memory Statistics: (page size of 4096 bytes)
+Pages free:                                8393.
+Pages active:                           1337982.
+Pages inactive:                         1319323.
+Pages speculative:                        20568.
+Pages throttled:                              0.
+Pages wired down:                        762939.
+Pages purgeable:                          12794.
+"Translation faults":                  67351590.
+Pages copy-on-write:                    6183326.
+Pages zero filled:                     34965157.
+Pages reactivated:                       512976.
+total = 0.00M  used = 0.00M  free = 0.00M  (encrypted)
+/dev/disk1s5s1   325Gi    10Gi   101Gi    10%    426k  1.1G    0%   /
+/dev/disk1s1     325Gi   209Gi   101Gi    68%    2.3M  1.1G    0%   /System/Volumes/Data
+12:10  up 18 mins, 1 user, load averages: 79.54 160.07 115.39
+   RSS  %CPU   PID COMM
+1070432  17.6 17191 /Users/runner/Library/Developer/CoreSimulator/Devices/4F60AE27-106E-4044-91EA-CF82B8ACCBAB/data/Containers/Bundle/Application/7A15
+334152   0.3 11339 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+217160   0.0 13789 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+212680   0.0 13802 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+193192   0.0 24821 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+174408   0.0 11390 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+161092   0.0 13574 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+156420   0.0 17795 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+153684   0.0 17725 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+151112   0.0 13629 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+151060   0.0 13797 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+146300   0.0 13756 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+145284   0.0 13746 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+ps: stdout: Broken pipe
+
+T| ◯ 平衡 台北車站→基隆廟口：28.6 公里（電腦版 28.6）、12 個彎，算了 523 毫秒
+T| ◯ 平衡 新莊→九份：49.7 公里（電腦版 49.7）、25 個彎，算了 499 毫秒
+T| ◯ 平衡 新莊→大溪老街：28.6 公里（電腦版 28.6）、17 個彎，算了 442 毫秒
+T| ◯ 平衡 桃園→新竹：46.2 公里（電腦版 46.2）、11 個彎，算了 348 毫秒
+T| ◯ 平衡 台中→豐原：14.2 公里（電腦版 14.2）、2 個彎，算了 280 毫秒
+T| ◯ 平衡 台中→日月潭：63.1 公里（電腦版 63.1）、22 個彎，算了 616 毫秒
+2026-12-30 12:10:18.293455 [32;1m[INFO][0m algorithm::bidirectional_a*
+2026-12-30 12:10:18.400077 [32;1m[INFO][0m algorithm::bidirectional_a*
+2026-12-30 12:10:18.596601 [32;1m[INFO][0m algorithm::bidirectional_a*
