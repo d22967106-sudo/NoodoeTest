@@ -42,6 +42,8 @@ run() {
     xcrun simctl spawn "$D" log show --last 3m --style compact --predicate 'process == "NoodoeTest" AND (messageType == error OR messageType == fault)' 2>/dev/null | cut -c1-400 | tail -25
   fi
 }
+# 模擬器剛開機時背景程式會把機器塞爆（12/30 量到負載 709，機器會斷線）：等降到 40 以下再開始，最多等 8 分鐘
+for i in $(seq 48); do u=$(sysctl -n vm.loadavg | awk '{print int($2)}'); [ "$u" -lt 40 ] && break; sleep 10; done; echo "機器負載 $u"
 echo "=== 自動測試"; run
 for f in map/out_*.jpg; do n=$(basename "$f" .jpg); base64 -i "$f" | tr -d '\n' | fold -w 3000 | sed "s/^/IMG $n /"; echo; done
 echo "=== 重新打開（圖檔已在手機裡）"; LIM=600; run
