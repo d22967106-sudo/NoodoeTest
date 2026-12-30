@@ -5,7 +5,7 @@
 import sys,json,random,math,os,sqlite3,time,statistics as st,warnings; warnings.filterwarnings('ignore')
 from multiprocessing import Pool
 import valhalla,plan
-from plan import CAND,ask,best,bends,alley,rate,km,decode,bearing,diff,along,uturns,tidy
+from plan import CAND,ask,best,bends,look,rate,km,decode,bearing,diff,along,uturns,tidy
 HERE=os.path.dirname(os.path.abspath(__file__)); DIR=sys.argv[1] if len(sys.argv)>1 else '.'
 def engine():
     j=json.load(open(HERE+'/../Resources/valhalla.json')); j['mjolnir']['tile_extract']=os.path.join(DIR,'tiles.tar')
@@ -75,7 +75,7 @@ def pairs(n,seed=7):      # 新莊、板橋一帶有名稱的地點隨機配對�
     return o
 def _short(x):
     o=[]
-    for f in (old,pick): q=time.perf_counter(); t,L=f(*x); ms=time.perf_counter()-q; o.append((t['summary']['length'],bends(t),alley(N,t),len(uturns(t,L)),ms))
+    for f in (old,pick): q=time.perf_counter(); t,L=f(*x); ms=time.perf_counter()-q; o.append((t['summary']['length'],bends(t),look(N,t)[0],len(uturns(t,L)),ms))
     return o
 def _miss(x):
     o=[]

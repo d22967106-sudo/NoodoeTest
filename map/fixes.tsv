@@ -1,3 +1,74 @@
 # 自己修正圖上的標示：道路編號	標籤=值（可多個，用 Tab 隔開）	說明（# 開頭）
 264853186	tw_deck=soft	# 百齡橋：旁邊有機慢車道，圖上沒接好
 50752696	tw_deck=soft	# 福和橋：旁邊有機慢車道，圖上沒接好
+# 12/30：主線機車不能走，或旁邊有機慢車道但圖上沒標。忠孝橋、中正橋、楓港陸橋試過，加了反而變差，不要加
+26002474	motorcycle=no	moped=no	# 中山四路：只能騎慢車道（車主騎過，Google 機車模式也不走主線）
+45923049	motorcycle=no	moped=no	# 中山四路：只能騎慢車道（車主騎過，Google 機車模式也不走主線）
+88855920	motorcycle=no	moped=no	# 中山四路：只能騎慢車道（車主騎過，Google 機車模式也不走主線）
+88855922	motorcycle=no	moped=no	# 中山四路：只能騎慢車道（車主騎過，Google 機車模式也不走主線）
+88855934	motorcycle=no	moped=no	# 中山四路：只能騎慢車道（車主騎過，Google 機車模式也不走主線）
+88855936	motorcycle=no	moped=no	# 中山四路：只能騎慢車道（車主騎過，Google 機車模式也不走主線）
+88855950	motorcycle=no	moped=no	# 中山四路：只能騎慢車道（車主騎過，Google 機車模式也不走主線）
+88855962	motorcycle=no	moped=no	# 中山四路：只能騎慢車道（車主騎過，Google 機車模式也不走主線）
+88855963	motorcycle=no	moped=no	# 中山四路：只能騎慢車道（車主騎過，Google 機車模式也不走主線）
+89295566	motorcycle=no	moped=no	# 中山四路：只能騎慢車道（車主騎過，Google 機車模式也不走主線）
+89295581	motorcycle=no	moped=no	# 中山四路：只能騎慢車道（車主騎過，Google 機車模式也不走主線）
+89295585	motorcycle=no	moped=no	# 中山四路：只能騎慢車道（車主騎過，Google 機車模式也不走主線）
+89295587	motorcycle=no	moped=no	# 中山四路：只能騎慢車道（車主騎過，Google 機車模式也不走主線）
+89295618	motorcycle=no	moped=no	# 中山四路：只能騎慢車道（車主騎過，Google 機車模式也不走主線）
+89295655	motorcycle=no	moped=no	# 中山四路：只能騎慢車道（車主騎過，Google 機車模式也不走主線）
+89295658	motorcycle=no	moped=no	# 中山四路：只能騎慢車道（車主騎過，Google 機車模式也不走主線）
+100951541	motorcycle=no	moped=no	# 中山四路：只能騎慢車道（車主騎過，Google 機車模式也不走主線）
+102268979	motorcycle=no	moped=no	# 中山四路：只能騎慢車道（車主騎過，Google 機車模式也不走主線）
+204398823	motorcycle=no	moped=no	# 中山四路：只能騎慢車道（車主騎過，Google 機車模式也不走主線）
+262417085	motorcycle=no	moped=no	# 中山四路：只能騎慢車道（車主騎過，Google 機車模式也不走主線）
+267234699	motorcycle=no	moped=no	# 中山四路：只能騎慢車道（車主騎過，Google 機車模式也不走主線）
+286838738	motorcycle=no	moped=no	# 中山四路：只能騎慢車道（車主騎過，Google 機車模式也不走主線）
+286838739	motorcycle=no	moped=no	# 中山四路：只能騎慢車道（車主騎過，Google 機車模式也不走主線）
+286839913	motorcycle=no	moped=no	# 中山四路：只能騎慢車道（車主騎過，Google 機車模式也不走主線）
+286839914	motorcycle=no	moped=no	# 中山四路：只能騎慢車道（車主騎過，Google 機車模式也不走主線）
+286839918	motorcycle=no	moped=no	# 中山四路：只能騎慢車道（車主騎過，Google 機車模式也不走主線）
+286839919	motorcycle=no	moped=no	# 中山四路：只能騎慢車道（車主騎過，Google 機車模式也不走主線）
+287514257	motorcycle=no	moped=no	# 中山四路：只能騎慢車道（車主騎過，Google 機車模式也不走主線）
+287514258	motorcycle=no	moped=no	# 中山四路：只能騎慢車道（車主騎過，Google 機車模式也不走主線）
+287515680	motorcycle=no	moped=no	# 中山四路：只能騎慢車道（車主騎過，Google 機車模式也不走主線）
+383575044	motorcycle=no	moped=no	# 中山四路：只能騎慢車道（車主騎過，Google 機車模式也不走主線）
+383575047	motorcycle=no	moped=no	# 中山四路：只能騎慢車道（車主騎過，Google 機車模式也不走主線）
+383575059	motorcycle=no	moped=no	# 中山四路：只能騎慢車道（車主騎過，Google 機車模式也不走主線）
+384533294	motorcycle=no	moped=no	# 中山四路：只能騎慢車道（車主騎過，Google 機車模式也不走主線）
+497904609	motorcycle=no	moped=no	# 中山四路：只能騎慢車道（車主騎過，Google 機車模式也不走主線）
+782693914	motorcycle=no	moped=no	# 中山四路：只能騎慢車道（車主騎過，Google 機車模式也不走主線）
+1419226026	motorcycle=no	moped=no	# 中山四路：只能騎慢車道（車主騎過，Google 機車模式也不走主線）
+1504780872	motorcycle=no	moped=no	# 中山四路：只能騎慢車道（車主騎過，Google 機車模式也不走主線）
+1504780879	motorcycle=no	moped=no	# 中山四路：只能騎慢車道（車主騎過，Google 機車模式也不走主線）
+8036322	motorcycle=no	moped=no	# 東大高架道：Google 機車模式避開
+94694464	motorcycle=no	moped=no	# 東大高架道：Google 機車模式避開
+160547721	motorcycle=no	moped=no	# 東大高架道：Google 機車模式避開
+193771623	motorcycle=no	moped=no	# 東大高架道：Google 機車模式避開
+371719410	motorcycle=no	moped=no	# 東大高架道：Google 機車模式避開
+371719411	motorcycle=no	moped=no	# 東大高架道：Google 機車模式避開
+556926006	motorcycle=no	moped=no	# 東大高架道的引道：同上
+41389176	motorcycle=no	moped=no	# 東門陸橋：Google 機車模式避開
+41389178	motorcycle=no	moped=no	# 東門陸橋：Google 機車模式避開
+413128684	motorcycle=no	moped=no	# 東門陸橋：Google 機車模式避開
+22934015	motorcycle=no	moped=no	# 桃鶯陸橋：Google 機車模式避開
+199587478	tw_deck=side	# 中林路：旁邊有機慢車道
+265149412	tw_deck=side	# 中林路：旁邊有機慢車道
+265149413	tw_deck=side	# 中林路：旁邊有機慢車道
+384537353	tw_deck=side	# 中林路：旁邊有機慢車道
+321815944	tw_deck=side	# 光明地下道：旁邊有機慢車道
+321815946	tw_deck=side	# 光明地下道：旁邊有機慢車道
+112299213	tw_deck=side	# 國華路地下道：旁邊有機慢車道
+112299221	tw_deck=side	# 國華路地下道：旁邊有機慢車道
+272509102	tw_deck=side	# 東港陸橋：旁邊有機慢車道
+272509107	tw_deck=side	# 東港陸橋：旁邊有機慢車道
+101527391	tw_deck=side	# 過港隧道：旁邊有機慢車道
+101527396	tw_deck=side	# 過港隧道：旁邊有機慢車道
+25724906	tw_deck=side	# 高楠公路：旁邊有機慢車道
+103679000	tw_deck=side	# 高楠公路：旁邊有機慢車道
+103679008	tw_deck=side	# 高楠公路：旁邊有機慢車道
+103679009	tw_deck=side	# 高楠公路：旁邊有機慢車道
+268219245	tw_deck=side	# 高楠公路：旁邊有機慢車道
+268219246	tw_deck=side	# 高楠公路：旁邊有機慢車道
+271982159	tw_deck=side	# 高楠公路：旁邊有機慢車道
+765913728	tw_deck=side	# 高楠公路：旁邊有機慢車道

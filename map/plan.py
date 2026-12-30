@@ -1,5 +1,5 @@
 """算路線＋整理轉彎。App 的 Sources/Router.swift 照這份寫，兩邊要一起改。
-1. 選路「幾乎最短」（1.0.10 起）：用幾組設定各算一條，挑分數最低的。分數＝公里數，彎、巷子、迴轉各加一點
+1. 選路「幾乎最短」（1.0.10 起）：用幾組設定各算一條，挑分數最低的。分數＝公里數，彎、巷子、迴轉、旁邊有機慢車道的主線各加一點
 2. 有迴轉（包括在路口連兩個左轉繞回同一條路）時，避開迴轉點重算；多走不遠就用新的（機車在大路迴轉多半不行）
 3. 30 公尺內「左轉又右轉」回到同一條路（快慢車道互換）併成直走；15 公尺內連兩個彎併成一個"""
 import math
@@ -7,6 +7,7 @@ OPT = {'motorcycle': {'top_speed': 80, 'use_ferry': 0.1, 'use_tracks': 0, 'use_t
 CAND = [{'use_distance': .95}, {'use_distance': .95, 'alley_penalty': 120, 'maneuver_penalty': 40}, {'use_distance': .8}, {'use_distance': .9, 'maneuver_penalty': 120}]
 ORDER = (1, 0, 3, 2)      # 先算哪幾組；出發前第 1、3 組各多要兩條備選，騎車中不要
 EACH = .4                 # 少一個彎，值得多騎幾公里。12/30 拿 13 條公共地點的路線跟 Google 機車模式比，.4 最接近（平均差 1.0 公里，.06 時差 1.4）
+MAIN = 1.5                # 旁邊有機慢車道的主線，一公里多算幾公里。12/30 拿 637 條比過：這種主線 42 → 5 公里，總長不變
 MORE = (.4, 60)                                                                                    # 避開迴轉最多多走幾公里、幾秒
 BEND = (9, 10, 11, 12, 13, 14, 15, 16)
 SIDE = {9: 1, 10: 1, 11: 1, 18: 1, 20: 1, 23: 1, 14: -1, 15: -1, 16: -1, 19: -1, 21: -1, 24: -1}   # 右 1、左 -1
@@ -57,12 +58,20 @@ def uturns(t, L):
         o.append(mid(j if hit else k))
     return o
 def bends(t): return sum(m['type'] in BEND for m in t['legs'][0]['maneuvers'])
-def alley(act, t):
-    """巷子、車道、停車場裡的路共幾公里。讀不到（約千分之三）當成沒有"""
-    try: e = act.trace_attributes({'encoded_polyline': t['legs'][0]['shape'], 'shape_match': 'edge_walk', 'costing': 'motorcycle', 'costing_options': OPT, 'filters': {'attributes': ['edge.length', 'edge.use'], 'action': 'include'}})['edges']
-    except Exception: return 0
-    return sum(x['length'] for x in e if x['use'] in ('alley', 'driveway', 'parking_aisle'))
-def rate(act, t, u): return t['summary']['length'] + EACH * bends(t) + .5 * alley(act, t) + .15 * len(u)      # 一個彎算 400 公尺、巷子算一倍半、迴轉算 150 公尺
+def look(act, t):
+    """巷子、車道、停車場共幾公里；旁邊有機慢車道的主線（圖上借用收費標記）共幾公里、每段的中點。讀不到（約千分之三）當成沒有"""
+    s = t['legs'][0]['shape']
+    try: e = act.trace_attributes({'encoded_polyline': s, 'shape_match': 'edge_walk', 'costing': 'motorcycle', 'costing_options': OPT, 'filters': {'attributes': ['edge.length', 'edge.use', 'edge.toll', 'edge.begin_shape_index', 'edge.end_shape_index'], 'action': 'include'}})['edges']
+    except Exception: return 0, 0, []
+    m = [x for x in e if x.get('toll')]; L = decode(s) if m else []; mid = []
+    for x in m:
+        i, j = x['begin_shape_index'], x['end_shape_index']
+        mid.append(along(L, i, 1, x['length'] / 2) if j - i > 1 else ((L[i][0] + L[j][0]) / 2, (L[i][1] + L[j][1]) / 2))
+    return sum(x['length'] for x in e if x['use'] in ('alley', 'driveway', 'parking_aisle')), sum(x['length'] for x in m), mid
+def rate(act, t, u):
+    """一個彎算 400 公尺、巷子算一倍半、旁邊有機慢車道的主線算兩倍半、迴轉算 150 公尺"""
+    a, m, _ = look(act, t)
+    return t['summary']['length'] + EACH * bends(t) + .5 * a + MAIN * m + .15 * len(u)
 def dodge(act, a, b, opt, h, t, L, u, more=MORE):
     """避開迴轉點重算，多走不遠就用新的；已經超過就不用再試"""
     s0, g0 = t['summary'], km(*b, *L[-1]); top = (len(u), 0, t, L, u); avoid = []
@@ -98,6 +107,18 @@ def best(act, a, b, h=None, n=None):
         c = low
         if u: t, L, u = dodge(act, a, b, CAND[i], h, t, L, u); c = rate(act, t, u)
         if top is None or c < top[0]: top = (c, t, L)
+    if h is None:      # 出發前：還有走到那種主線，就避開那幾段再找，一樣比分數（騎車中要快，不找）
+        _, m, mid = look(act, top[1])
+        for i in (1, 3) if m > .05 else ():
+            shut = list(mid)
+            for _ in range(3):
+                try: x = ask(act, a, b, shut[:50], CAND[i], h)
+                except Exception: break
+                M = decode(x['legs'][0]['shape']); c = rate(act, x, uturns(x, M))
+                if c < top[0]: top = (c, x, M)
+                n = look(act, x)[2]
+                if not n or len(shut) >= 50: break
+                shut += n
     return top[1:]
 def near(act, a, b, avoid, wide=None):
     """避開封閉或施工：只比公里數，一定挑最短的；差 30 公尺以內才看分數。直線 12 公里以上用找得更細的引擎（Router.make 的 wide）"""
