@@ -1,0 +1,42 @@
+Wed Dec 30 12:20:02 UTC 2026
+Mach Virtual Memory Statistics: (page size of 4096 bytes)
+Pages free:                                4824.
+Pages active:                           1363589.
+Pages inactive:                         1345029.
+Pages speculative:                        18094.
+Pages throttled:                              0.
+Pages wired down:                        750307.
+Pages purgeable:                          14737.
+"Translation faults":                  61272653.
+Pages copy-on-write:                    6522774.
+Pages zero filled:                     28232430.
+Pages reactivated:                       459491.
+total = 1024.00M  used = 0.00M  free = 1024.00M  (encrypted)
+/dev/disk1s5s1   325Gi    10Gi   100Gi    10%    426k  1.0G    0%   /
+/dev/disk1s1     325Gi   209Gi   100Gi    68%    2.3M  1.0G    0%   /System/Volumes/Data
+12:20  up 28 mins, 1 user, load averages: 184.45 268.96 213.45
+   RSS  %CPU   PID COMM
+586088  35.7 27507 /Users/runner/Library/Developer/CoreSimulator/Devices/4F60AE27-106E-4044-91EA-CF82B8ACCBAB/data/Containers/Bundle/Application/B1E51
+317148   0.6 17260 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+217664   0.0 21330 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+183396   0.0 25671 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+173820   0.0 17308 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+153368   0.0 29121 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+151176   0.1 21637 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+144772   0.0 21335 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+141440   0.0 21120 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+140724   0.0 17424 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+138664   0.0 21318 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+138276   0.0 21372 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+135164   0.0 21121 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+ps: stdout: Broken pipe
+
+T| 路 港墘→松山車站 4.8km 8分 彎10 267ms 迴轉0 兩段0
+T| 路 松山車站→港墘 4.4km 7分 彎4 156ms 迴轉0 兩段0
+T| 路線 64 條，失敗 0 條，記憶體 205 MB
+T| 特例 墾丁 464.2 公里 2456ms 渡輪false 點數7952 離終點 0 公尺
+T| 特例 同一個點 0 公尺 91ms 渡輪false 點數2 離終點 80 公尺
+T| 特例 海上 109.2 公里 358ms 渡輪true 點數789 離終點 18.3 公里
+[ValhallaActor] route valhalla_exception: No path could be found for input
+2026-12-30 12:20:03.844396 [32;1m[INFO][0m algorithm::bidirectional_a*
+2026-12-30 12:20:03.952919 [31;1m[ERROR][0m Reverse search exhausted: n = 507,128680
