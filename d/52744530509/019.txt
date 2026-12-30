@@ -1,0 +1,42 @@
+Wed Dec 30 12:11:10 UTC 2026
+Mach Virtual Memory Statistics: (page size of 4096 bytes)
+Pages free:                                7413.
+Pages active:                           1314171.
+Pages inactive:                         1276573.
+Pages speculative:                        37352.
+Pages throttled:                              0.
+Pages wired down:                        807365.
+Pages purgeable:                           6058.
+"Translation faults":                  70744575.
+Pages copy-on-write:                    6757652.
+Pages zero filled:                     36307066.
+Pages reactivated:                       519081.
+total = 0.00M  used = 0.00M  free = 0.00M  (encrypted)
+/dev/disk1s5s1   325Gi    10Gi   101Gi    10%    426k  1.1G    0%   /
+/dev/disk1s1     325Gi   209Gi   101Gi    68%    2.3M  1.1G    0%   /System/Volumes/Data
+12:11  up 18 mins, 1 user, load averages: 60.48 141.32 111.21
+   RSS  %CPU   PID COMM
+1119584   0.0 17191 /Users/runner/Library/Developer/CoreSimulator/Devices/4F60AE27-106E-4044-91EA-CF82B8ACCBAB/data/Containers/Bundle/Application/7A15
+334096   0.3 11339 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+217040   0.0 13789 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+212308   0.0 13802 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+192856   0.0 24821 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+174332   0.0 11390 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+160912   0.0 13574 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+156328   0.0 17795 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+153604   0.0 17725 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+151036   0.0 13629 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+150988   0.0 13797 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+148608  16.6 13545 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+146152   0.0 13756 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+ps: stdout: Broken pipe
+
+T| ⚠️ 畫面卡住 129 秒沒反應，背景同時數了 128 下
+T| ◯ 算 3 次 12 個中繼點、1 次到不了、60 次隨機方向重算：記憶體 600 MB，瞬間最高 634，算完 398，共 18.6 秒
+T| 真的網站：警廣 沒抓到（要求逾時。）；雷達圖 2 張，有雨的點 [1076, 1022]
+T| 真的網站：公路局 沒抓到
+T| ◯ 規劃路線時列出：台3線 98.9 公里處全線封閉，到 2027 年 6 月 29 日，避開的話反而少 1.4 公里，但多 2 分
+T| ◯ 還沒選就出發：跳提醒，避開的話反而少 1.4 公里，但多 2 分
+2026-12-30 12:10:54.729205 [32;1m[INFO][0m algorithm::bidirectional_a*
+2026-12-30 12:10:55.051073 [32;1m[INFO][0m algorithm::bidirectional_a*
+2026-12-30 12:10:55.662512 [32;1m[INFO][0m algorithm::bidirectional_a*
