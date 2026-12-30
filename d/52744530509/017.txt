@@ -1,0 +1,42 @@
+Wed Dec 30 12:10:35 UTC 2026
+Mach Virtual Memory Statistics: (page size of 4096 bytes)
+Pages free:                                4653.
+Pages active:                           1340317.
+Pages inactive:                         1318393.
+Pages speculative:                        21334.
+Pages throttled:                              0.
+Pages wired down:                        763078.
+Pages purgeable:                          12844.
+"Translation faults":                  68673162.
+Pages copy-on-write:                    6392416.
+Pages zero filled:                     35601059.
+Pages reactivated:                       514543.
+total = 0.00M  used = 0.00M  free = 0.00M  (encrypted)
+/dev/disk1s5s1   325Gi    10Gi   101Gi    10%    426k  1.1G    0%   /
+/dev/disk1s1     325Gi   209Gi   101Gi    68%    2.3M  1.1G    0%   /System/Volumes/Data
+12:10  up 18 mins, 1 user, load averages: 69.76 152.68 113.78
+   RSS  %CPU   PID COMM
+1112368   6.7 17191 /Users/runner/Library/Developer/CoreSimulator/Devices/4F60AE27-106E-4044-91EA-CF82B8ACCBAB/data/Containers/Bundle/Application/7A15
+334152   0.3 11339 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+217160   0.0 13789 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+212680   0.0 13802 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+193192   0.0 24821 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+174408   0.0 11390 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+161092   0.0 13574 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+156420   0.0 17795 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+153684   0.0 17725 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+151112   0.0 13629 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+151060   0.0 13797 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+146300   0.0 13756 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+145284   0.0 13746 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+ps: stdout: Broken pipe
+
+T| ◯ 走慢車道 華江橋（板橋→萬華）：3.88 公里（電腦版 3.88），騎上主線 0.00 公里
+T| ◯ 走慢車道 東門陸橋（台南）：4.34 公里（電腦版 4.34），騎上主線 0.00 公里
+T| ◯ 幾乎最短 港墘→松山車站：4.8 公里、8 分、10 個彎，算了 158 毫秒
+T| ◯ 幾乎最短 台中車站→豐原車站：15.2 公里、22 分、7 個彎，算了 387 毫秒
+T| ◯ 幾乎最短 桃園機場→新竹車站：52.6 公里、1 小時 5 分、31 個彎，算了 298 毫秒
+T| ◯ 幾乎最短 台南車站→關子嶺：60.9 公里、1 小時 10 分、22 個彎，算了 283 毫秒
+2026-12-30 12:10:36.007150 [32;1m[INFO][0m algorithm::bidirectional_a*
+2026-12-30 12:10:36.058972 [32;1m[INFO][0m algorithm::bidirectional_a*
+2026-12-30 12:10:36.113369 [32;1m[INFO][0m algorithm::bidirectional_a*
