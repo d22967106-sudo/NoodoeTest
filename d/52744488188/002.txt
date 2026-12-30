@@ -1,0 +1,37 @@
+Wed Dec 30 12:16:01 UTC 2026
+Mach Virtual Memory Statistics: (page size of 4096 bytes)
+Pages free:                                3877.
+Pages active:                           1429177.
+Pages inactive:                         1422196.
+Pages speculative:                         6728.
+Pages throttled:                              0.
+Pages wired down:                        702587.
+Pages purgeable:                           9813.
+"Translation faults":                  53356458.
+Pages copy-on-write:                    5216636.
+Pages zero filled:                     25585311.
+Pages reactivated:                       298782.
+total = 0.00M  used = 0.00M  free = 0.00M  (encrypted)
+/dev/disk1s5s1   325Gi    10Gi   102Gi    10%    426k  1.1G    0%   /
+/dev/disk1s1     325Gi   208Gi   102Gi    68%    2.3M  1.1G    0%   /System/Volumes/Data
+12:16  up 25 mins, 1 user, load averages: 577.83 479.49 263.05
+   RSS  %CPU   PID COMM
+326620  23.0 16793 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+176744   0.0 16863 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+165192   1.6 20519 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+152336   1.1 20689 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+148364   0.0 20679 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+147488   0.0 20738 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+142488   0.0 20513 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+138024   3.5 17001 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+137864   3.0 20523 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+136944  67.6 16861 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+135124   0.0 20889 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+127948   2.0 16816 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+125804   0.0 20692 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+ps: stdout: Broken pipe
+
+T| 卡
+2026-12-30 12:15:37.285 NoodoeTest[24759:70852] [#ExternalAccessory] -[EAAccessoryManager _checkForConnectedAccessories:backgroundTaskIdentifier:] inBackground 0, identifier 0
+2026-12-30 12:15:37.286 NoodoeTest[24759:70852] IAPAppConnectedAccessories: __eaClientHasCheckedForConnectedAccessories 1 -> 1
+2026-12-30 12:15:37.288 NoodoeTest[24759:70852] IAPAppConnectedAccessories: IAPDHasLaunched 0, IAP2DHasLaunched 0
