@@ -1,0 +1,42 @@
+Wed Dec 30 12:11:44 UTC 2026
+Mach Virtual Memory Statistics: (page size of 4096 bytes)
+Pages free:                               15906.
+Pages active:                           1303267.
+Pages inactive:                         1278630.
+Pages speculative:                        24455.
+Pages throttled:                              0.
+Pages wired down:                        809330.
+Pages purgeable:                           5224.
+"Translation faults":                  73448904.
+Pages copy-on-write:                    7066199.
+Pages zero filled:                     37763969.
+Pages reactivated:                       526392.
+total = 0.00M  used = 0.00M  free = 0.00M  (encrypted)
+/dev/disk1s5s1   325Gi    10Gi   101Gi    10%    426k  1.1G    0%   /
+/dev/disk1s1     325Gi   209Gi   101Gi    68%    2.3M  1.1G    0%   /System/Volumes/Data
+12:11  up 19 mins, 1 user, load averages: 47.30 129.00 107.93
+   RSS  %CPU   PID COMM
+1171540   3.8 17191 /Users/runner/Library/Developer/CoreSimulator/Devices/4F60AE27-106E-4044-91EA-CF82B8ACCBAB/data/Containers/Bundle/Application/7A15
+334020   0.4 11339 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+212048   0.0 13789 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+208144   0.0 13802 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+189432   0.0 24821 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+174224   0.0 11390 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+160800   0.0 13574 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+156244   0.0 17795 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+153492   0.0 17725 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+150924   0.0 13629 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+150876   0.0 13797 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+145832   0.0 13756 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+145088   0.0 13746 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+ps: stdout: Broken pipe
+
+T| ◯ 避開以後出發：不再提醒
+T| ◯ 再加中繼點：還是避開（離封閉的橋 63 公尺）
+T| ◯ 選了照原路走：出發不再問
+T| ◯ 台8線夜間封閉：沒有別的路可以繞
+T| ◯ 台8線夜間封閉，早上 10 點走：只寫一行，出發不問
+T| ◯ 施工只通知：台1線 111.7 公里處 只封北上，借對向車道走
+2026-12-30 12:11:42.753984 [32;1m[INFO][0m algorithm::bidirectional_a*
+2026-12-30 12:11:42.782500 [32;1m[INFO][0m algorithm::bidirectional_a*
+2026-12-30 12:11:42.833683 [32;1m[INFO][0m algorithm::bidirectional_a*
