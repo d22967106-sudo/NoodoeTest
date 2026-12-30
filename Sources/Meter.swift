@@ -510,11 +510,11 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
     func finish(_ icons: [(UInt8, Double)]) async {
         if phase == .running, taskOpen {
             hurry = false; hold = nil
-            for (i, s) in icons {
+            for (i, s) in icons where running {      // 顯示到一半熄火：任務已經收掉，後面的不送
                 var f = Frame()
                 if i < 100, let p = last { f = p }           // 到了：用自己的圖，不跳原廠畫面
                 if i < 100 { f.pics = [Self.done(night)]; f.top = nil; f.low = nil }
-                nav(0, i, f); await wait(s) { hurry }
+                nav(0, i, f); await wait(s) { hurry || !running }
             }
         }
         wanted = false

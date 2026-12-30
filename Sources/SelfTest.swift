@@ -519,7 +519,11 @@ enum SelfTest {
         _ = await until(20, "跳過後換新路線") { v.road !== old }
         check(v.todo.isEmpty && v.road?.vias.isEmpty == true, "跳過第二個中繼點：新路線不再繞過去，剩 \(v.show.km)")
         _ = await until(240, "到達") { v.done }
+        let e0 = m.errors
+        await nap(2); m.turnKey(false); await nap(9)      // 還在顯示「到了」就熄火：任務收掉以後不能再送（12/30 亂數騎車抓到）
         _ = await until(20, "收尾") { m.clean && k.phase == .idle }
+        check(m.errors == e0, "剛到就熄火：收掉以後沒有再送畫面")
+        m.turnKey(true)
         m.report("中繼點")
         say("App 紀錄：" + k.book.lines.filter { $0.contains("📌") || $0.contains("⏭") || $0.contains("新路線") || $0.contains("⚠️") }.suffix(8).joined(separator: "⏎"))
         v.close(); await nap(2)
