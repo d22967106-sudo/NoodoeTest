@@ -42,6 +42,9 @@ run() {
     xcrun simctl spawn "$D" log show --last 3m --style compact --predicate 'process == "NoodoeTest" AND (messageType == error OR messageType == fault)' 2>/dev/null | cut -c1-400 | tail -25
   fi
 }
+touch /tmp/t.txt /tmp/other.txt
+( n=0; while :; do sleep 15; n=$((n+1)); { date; vm_stat | head -12; sysctl -n vm.swapusage; df -h / /tmp | tail -2; uptime; ps -Amo rss,pcpu,pid,comm | head -14 | cut -c1-150; echo; tail -6 /tmp/t.txt | cut -c1-200; tail -3 /tmp/other.txt | cut -c1-200; } > /tmp/dg.txt 2>&1
+  gh api -X PUT "repos/$GITHUB_REPOSITORY/contents/d/$GITHUB_RUN_ID/$(printf %03d $n).txt" -f message="diag [skip ci]" -f branch=diag-log -f content="$(base64 -i /tmp/dg.txt | tr -d '\n')" --silent >/dev/null 2>&1; done ) &
 echo "=== 自動測試"; run
 for f in map/out_*.jpg; do n=$(basename "$f" .jpg); base64 -i "$f" | tr -d '\n' | fold -w 3000 | sed "s/^/IMG $n /"; echo; done
 echo "=== 重新打開（圖檔已在手機裡）"; LIM=600; run
