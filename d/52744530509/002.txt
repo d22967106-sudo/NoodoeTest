@@ -1,0 +1,39 @@
+Wed Dec 30 12:05:39 UTC 2026
+Mach Virtual Memory Statistics: (page size of 4096 bytes)
+Pages free:                                6867.
+Pages active:                           1388316.
+Pages inactive:                         1327521.
+Pages speculative:                        62762.
+Pages throttled:                              0.
+Pages wired down:                        745256.
+Pages purgeable:                          18090.
+"Translation faults":                  50776221.
+Pages copy-on-write:                    3718299.
+Pages zero filled:                     27925270.
+Pages reactivated:                       341334.
+total = 0.00M  used = 0.00M  free = 0.00M  (encrypted)
+/dev/disk1s5s1   325Gi    10Gi   101Gi    10%    426k  1.1G    0%   /
+/dev/disk1s1     325Gi   209Gi   101Gi    68%    2.3M  1.1G    0%   /System/Volumes/Data
+12:05  up 13 mins, 1 user, load averages: 254.73 213.61 106.23
+   RSS  %CPU   PID COMM
+327052   1.3 11339 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+189180   0.0 13702 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+183344   0.0 13789 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+175820   0.0 11390 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+174112   0.0 13802 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+161548   0.0 13574 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+154328   0.0 13797 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+153480  55.8 17191 /Users/runner/Library/Developer/CoreSimulator/Devices/4F60AE27-106E-4044-91EA-CF82B8ACCBAB/data/Containers/Bundle/Application/7A152
+151368   0.0 13629 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+147460   0.0   269 /System/Library/Frameworks/CoreServices.framework/Frameworks/Metadata.framework/Versions/A/Support/mds_stores
+146180   0.0 13756 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+145432   0.0 13746 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+143004   0.0 13513 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+ps: stdout: Broken pipe
+
+T| 啟動到畫面出現 5.5 秒，其中開圖檔 2 毫秒
+T| 主執行緒延遲 0.0 秒
+T| 開始，圖檔狀態 none，記憶體 18 MB
+2026-12-30 12:05:12.083 NoodoeTest[17191:52521] IAPAppConnectedAccessories: __eaClientHasCheckedForConnectedAccessories 1 -> 1
+2026-12-30 12:05:12.084 NoodoeTest[17191:52521] IAPAppConnectedAccessories: IAPDHasLaunched 0, IAP2DHasLaunched 0
+IOSurfaceClientSetSurfaceNotify failed e00002c7
