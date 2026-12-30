@@ -1,0 +1,42 @@
+Wed Dec 30 12:09:08 UTC 2026
+Mach Virtual Memory Statistics: (page size of 4096 bytes)
+Pages free:                                4724.
+Pages active:                           1336721.
+Pages inactive:                         1306560.
+Pages speculative:                        29906.
+Pages throttled:                              0.
+Pages wired down:                        779024.
+Pages purgeable:                          15499.
+"Translation faults":                  61928509.
+Pages copy-on-write:                    5388803.
+Pages zero filled:                     32297234.
+Pages reactivated:                       498312.
+total = 0.00M  used = 0.00M  free = 0.00M  (encrypted)
+/dev/disk1s5s1   325Gi    10Gi   101Gi    10%    426k  1.1G    0%   /
+/dev/disk1s1     325Gi   209Gi   101Gi    68%    2.3M  1.1G    0%   /System/Volumes/Data
+12:09  up 16 mins, 1 user, load averages: 85.21 178.77 117.86
+   RSS  %CPU   PID COMM
+898268  79.2 17191 /Users/runner/Library/Developer/CoreSimulator/Devices/4F60AE27-106E-4044-91EA-CF82B8ACCBAB/data/Containers/Bundle/Application/7A152
+339888   0.3 11339 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+217180   0.0 13789 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+212672   0.0 13802 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+193228   0.0 24821 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+174412   0.0 11390 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+161092   0.0 13574 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+157804   0.0 17795 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+153800   0.0 17725 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+151112   0.0 13629 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+151060   0.0 13797 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+146300   0.0 13756 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+145284   0.0 13746 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+ps: stdout: Broken pipe
+
+T| ◯ 中繼點去回都選：109.9 公里，3 個
+T| ◯ 中繼點和目的地一樣：69.6 公里，1 個
+T| ◯ 福隆→三貂角燈塔→頭城：37.7 公里，折返後同一條路 1120 公尺，附近位置最多差 24 公尺，誤判走錯 0 次，中繼點，之後往回走
+T| ◯ 士林→擎天崗→淡水：39.4 公里，折返後同一條路 0 公尺，附近位置最多差 23 公尺，誤判走錯 0 次，中繼點
+T| ◯ 只經過「八里」：路線離它 49 公尺，沒有叫人停；24.9 公里（直接去 18.2 公里）
+T| 卡
+2026-12-30 12:09:07.339639 [32;1m[INFO][0m algorithm::bidirectional_a*
+2026-12-30 12:09:08.139486 [32;1m[INFO][0m algorithm::bidirectional_a*
+2026-12-30 12:09:08.625165 [32;1m[INFO][0m algorithm::bidirectional_a*
