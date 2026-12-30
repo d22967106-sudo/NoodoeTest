@@ -465,6 +465,11 @@ final class Router: @unchecked Sendable {
         return (es, k)
     }
 
+    /// 路線走到「旁邊有機慢車道的主線」共幾公里，測試用
+    func mains(_ r: RouteResult) -> Double {
+        r.shapes.reduce(0.0) { s, x in (trace(x, Self.decode(x), ["edge.length", "edge.toll"])?.0 ?? []).reduce(s) { $0 + (($1["toll"] as? NSNumber)?.boolValue == true ? ($1["length"] as? NSNumber)?.doubleValue ?? 0 : 0) } }
+    }
+
     /// 路線經過的道路編號，回報問題時用
     func ways(_ r: RouteResult) -> String {
         var o: [Int] = []
