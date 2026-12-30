@@ -1,0 +1,42 @@
+Wed Dec 30 12:08:32 UTC 2026
+Mach Virtual Memory Statistics: (page size of 4096 bytes)
+Pages free:                                4800.
+Pages active:                           1333324.
+Pages inactive:                         1308839.
+Pages speculative:                        23937.
+Pages throttled:                              0.
+Pages wired down:                        802981.
+Pages purgeable:                          13544.
+"Translation faults":                  59778226.
+Pages copy-on-write:                    5075431.
+Pages zero filled:                     31285629.
+Pages reactivated:                       468860.
+total = 0.00M  used = 0.00M  free = 0.00M  (encrypted)
+/dev/disk1s5s1   325Gi    10Gi   101Gi    10%    426k  1.1G    0%   /
+/dev/disk1s1     325Gi   209Gi   101Gi    68%    2.3M  1.1G    0%   /System/Volumes/Data
+12:08  up 16 mins, 1 user, load averages: 122.93 197.40 121.16
+   RSS  %CPU   PID COMM
+786940   8.5 17191 /Users/runner/Library/Developer/CoreSimulator/Devices/4F60AE27-106E-4044-91EA-CF82B8ACCBAB/data/Containers/Bundle/Application/7A152
+316448   0.3 11339 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+217188   0.0 13789 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+212760   0.0 13802 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+174412   0.0 11390 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+161236   0.0 13574 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+160332   0.0 17795 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+160180   0.0 17725 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+158016   0.0 24821 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+151640   0.0 11484 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+151148   0.0 13629 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+151108   0.0 13797 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+147152   0.0 13756 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+ps: stdout: Broken pipe
+
+T| 最近地點：Sawadee；記憶體 218 MB
+T| ⚠️ 畫面卡住 28 秒沒反應，背景同時數了 28 下
+T| 卡
+T| ⚠️ 畫面卡住 7 秒沒反應，背景同時數了 7 下
+T| ◯ 畫面上加兩個中繼點：11.0 公里
+T| ◯ 第二個往前移：台北101、大安森林公園
+2026-12-30 12:08:33.021395 [32;1m[INFO][0m algorithm::bidirectional_a*
+2026-12-30 12:08:33.152960 [32;1m[INFO][0m algorithm::bidirectional_a*
+2026-12-30 12:08:33.324482 [32;1m[INFO][0m algorithm::bidirectional_a*
