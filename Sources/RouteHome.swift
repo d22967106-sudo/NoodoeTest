@@ -1546,7 +1546,7 @@ struct RouteHome: View {
         let only = (SelfTest.env["NT_ONLY"] ?? "").split(separator: ",").map(String.init)
         func part(_ s: String) -> Bool { only.isEmpty || only.contains(s) }
         let long = only.first { $0.hasPrefix("marathon") }
-        if only.isEmpty || over { await SelfTest.shot("01first"); await SelfTest.run(d) } else { await d.download() }
+        if part("first") || over { await SelfTest.shot("01first"); await SelfTest.run(d) } else { await d.download() }
         func go(_ n: String, _ la: Double, _ lo: Double, _ s: String?) async {
             p.setTo(Place(name: n, detail: "", lat: la, lon: lo))
             for _ in 0..<60 { await nap(0.5); if p.result != nil || p.error != nil { break } }
