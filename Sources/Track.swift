@@ -116,6 +116,57 @@ final class Track: @unchecked Sendable {
     func shown(_ d: Double) -> Int { turns.firstIndex { $0.last > d } ?? turns.count - 1 }
 }
 
+/// 該轉的路口有沒有轉：過了路口以後，比「照轉的話現在該在哪」和「直直騎過去」哪個比較像（位置和車頭方向合起來比，1 度當成 0.309 公尺）。
+/// 12/30 用電腦試 700 條隨機路線加定位誤差：超過 10 秒才發現的，前面有路 1.3% → 0.2%、圖上沒有路 3.7% → 0；4,802 次照轉多誤判 7 次
+struct Turned {
+    let i: Int, s: Double                                      // 第幾個彎、在路線幾公尺
+    var road: [CLLocationCoordinate2D] = []                    // 直走那條路（先算好的備用路線），沒有就只比直線
+    private let h: Double, left: Bool, q: CLLocationCoordinate2D, fx: Double, fy: Double, kx: Double, line: [CLLocationCoordinate2D]
+    private var lean = 0.0, seen = 0                           // 進路口前平均往右偏幾公尺（靠右騎＋定位飄移）
+    private(set) var rode: Double?                             // 過路口以後騎了幾公尺
+    private var hit = 0
+    init(_ t: Track, _ i: Int) {
+        self.i = i; s = t.turns[i].s; h = t.bends[i].from; left = t.turns[i].left || [19, 21, 24].contains(t.turns[i].type); q = t.point(s)
+        let r = h * .pi / 180
+        fx = sin(r); fy = cos(r); kx = 111320 * cos(q.latitude * .pi / 180)
+        line = [q, Router.move(q, h, 420)]
+    }
+    /// 離這條線最近的地方：距離加上方向差
+    static func off(_ p: CLLocationCoordinate2D, _ l: [CLLocationCoordinate2D], _ c: Double) -> Double {
+        let kx = 111320 * cos(p.latitude * .pi / 180)
+        var best = Double.infinity
+        for i in 1..<max(1, l.count) {
+            let x = (l[i - 1].longitude - p.longitude) * kx, y = (l[i - 1].latitude - p.latitude) * 110570
+            let dx = (l[i].longitude - l[i - 1].longitude) * kx, dy = (l[i].latitude - l[i - 1].latitude) * 110570, n = dx * dx + dy * dy
+            guard n > 1e-4 else { continue }
+            let k = min(1, max(0, -(x * dx + y * dy) / n))
+            best = min(best, hypot(x + k * dx, y + k * dy) + 0.309 * abs(Router.diff(c, atan2(dx, dy) * 180 / .pi)))
+        }
+        return best
+    }
+    /// true＝沒有轉
+    mutating func feed(_ t: Track, _ f: Fix, _ v: Double, _ c: Double?, _ dt: Double) -> Bool {
+        let x = (f.at.longitude - q.longitude) * kx, y = (f.at.latitude - q.latitude) * 110570, along = x * fx + y * fy
+        guard let r0 = rode else {
+            if along > -6 { if hypot(x, y) < 45 { rode = max(0, along) } } else if along > -160, v > 3 {
+                let a = t.heading(max(0, s + along - 8), s + along + 8), r = a * .pi / 180, n = t.point(s + along)
+                let e = (f.at.longitude - n.longitude) * kx * cos(r) - (f.at.latitude - n.latitude) * 110570 * sin(r)
+                if abs(Router.diff(a, h)) < 25, abs(e) < 40 { seen += 1; lean += (e - lean) * max(0.2, 1 / Double(seen)) }
+            }
+            return false
+        }
+        let r = r0 + v * min(dt, 10)
+        rode = r
+        guard let c, v >= 3 else { return false }
+        guard along >= (left ? (v < 6.5 ? 34 : 24) : 12) else { hit = 0; return false }
+        let p = CLLocationCoordinate2D(latitude: f.at.latitude + lean * fx / 110570, longitude: f.at.longitude - lean * fy / kx)
+        let a = Self.off(p, t.part(s + r - 50 - 0.1 * r, s + r + 15 + 0.1 * r), c), b = min(Self.off(p, line, c), Self.off(p, road, c))
+        hit = a - b > max(8, 0.65 * f.acc) && b < 12 + f.acc ? hit + 1 : 0
+        if hit >= (f.acc > 20 ? 5 : 3) { hit = 0; return true }
+        return false
+    }
+}
+
 /// 沿著路線走到哪裡、有沒有走錯。做法和參數用 247 條真的路線加上定位誤差試過（2,639 公里誤判 0 次）：
 /// 漏轉中位 3 秒發現（1.0.2 是 5 到 7 秒）；兩段式左轉還在待轉時不會提早換下一個彎
 struct Follower {
@@ -130,6 +181,13 @@ struct Follower {
     private var at: CLLocationCoordinate2D?            // 最後一次採用的定位
     private var dead: (pos: Double, at: Double)?       // 沒有定位時用儀表車速推算到哪裡
     private var bad = 0, back = 0, wrong = 0, miss = 0
+    private var cuts: [Turned] = [], roads: [Int: [CLLocationCoordinate2D]] = [:]      // 正在看的彎；直走那條路
+    /// 先算好的備用路線：第 i 個彎沒轉、直直騎過去的話會走的路
+    mutating func beyond(_ i: Int, _ l: Track) {
+        let r = [t.point(t.turns[i].s)] + l.part(0, 670)
+        roads = [i: r]
+        for k in cuts.indices where cuts[k].i == i { cuts[k].road = r }
+    }
     /// 最近跟著路線走時平均偏幾公尺（定位飄移＋靠右騎）。判斷走錯的門檻跟著它放寬，不只信手機回報的精度；換路線時帶過去
     private(set) var drift: Double
     init(_ t: Track, at: Double = 0, drift: Double = 25) { self.t = t; pos = at; self.drift = drift }
@@ -171,7 +229,14 @@ struct Follower {
             if far > b, let n = nearest(f.at, c, b, far, go), n.d <= tol { w = n }
         }
         time = f.time; at = f.at; speed = v; dead = nil
-        guard let m = w else { return .ok }
+        for (i, n) in t.turns.enumerated() where n.s > pos + 6 && n.s < pos + 170 && !n.end && !n.via && t.bends[i].by >= 40 && !cuts.contains(where: { $0.i == i }) {
+            var k = Turned(t, i); k.road = roads[i] ?? []; cuts.append(k)
+        }
+        cuts.removeAll { k in k.rode.map { $0 > 420 || k.s + $0 > t.total - 30 } ?? (pos > k.s + 60) }
+        var past = false
+        for k in cuts.indices { if cuts[k].feed(t, f, v, c, dt) { past = true } }
+        defer { if past { bad = 0; wrong = 0; miss = 0 } }
+        guard let m = w else { return past ? .off : .ok }
         if m.d <= tol { good = f.time }
         gap = m.d
         let ahead = c != nil && m.s < t.total - 3 ? abs(Router.diff(c!, t.heading(m.s + 1, m.s + 14))) : 0
@@ -200,7 +265,7 @@ struct Follower {
                 if back >= 4 { pos = s; back = 0 }
             } else { back = 0 }
         }
-        if miss >= 2 || bad >= 5 || wrong >= 5 { bad = 0; wrong = 0; miss = 0; return .off }
+        if past || miss >= 2 || bad >= 5 || wrong >= 5 { bad = 0; wrong = 0; miss = 0; return .off }
         return .ok
     }
 

@@ -247,7 +247,7 @@ enum SelfTest {
     /// 用真的路線加上定位誤差，看會不會誤判走錯、漏轉多久發現
     @MainActor static func follow() {
         let rows = ((try? String(contentsOfFile: (env["NT_DIR"] ?? "") + "/routes.tsv", encoding: .utf8)) ?? "").split(separator: "\n").filter { !$0.hasPrefix("#") }.map { $0.components(separatedBy: "\t") }
-        var r = Rnd(), err: [Double] = [], off = 0, n = 0, dist = 0.0, late: [Double] = [], miss = 0, none = 0
+        var r = Rnd(), err: [Double] = [], off = 0, n = 0, dist = 0.0, late: [Double] = [], bare: [Double] = [], miss = 0, slow: [String] = []
         for x in rows where x.count > 6 {
             guard let a = Double(x[2]), let b = Double(x[3]), let c = Double(x[5]), let d = Double(x[6]), let t = track(a, b, c, d), t.total < 40000 else { continue }
             n += 1; dist += t.total / 1000
@@ -262,21 +262,26 @@ enum SelfTest {
                 if f.feed(q) == .off { off += 1; say("誤判走錯 \(x[1])→\(x[4]) \(Int(g.s)) 公尺") }
                 err.append(abs(f.now(now) - g.s))
             }
-            for (i, u) in t.turns.enumerated() where [10, 11, 14, 15].contains(u.type) && u.s > 150 && i < 12 {   // 該轉沒轉，直直往前
-                guard let w = ahead(t, i) else { none += 1; continue }
+            for (i, u) in t.turns.enumerated() where [10, 11, 14, 15].contains(u.type) && t.bends[i].by >= 50 && u.s > 150 && t.total - u.s > 300 && i < 12 {   // 該轉沒轉，直直往前
+                let w = ahead(t, i), h = t.bends[i].from, o = t.point(u.s)      // 沒有路：地圖漏畫、或騎上機車不能走的車道，就一直直走
                 var s = max(0, u.s - 300), k = 0.0, hit: Double?, f = Follower(t, at: s)
-                let h = t.bends[i].from, o = t.point(u.s)
+                if let z = Navigator.beyond(Router.move(o, h, 30), t.point(t.total), h, 11, 1, [], [], 0) { f.beyond(i, z) }      // 導航中也會先算好
+                var ex = r.gauss(4), ey = r.gauss(4)
                 for _ in 0..<60 {
                     s += 11; k += 1
                     var p = t.point(s), c = t.heading(s - 4, s + 1)
-                    if s >= u.s { (p, c) = astray(w, o, h, s - u.s) }
+                    if s >= u.s { if let w { (p, c) = astray(w, o, h, s - u.s) } else { (p, c) = (Router.move(o, h, s - u.s), h) } }
+                    ex = ex * 0.97 + r.gauss(1.1); ey = ey * 0.97 + r.gauss(1.1)
+                    p.latitude += (ey + r.gauss(1)) / 110570; p.longitude += (ex + r.gauss(1)) / 101000
                     if f.feed(Fix(at: p, acc: 8, speed: 11, course: c + r.gauss(5), time: k)) == .off { hit = (s - u.s) / 11; break }
                 }
-                if let hit { late.append(hit) } else { miss += 1 }
+                if let hit { if w == nil { bare.append(hit) } else { late.append(hit) } } else { miss += 1 }
+                if (hit ?? 99) > 10 { slow.append(String(format: "%@→%@ 第 %d 個彎 %@（%.5f,%.5f）%.0f 秒，前面%@路", x[1], x[4], i + 1, u.type == 10 || u.type == 11 ? "右轉" : "左轉", o.latitude, o.longitude, hit ?? 99, w == nil ? "沒有" : "有")) }
             }
         }
-        err.sort(); late.sort()
-        say(String(format: "跟路線：%d 條 %.0f 公里，位置誤差中位 %.0f、95%% %.0f 公尺，誤判走錯 %d 次；漏轉 %d 次，中位 %.1f 秒、最慢 %.1f 秒發現，沒發現 %d 次（另外 %d 個彎前面沒有路，不測）", n, dist, err[err.count / 2], err[err.count * 95 / 100], off, late.count, late[late.count / 2], late.last ?? 0, miss, none))
+        err.sort(); late.sort(); bare.sort()
+        say(String(format: "跟路線：%d 條 %.0f 公里，位置誤差中位 %.0f、95%% %.0f 公尺，誤判走錯 %d 次；漏轉 %d 次，中位 %.1f 秒、最慢 %.1f 秒發現，沒發現 %d 次；騎上地圖沒有的路 %d 次，中位 %.1f 秒、最慢 %.1f 秒", n, dist, err[err.count / 2], err[err.count * 95 / 100], off, late.count, late[late.count / 2], late.last ?? 0, miss, bare.count, bare.isEmpty ? 0 : bare[bare.count / 2], bare.last ?? 0))
+        for x in slow { say("⚠️ 超過 10 秒才發現：\(x)") }
         if off > 1 || err[err.count * 95 / 100] > 25 || late[late.count / 2] > 4 { say("✗ 跟路線的結果不合格") }
     }
 

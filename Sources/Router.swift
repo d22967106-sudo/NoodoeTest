@@ -188,13 +188,28 @@ final class Router: @unchecked Sendable {
     /// 先算哪幾組。出發前第 1、3 組各多要兩條備選，騎車中不要
     private static let order = [1, 0, 3, 2]
     private static func bends(_ t: Resp.Trip) -> Double { Double(t.legs.first?.maneuvers.filter { (9...16).contains($0.type) }.count ?? 0) }
-    /// 巷子、車道、停車場裡的路共幾公里。讀不到（約千分之一）當成沒有
-    private func alley(_ t: Resp.Trip, _ l: [CLLocationCoordinate2D]) -> Double {
-        guard let g = t.legs.first, let (es, _) = trace(g.shape, l, ["edge.length", "edge.use"]) else { return 0 }
-        return es.reduce(0.0) { ["alley", "driveway", "parking_aisle"].contains($1["use"] as? String ?? "") ? $0 + (($1["length"] as? NSNumber)?.doubleValue ?? 0) : $0 }
+    /// 巷子、車道、停車場共幾公里；旁邊有機慢車道的主線（圖上借用收費標記）共幾公里、每段的中點。讀不到（約千分之三）當成沒有
+    private func look(_ t: Resp.Trip, _ l: [CLLocationCoordinate2D]) -> (alley: Double, main: Double, mid: [CLLocationCoordinate2D]) {
+        guard let g = t.legs.first, let (es, k) = trace(g.shape, l, ["edge.length", "edge.use", "edge.toll", "edge.begin_shape_index", "edge.end_shape_index"]) else { return (0, 0, []) }
+        var o = (alley: 0.0, main: 0.0, mid: [CLLocationCoordinate2D]())
+        for e in es {
+            let d = (e["length"] as? NSNumber)?.doubleValue ?? 0
+            if ["alley", "driveway", "parking_aisle"].contains(e["use"] as? String ?? "") { o.alley += d }
+            guard (e["toll"] as? NSNumber)?.boolValue == true else { continue }
+            o.main += d
+            guard var i = (e["begin_shape_index"] as? NSNumber)?.intValue, let j = (e["end_shape_index"] as? NSNumber)?.intValue, i + k >= 0, i < j, j + k < l.count else { continue }
+            var r = d / 2, w = Self.km(l[i + k], l[i + k + 1])
+            while r > w, i + 1 < j { r -= w; i += 1; w = Self.km(l[i + k], l[i + k + 1]) }
+            let p = l[i + k], q = l[i + k + 1], f = w > 0 ? min(1, r / w) : 0
+            o.mid.append(.init(latitude: p.latitude + (q.latitude - p.latitude) * f, longitude: p.longitude + (q.longitude - p.longitude) * f))
+        }
+        return o
     }
-    /// 分數，越低越好：公里數，加上一個彎算 400 公尺、巷子算一倍半、迴轉算 150 公尺
-    private func rate(_ t: Resp.Trip, _ l: [CLLocationCoordinate2D], _ u: Int) -> Double { t.summary.length + Self.each * Self.bends(t) + 0.5 * alley(t, l) + 0.15 * Double(u) }
+    /// 分數，越低越好：公里數，加上一個彎算 400 公尺、巷子算一倍半、旁邊有機慢車道的主線算兩倍半、迴轉算 150 公尺
+    private func rate(_ t: Resp.Trip, _ l: [CLLocationCoordinate2D], _ u: Int) -> Double {
+        let x = look(t, l)
+        return t.summary.length + Self.each * Self.bends(t) + 0.5 * x.alley + 1.5 * x.main + 0.15 * Double(u)
+    }
 
     /// 有迴轉時避開迴轉點重算，多走不到 0.4 公里、60 秒就用新的；已經超過就不用再試
     private func dodge(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D, _ h: Double?, _ shut: [CLLocationCoordinate2D], _ w: Pick, _ big: Valhalla?) -> Pick {
@@ -252,7 +267,24 @@ final class Router: @unchecked Sendable {
             let x = w.u.isEmpty ? w : dodge(a, b, h, shut, w, big)
             if x.score < (top?.score ?? .infinity) { top = x }
         }
-        guard let out = top else { throw fail }
+        guard var out = top else { throw fail }
+        // 出發前：還有走到旁邊有機慢車道的主線，就避開那幾段再找，一樣比分數（騎車中要快，不找）
+        let x = h == nil ? look(out.trip, out.line) : (0, 0, [])
+        if x.main > 0.05 {
+            for i in [1, 3] {
+                var no = x.mid
+                for _ in 0..<3 {
+                    guard let t = try? ask(a, b, nil, shut + no.prefix(max(0, 50 - shut.count)), opt: i, big: big), let g = t.legs.first else { break }
+                    let l = Self.decode(g.shape)
+                    guard !l.isEmpty else { break }
+                    let u = Self.uturns(Self.steps(g.maneuvers), l), c = rate(t, l, u.count)
+                    if c < out.score { out = Pick(score: c, trip: t, line: l, u: u, opt: i) }
+                    let more = look(t, l).mid
+                    if more.isEmpty || no.count >= 50 { break }
+                    no += more
+                }
+            }
+        }
         return out
     }
 

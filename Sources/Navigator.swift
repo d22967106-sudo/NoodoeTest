@@ -345,14 +345,16 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         spareFor = mark; spare = nil; sparing = true
         let h = track.bends[i].from, q = Router.move(track.point(t.s), h, 30), via = todo, k = strays + 1, n = track.no, b = before, speed = max(8, v), avoid = shun
         Task {
-            let r = await Task.detached(priority: .utility) { () -> Track? in
-                guard let r = try? Router.shared.again(q, to.at, heading: h, speed: speed, strays: k, via: via, avoid: avoid), r.line.count > 1, Router.km(r.line[0], q) < 0.035,
-                      abs(Router.diff(Router.bearing(r.line[0], Router.along(r.line, 0, 1)), h)) < 50 else { return nil }      // 前面沒有路（丁字路口）就不用
-                return Track(r, before: b)
-            }.value
+            let r = await Task.detached(priority: .utility) { Self.beyond(q, to.at, h, speed, k, via, avoid, b) }.value
             sparing = false
-            if let r, self.track?.no == n, spareFor == mark { spare = Spare(of: n, turn: i, track: r, h: h) }
+            if let r, self.track?.no == n, spareFor == mark { spare = Spare(of: n, turn: i, track: r, h: h); f?.beyond(i, r) }
         }
+    }
+    /// 從路口前方 q、照原方向直走怎麼到目的地；前面沒有路（丁字路口）回 nil
+    nonisolated static func beyond(_ q: CLLocationCoordinate2D, _ to: CLLocationCoordinate2D, _ h: Double, _ speed: Double, _ k: Int, _ via: [Place], _ avoid: [CLLocationCoordinate2D], _ b: Int) -> Track? {
+        guard let r = try? Router.shared.again(q, to, heading: h, speed: speed, strays: k, via: via, avoid: avoid), r.line.count > 1, Router.km(r.line[0], q) < 0.035,
+              abs(Router.diff(Router.bearing(r.line[0], Router.along(r.line, 0, 1)), h)) < 50 else { return nil }
+        return Track(r, before: b)
     }
     /// 真的沒轉、直直騎過去了：馬上換成先算好的
     private func takeSpare(_ x: Fix) -> Bool {
