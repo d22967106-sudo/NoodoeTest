@@ -1,0 +1,42 @@
+Wed Dec 30 12:20:52 UTC 2026
+Mach Virtual Memory Statistics: (page size of 4096 bytes)
+Pages free:                                4533.
+Pages active:                           1364300.
+Pages inactive:                         1340978.
+Pages speculative:                        22725.
+Pages throttled:                              0.
+Pages wired down:                        758505.
+Pages purgeable:                          15334.
+"Translation faults":                  63156230.
+Pages copy-on-write:                    6969356.
+Pages zero filled:                     28230947.
+Pages reactivated:                       432707.
+total = 0.00M  used = 0.00M  free = 0.00M  (encrypted)
+/dev/disk1s5s1   325Gi    10Gi   102Gi    10%    426k  1.1G    0%   /
+/dev/disk1s1     325Gi   209Gi   102Gi    68%    2.3M  1.1G    0%   /System/Volumes/Data
+12:20  up 30 mins, 1 user, load averages: 161.03 275.27 229.71
+   RSS  %CPU   PID COMM
+385140  54.6 24759 /Users/runner/Library/Developer/CoreSimulator/Devices/4F60AE27-106E-4044-91EA-CF82B8ACCBAB/data/Containers/Bundle/Application/4549A
+349780   0.7 16793 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+193848   0.0 28349 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+175140   0.0 16863 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+165740   0.0 20889 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+158744   0.0 28767 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+154264   0.0 20625 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+146112   0.0 20689 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+142064   0.0 20513 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+141804   0.0 20796 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+141108   0.0 20679 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+138932   0.0 17009 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+138280   0.0 20732 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+ps: stdout: Broken pipe
+
+T| 路 彰化車站→中興新村 25.7km 32分 彎13 587ms 迴轉0 兩段0
+T| 路 斗六車站→北港朝天宮 33.9km 41分 彎18 1049ms 迴轉0 兩段0
+T| 路 斗六車站→麥寮 33.6km 41分 彎9 903ms 迴轉0 兩段0
+T| 路 嘉義車站→布袋 35.2km 40分 彎11 1010ms 迴轉0 兩段0
+T| 路 嘉義車站→阿里山 67.2km 70分 彎19 466ms 迴轉1 兩段0
+T| 路 台南車站→關子嶺 60.9km 70分 彎22 834ms 迴轉0 兩段0
+2026-12-30 12:20:53.843200 [32;1m[INFO][0m algorithm::bidirectional_a*
+2026-12-30 12:20:54.459639 [32;1m[INFO][0m algorithm::bidirectional_a*
+2026-12-30 12:20:54.695880 [32;1m[INFO][0m algorithm::bidirectional_a*
