@@ -1,0 +1,42 @@
+Wed Dec 30 12:06:44 UTC 2026
+Mach Virtual Memory Statistics: (page size of 4096 bytes)
+Pages free:                                4165.
+Pages active:                           1350636.
+Pages inactive:                         1331246.
+Pages speculative:                        18897.
+Pages throttled:                              0.
+Pages wired down:                        789964.
+Pages purgeable:                          15422.
+"Translation faults":                  53850147.
+Pages copy-on-write:                    4141299.
+Pages zero filled:                     29211873.
+Pages reactivated:                       439726.
+total = 0.00M  used = 0.00M  free = 0.00M  (encrypted)
+/dev/disk1s5s1   325Gi    10Gi   101Gi    10%    426k  1.1G    0%   /
+/dev/disk1s1     325Gi   209Gi   101Gi    68%    2.3M  1.1G    0%   /System/Volumes/Data
+12:06  up 14 mins, 1 user, load averages: 338.66 245.68 126.13
+   RSS  %CPU   PID COMM
+614752   0.0 17191 /Users/runner/Library/Developer/CoreSimulator/Devices/4F60AE27-106E-4044-91EA-CF82B8ACCBAB/data/Containers/Bundle/Application/7A152
+315760   1.1 11339 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+218636   0.6 13789 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+213872   3.1 13802 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+187036   0.8 13702 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+175752   0.0 11390 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+161480   0.0 13574 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+161452   0.0 17795 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+160996   1.0 17725 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+153500   0.0 13797 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+151300   0.0 13629 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+147224   1.9 17697 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+146196   0.0 13756 /Library/Developer/CoreSimulator/Volumes/iOS_23C54/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.2.simruntime/Contents/R
+ps: stdout: Broken pipe
+
+T| 主線 新莊廟街 8.0 公里 12分：
+T| 主線 南港展覽館 11.4 公里 17分：
+T| 清單：出發 忠一路 220 公尺｜右轉 孝二路 330 公尺｜左轉 忠四路 4.9 公里｜微左轉 光明路 10.8 公里｜左轉 大同路一段 490 公尺｜靠右 北山大橋 760 公尺｜靠左 大同路一段 170 公尺｜右轉 大同路一段 520 公尺｜左轉 研究院路一段 220 公尺｜右轉 忠孝東路七段 10.0 公里｜靠右 忠孝東路一段 210 公尺｜左轉 中山南路 100 公尺｜右轉 中山南
+T| 道路編號：657718507,911558067,657718510,657718512,593871527,369545529,252494907,47186416,368601320,368601328,99426477,1153268182,1153268183,300035547,266763056,542890128,539490917,161621117,161621107,68
+T| 最近地點：Sawadee；記憶體 218 MB
+T| ⚠️ 畫面卡住 28 秒沒反應，背景同時數了 28 下
+2026-12-30 12:06:39.492777 [32;1m[INFO][0m algorithm::bidirectional_a*
+2026-12-30 12:06:39.566941 [32;1m[INFO][0m algorithm::bidirectional_a*
+2026-12-30 12:06:39.649531 [32;1m[INFO][0m algorithm::bidirectional_a*
