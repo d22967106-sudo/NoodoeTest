@@ -1230,8 +1230,8 @@ enum SelfTest {
             check(abs((r?.km ?? 999) - want) < 0.02, String(format: "平衡 %@：%.1f 公里（電腦版 %.1f）、%d 個彎，算了 %d 毫秒", n, r?.km ?? 0, want, r?.turnCount ?? 0, r?.ms ?? 0))
         }
         // 旁邊有機慢車道的橋和大路要走機慢車道；中山四路主線機車不能走（12/30 車主和 Google 都確認）
-        let slow: [(String, CLLocationCoordinate2D, CLLocationCoordinate2D, Double)] = [("中山四路（小港→三多）", at(22.5642, 120.3527), at(22.6140, 120.3050), 8.959), ("台北大橋（三重→大同）", at(25.0625, 121.4870), at(25.0630, 121.5130), 3.115), ("華江橋（板橋→萬華）", at(25.0290, 121.4720), at(25.0350, 121.5000), 3.878), ("東門陸橋（台南）", at(22.9880, 120.2330), at(22.9860, 120.2050), 4.341)]
-        for (n, a, b, want) in slow {
+        let lane: [(String, CLLocationCoordinate2D, CLLocationCoordinate2D, Double)] = [("中山四路（小港→三多）", at(22.5642, 120.3527), at(22.6140, 120.3050), 8.959), ("台北大橋（三重→大同）", at(25.0625, 121.4870), at(25.0630, 121.5130), 3.115), ("華江橋（板橋→萬華）", at(25.0290, 121.4720), at(25.0350, 121.5000), 3.878), ("東門陸橋（台南）", at(22.9880, 120.2330), at(22.9860, 120.2050), 4.341)]
+        for (n, a, b, want) in lane {
             let r = try? Router.shared.route(a, b), m = r.map { Router.shared.mains($0) } ?? 99
             check(abs((r?.km ?? 999) - want) < 0.02 && m < 0.05, String(format: "走慢車道 %@：%.2f 公里（電腦版 %.2f），騎上主線 %.2f 公里", n, r?.km ?? 0, want, m))
         }
