@@ -269,7 +269,7 @@ final class Router: @unchecked Sendable {
         }
         guard var out = top else { throw fail }
         // 出發前：還有走到旁邊有機慢車道的主線，就避開那幾段再找，一樣比分數（騎車中要快，不找）
-        let x = h == nil ? look(out.trip, out.line) : (0, 0, [])
+        let x = h == nil ? look(out.trip, out.line) : (alley: 0, main: 0, mid: [])
         if x.main > 0.05 {
             for i in [1, 3] {
                 var no = x.mid
