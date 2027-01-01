@@ -299,6 +299,7 @@ enum SelfTest {
         let m = FakeMeter.shared, a = CLLocationCoordinate2D(latitude: 25.0149, longitude: 121.5343), b = Place(name: "松山機場", detail: "", lat: 25.0631, lon: 121.5519)
         m.meter = v.meter
         guard let r = try? Router.shared.route(a, b.at) else { say("✗ 測試路線算不出來"); return }
+        m.clear()      // 前面幾段問過的次數不算進來
         m.answers = [15, 10, 0]
         v.forceNight = false
         say("導航前記憶體 \(mem()) MB")

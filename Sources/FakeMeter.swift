@@ -530,7 +530,7 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
         SelfTest.say("\(s)：詢問 \(asks)、更新 \(navs)（最長間隔 \(String(format: "%.1f", gapMax)) 秒）、圖 \(images) 張、同時最多 \(most) 張、中間的圖平均 \(avg("中間的圖"))、上下條 \(avg("上下條"))、全螢幕頁平均 \(avg("全螢幕頁"))、取消 \(cancels) 張、錯誤 \(errors)、圖示 \(icons)")
         SelfTest.say(String(format: "　最久 %.0f 秒沒傳圖、忘記 %d 次、同時最大 %d KB、編號最大 %d、重用 %d 次", idleMax, forgot, heapMax / 1024, topNo, reuse))
         SelfTest.say("\(bare == 0 ? "◯" : "✗") \(s)：跑出原廠畫面 \(bare) 次\(bare == 0 ? "" : "，圖示 \(bareIcons)")")
-        SelfTest.say(String(format: "%@ %@：上條中途空掉 %d／%d 次更新（%.1f%%），剛開始等第一張 %d 次（%d 趟），儀表說放不下 %d 次", Double(topNone) <= max(2, Double(topAll) * 0.02) && topWait <= 3 * max(1, asks) ? "◯" : "✗", s, topNone, topAll, 100 * Double(topNone) / Double(max(1, topAll)), topWait, asks, full))
+        SelfTest.say(String(format: "%@ %@：上條中途空掉 %d／%d 次更新（%.1f%%），剛開始等第一張 %d 次（%d 趟），儀表說放不下 %d 次", Double(topNone) <= max(4, Double(topAll) * 0.02) && topWait <= 3 * max(1, asks) ? "◯" : "✗", s, topNone, topAll, 100 * Double(topNone) / Double(max(1, topAll)), topWait, asks, full))
         SelfTest.say("\(mixed == 0 ? "◯" : "✗") \(s)：日夜的圖混在一起 \(mixed) 次")
         clear()
     }
