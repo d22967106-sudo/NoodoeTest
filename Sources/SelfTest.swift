@@ -1906,7 +1906,7 @@ extension SelfTest {
         guard let r = try? Router.shared.route(a, b.at) else { say("✗ 測試路線算不出來"); return }
         m.meter = k; m.answers = []; m.boot = []; m.key = true; m.delay = 1; feeding = true
         func once(_ off: Bool, rival: Bool) async -> (Double, Int)? {
-            UserDefaults.standard.set(off, forKey: "rivalOff"); m.plug(false); m.rival = rival; m.wake = 0.1; m.front = true
+            UserDefaults.standard.set(off, forKey: "rivalOff"); m.plug(false); m.rival = rival; m.wake = 3; m.front = !rival
             v.start(r, b, sim: false); await nap(2)
             let n = m.stolen, t = Date(); m.plug(true)
             func here() { v.got(Fix(at: r.line[0], acc: 6, speed: 0, course: nil, time: Date().timeIntervalSinceReferenceDate)) }

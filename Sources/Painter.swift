@@ -355,8 +355,8 @@ enum Painter {
         return png(265, 92) { c in
             text(now, 132.5, 16, 31, k.ink, .bold)
             if let then, let q = shape(then) {
-                bar(c, CGRect(x: 183, y: 1, width: 44, height: 31), 15.5, k.bar)
-                glyph(c, q, 205, 16.5, 0.2, k.word, 27)
+                bar(c, CGRect(x: 186, y: 1, width: 44, height: 31), 15.5, k.bar)
+                glyph(c, q, 208, 16.5, 0.2, k.word, (11...14).contains(then) ? 20 : 27)
             }
             bar(c, CGRect(x: 18, y: 38, width: 229, height: 53), 26.5, k.bar)
             let l = Signs.lines(word) ?? [(word, 42)]
