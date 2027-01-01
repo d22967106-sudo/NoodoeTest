@@ -49,7 +49,8 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
     var wholeAt = CGPoint.zero, nearAt = CGPoint.zero
     // 統計
     private(set) var asks = 0, navs = 0, images = 0, bytes = 0, most = 0, icons: [Int] = [], errors = 0, gapMax = 0.0, dones = 0, sizes: [String: [Int]] = [:]
-    private(set) var topNone = 0, topAll = 0      // 第 1 頁有圖的時候，上條是空的有幾次
+    private(set) var topNone = 0, topAll = 0, topWait = 0      // 第 1 頁有圖的時候，上條出現過以後又變空的有幾次；topWait＝剛開始導航、第一張上條還在傳
+    private var topSeen = false
     private var task = 0, live = false, probed = false, lastNav = Date.distantPast
     private struct Send { var no: Int, crc: UInt32, size: Int, data = Data(), seq = 0 }
     private var pending: [Int: Send] = [:], files: [Int: (ft: Int, data: Data, img: UIImage)] = [:], shown = Set<Int>(), usedFt = Set<Int>()
@@ -240,7 +241,7 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
                     MainActor.assumeIsolated {
                         guard self.side["sunray.control"] != nil else { return }
                         var d = st(self.key ? r : 10); d.le(UInt16(id)); d.append(1)
-                        if r == 0, self.key { self.live = true; self.gone = false; self.drawn = false; self.lastFile = Date(); self.usedNo = []; self.pending = [:]; self.files = [:]; self.shown = []; self.screen = 4; self.page = 1; self.pageNote(); self.lastNav = Date() }
+                        if r == 0, self.key { self.live = true; self.topSeen = false; self.gone = false; self.drawn = false; self.lastFile = Date(); self.usedNo = []; self.pending = [:]; self.files = [:]; self.shown = []; self.screen = 4; self.page = 1; self.pageNote(); self.lastNav = Date() }
                         self.put(ch, 10, 10, d)
                     }
                 }
@@ -283,7 +284,8 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
                 SelfTest.say("　原廠畫面：圖示 \(icon)、距離 \(dist)，儀表裡 \(files.count) 張（正在收 \(pending.count) 張），每秒 \(Int(rate / 1000)) KB")
                 for x in (meter?.book.lines ?? []).suffix(26) { SelfTest.say("　　" + x.prefix(130)) }
             }
-            if turnPic != nil, icon < 100, navs > 20 { topAll += 1; if topPic == nil { topNone += 1 } }
+            if topPic != nil { topSeen = true }
+            if turnPic != nil, icon < 100 { topAll += 1; if topPic == nil { if topSeen { topNone += 1 } else { topWait += 1 } } }
             if let u = turnPic, dark(u) != night { mixed += 1 } else if let u = lowPic, dark(u) != night { mixed += 1 }
             infoPic = img(13, "資訊頁", 480); wholePic = img(15, "全程圖", 480); nearPic = img(21, "附近圖", 480)
             wholeAt = at(17, p.u16(15)); nearAt = at(23, p.u16(21))
@@ -528,12 +530,12 @@ final class FakeMeter: NSObject, ObservableObject, MeterPort, StreamDelegate {
         SelfTest.say("\(s)：詢問 \(asks)、更新 \(navs)（最長間隔 \(String(format: "%.1f", gapMax)) 秒）、圖 \(images) 張、同時最多 \(most) 張、中間的圖平均 \(avg("中間的圖"))、上下條 \(avg("上下條"))、全螢幕頁平均 \(avg("全螢幕頁"))、取消 \(cancels) 張、錯誤 \(errors)、圖示 \(icons)")
         SelfTest.say(String(format: "　最久 %.0f 秒沒傳圖、忘記 %d 次、同時最大 %d KB、編號最大 %d、重用 %d 次", idleMax, forgot, heapMax / 1024, topNo, reuse))
         SelfTest.say("\(bare == 0 ? "◯" : "✗") \(s)：跑出原廠畫面 \(bare) 次\(bare == 0 ? "" : "，圖示 \(bareIcons)")")
-        SelfTest.say(String(format: "%@ %@：上條空掉 %d／%d 次更新（%.1f%%），儀表說放不下 %d 次", Double(topNone) <= max(4, Double(topAll) * 0.08) ? "◯" : "✗", s, topNone, topAll, 100 * Double(topNone) / Double(max(1, topAll)), full))
+        SelfTest.say(String(format: "%@ %@：上條中途空掉 %d／%d 次更新（%.1f%%），剛開始等第一張 %d 次（%d 趟），儀表說放不下 %d 次", Double(topNone) <= max(2, Double(topAll) * 0.02) && topWait <= 3 * max(1, asks) ? "◯" : "✗", s, topNone, topAll, 100 * Double(topNone) / Double(max(1, topAll)), topWait, asks, full))
         SelfTest.say("\(mixed == 0 ? "◯" : "✗") \(s)：日夜的圖混在一起 \(mixed) 次")
         clear()
     }
     func clear() {
-        bare = 0; bareIcons = []; mixed = 0; topNone = 0; topAll = 0
+        bare = 0; bareIcons = []; mixed = 0; topNone = 0; topAll = 0; topWait = 0
         full = 0; forgot = 0; idleMax = 0; heapMax = 0; topNo = 0; reuse = 0
         asks = 0; navs = 0; images = 0; bytes = 0; most = 0; icons = []; gapMax = 0; dones = 0; sizes = [:]; cancels = 0
     }
