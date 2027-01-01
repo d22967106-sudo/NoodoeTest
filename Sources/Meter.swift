@@ -168,13 +168,14 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
     static var top: UInt16 = 250, quiet = 30.0
     func number(from n: UInt16) { fileNo = n }
     var has: [String] { store.keys.sorted() }
+    var onTop: String? { last?.top.flatMap { store[$0] == nil ? nil : $0 } }      // 上條現在顯示哪一張
     var counts: (ok: Int, bad: Int, again: Int, lost: Int, idle: Double) { (tally.ok, tally.bad, tally.again, tally.lost, tally.idle) }
     #else
     static let top: UInt16 = 250, quiet = 30.0
     #endif
     private var lastFile = Date()                            // 最後一次傳圖的動作
     private var refused = 0                                  // 連續幾張圖一開始就傳不進去
-    private static let most = 19                             // 官方在這台車上同時放過 21 張
+    private static let most = 20                             // 官方在這台車上同時放過 21 張
     private var cap = most                                   // 最多放幾張；儀表說放不下就改少，只留 want 前面的
     /// 儀表不收圖了，可能忘了這趟導航。等停車再重新開始，因為要再按一次「同意」
     var forgotten: Bool { refused > 1 && phase == .running }
@@ -221,10 +222,13 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         while !until(), -t.timeIntervalSinceNow < most { await nap(0.1) }
     }
 
+    /// 手機裡還有官方 Noodoe App：它也會搶著連，剛連上先讓它 5 秒。卸載了就在設定關掉，早 3.5 秒接上（使用者 1/1 要的）
+    static var rival: Bool { !UserDefaults.standard.bool(forKey: "rivalOff") }
+
     // MARK: 連線
     func plugged(_ on: Bool) {
         log(on ? "🔌 儀表連上手機" : "🔌 儀表斷線")
-        if on { calm = Date(timeIntervalSinceNow: 5) }
+        if on { calm = Date(timeIntervalSinceNow: Self.rival ? 5 : 0) }
         if !on, ctl != nil { close("配件斷線") } else { stale() }
     }
     /// App 在背景時系統偶爾漏掉斷線通知，通道看起來還開著，其實已經沒用了：連線編號換了，或讀騎乘狀態一直沒回應，就關掉重連
@@ -728,8 +732,8 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
             for v in [p.x, p.y] { d.le(id == 0 ? ff : UInt16(min(479, max(0, v.rounded())))) }
         }
         var d = Data()
-        // 第二個是儀表右側的數字（官方：轉彎前還有幾個路口）。使用者不看它，嫌 0 礙眼：固定送 9，看會不會變成橫線（12/28）；載入、結束那些畫面照官方送 0
-        d.le(Int32(dist)); d.le(Int16(dist < 0 ? -1 : icon >= 100 ? 0 : 9)); d.append(icon)
+        // 第二個是儀表右側的數字（官方：轉彎前還有幾個路口）。使用者不看它：固定送 -1，儀表就畫一條短橫線（1/2 讀官方 5.16 儀表程式確認；送其他數字，離彎 500 公尺內會照畫）；結束那些畫面照官方送 0
+        d.le(Int32(dist)); d.le(Int16(dist >= 0 && icon >= 100 ? 0 : -1)); d.append(icon)
         d.le(file(pic)); d.le(file(f.low)); d.le(file(f.top))        // 中間的圖、下條（目前路名）、上條（下一路名）
         d.le(file(f.info)); d.le(a); xy(&d, a, f.allAt)              // 到達資訊、全程圖
         d.le(n); xy(&d, n, f.nearAt); d.le(ff); d.le(ff)         // 附近地圖；轉彎圖位置由儀表決定
@@ -796,7 +800,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
 
     /// 控制 11 開始 → 資料 13（每段 16384 bytes）→ 控制 11 完成。開始以後不是完成就是取消，和官方一樣不留半張在儀表裡
     private func upload(_ k: String, _ img: Data) async -> Bool {
-        guard !img.isEmpty else { log("❌ 圖 \(k) 是空的"); return false }
+        guard !img.isEmpty else { log("❌ 圖 \(Self.plain(k)) 是空的"); return false }
         ft = ft >= 30000 ? 14 : ft + 1
         var id = ft, no = number()
         let my = task, crc = Self.crc(img), t = Date()
@@ -809,12 +813,12 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         func step(_ c: UInt8, _ d: Data, _ what: String) async -> Bool {
             let r = await request(c, 2, d, timeout: 5, data: true, ok: mine())
             if r?.u16(0) == 0 { return true }
-            log("❌ 傳圖 \(k) \(what)：\(r.map { Self.name($0.u16(0)) } ?? "沒有回覆")")
+            log("❌ 傳圖 \(Self.plain(k)) \(what)：\(r.map { Self.name($0.u16(0)) } ?? "沒有回覆")")
             return false
         }
         func cancel(_ why: String) async -> Bool {
             let r = await request(11, 2, ctrl(4), timeout: 3, data: true, ok: mine())
-            log("🖼 \(k) 取消（\(why)）：\(r.map { Self.name($0.u16(0)) } ?? "沒有回覆")")
+            log("🖼 \(Self.plain(k)) 取消（\(why)）：\(r.map { Self.name($0.u16(0)) } ?? "沒有回覆")")
             if r?.u16(0) == 0 { taken.remove(no) }
             return false
         }
@@ -822,7 +826,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
             let s = await request(11, 2, ctrl(1), timeout: 5, data: true, ok: mine())?.u16(0)
             if s == 0 { refused = 0; taken.insert(no); break }
             guard running, my == task else { return false }
-            log("❌ 傳圖 \(k) 開始：\(s.map { Self.name($0) } ?? "沒有回覆")")
+            log("❌ 傳圖 \(Self.plain(k)) 開始：\(s.map { Self.name($0) } ?? "沒有回覆")")
             if s == 21, n < 4 {   // 這個編號儀表裡還有：換下一個
                 taken.insert(no)
                 ft = ft >= 30000 ? 14 : ft + 1
@@ -849,11 +853,19 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         guard my == task, taskOpen else { return false }
         store[k] = (no, id, Date()); tally.ok += 1
         if let h = hold, h.f.pics.contains(k) { show(h.f) }      // 就等這張
-        log(String(format: "🖼 %@ %.1f KB %.2f 秒，儀表裡 %d 張", k, Double(img.count) / 1024, -t.timeIntervalSinceNow, store.count))
+        log(String(format: "🖼 %@ %.1f KB %.2f 秒，儀表裡 %d 張", Self.plain(k), Double(img.count) / 1024, -t.timeIntervalSinceNow, store.count))
         if img.first == 0xff, !told { told = true; log("整頁圖的結構 \(Self.marks(img))（官方是 E0 E1 ED C0 C4 C4 C4 C4 DB DB DD DA）") }
         return true
     }
 
+    /// 紀錄裡不寫路名，只寫幾個字：車主會把紀錄貼給別人看
+    private static let acts: Set<String> = ["直走", "右轉", "左轉", "靠右", "靠左", "靠右前", "靠左前", "右後轉", "左後轉", "迴轉", "兩段左轉", "圓環", "中繼點", "目的地", "機慢車道"]
+    private static func plain(_ k: String) -> String {
+        let p = k.components(separatedBy: "-")
+        guard p.count > 3, p[0] == "上" else { return k }
+        let w = p[1..<(p.count - 2)].joined(separator: "-")
+        return acts.contains(w) || w.hasPrefix("圓環第") ? k : "上-路名\(w.count)字-" + p.suffix(2).joined(separator: "-")
+    }
     private func drop(_ no: UInt16, _ id: UInt16) async {
         guard dat != nil else { return }
         var d = Data()

@@ -2,7 +2,7 @@
 import SwiftUI
 import UIKit
 
-let appVersion = "1.0.11"
+let appVersion = "1.0.12"
 
 @main
 struct NoodoeTestApp: App {

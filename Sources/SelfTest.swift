@@ -1807,4 +1807,120 @@ enum SelfTest {
         say("儀表分頁校時"); await v.meter.sync(); await nap(1)
     }
 }
+// MARK: 1.0.12：路名、走錯路的新判斷、開關
+extension SelfTest {
+    private struct Paper: Decodable {
+        struct Ride: Decodable { let kind: String, why: String, at: Double, drift: Double, fix: [[Double]], off: Int }
+        struct Edge: Decodable {
+            let a: Int, b: Int, n: [String]
+            init(from d: Decoder) throws { var c = try d.unkeyedContainer(); a = try c.decode(Int.self); b = try c.decode(Int.self); n = try c.decode([String].self) }
+        }
+        struct Spot: Decodable {
+            let s: Double, n: String
+            init(from d: Decoder) throws { var c = try d.unkeyedContainer(); s = try c.decode(Double.self); n = try c.decode(String.self) }
+        }
+        let line: [Int], turns: [[Int]], edges: [Edge], signs: [String], road: [Spot], rides: [Ride]
+    }
+    /// 跟電腦版對答案：同一批定位一筆一筆餵進去，走錯要在同一秒發現；路名每個彎、每一段都要一樣（map/test_rides.json，電腦版分開寫的）
+    @MainActor static func same() {
+        guard let d = file("test_rides.json"), let l = try? JSONDecoder().decode([Paper].self, from: d) else { say("✗ 讀不到題目 test_rides.json"); return }
+        var all = 0, hit = 0, near = 0, bad: [String] = [], turns = 0, wrong = 0, spots = 0, ms = 0.0
+        for (n, x) in l.enumerated() {
+            let line = stride(from: 0, to: x.line.count - 1, by: 2).map { CLLocationCoordinate2D(latitude: Double(x.line[$0]) / 1e6, longitude: Double(x.line[$0 + 1]) / 1e6) }
+            let t = Track(RouteResult(km: 1, minutes: 1, seconds: 60, ms: 0, turns: x.turns.enumerated().map { Turn(id: $0, type: $1[1], b: $1[0], text: "", road: "", symbol: "", km: 0, at: line[$1[0]], main: false, hook: false) }, line: line, shapes: [], vias: [], main: false, ferry: false, gapA: 0, gapB: 0))
+            let s = Signs(t, x.edges.map { ($0.a, $0.b, $0.n) })
+            for (i, w) in x.signs.enumerated() { turns += 1; if s.turns[i] != w { wrong += 1; if wrong < 6 { say("　路名不同：第 \(n) 條第 \(i) 個彎，電腦「\(w)」手機「\(s.turns[i])」") } } }
+            spots += x.road.count
+            if s.road.count != x.road.count || zip(s.road, x.road).contains(where: { $0.name != $1.n || abs($0.s - $1.s) > 1 }) { wrong += 1; say("　路段不同：第 \(n) 條，電腦 \(x.road.map { "\(Int($0.s))\($0.n)" }) 手機 \(s.road.map { "\(Int($0.s))\($0.name)" })") }
+            for r in x.rides {
+                var f = Follower(t, at: r.at, drift: r.drift), off = -1
+                let t0 = Date()
+                for v in r.fix where f.feed(Fix(at: .init(latitude: v[1] / 1e6, longitude: v[2] / 1e6), acc: v[3], speed: v[4], course: v[5] < 0 ? nil : v[5], time: v[0]), parked: v[6] > 0) == .off { off = Int(v[0]); break }
+                ms = max(ms, -t0.timeIntervalSinceNow * 1000 / Double(max(1, r.fix.count)))
+                all += 1
+                if off == r.off { hit += 1 } else if off > 0, r.off > 0, abs(off - r.off) <= 2 { near += 1 } else { bad.append("第 \(n) 條 \(r.kind)（\(r.why)）：電腦 \(r.off) 秒、手機 \(off) 秒") }
+            }
+        }
+        for b in bad.prefix(12) { say("　" + b) }
+        say("\(Double(bad.count) <= Double(all) * 0.02 ? "◯" : "✗") 走錯判斷跟電腦版對：\(all) 趟，同一秒 \(hit)、差 2 秒內 \(near)、不同 \(bad.count)；一筆定位最慢 \(String(format: "%.1f", ms)) 毫秒")
+        say("\(wrong == 0 && turns > 200 ? "◯" : "✗") 路名跟電腦版對：\(turns) 個彎、\(spots) 段，不同 \(wrong)")
+    }
+    /// 路名寫成什麼字、上條畫得出來、放不放得下
+    @MainActor static func letters() {
+        func check(_ ok: Bool, _ s: String) { say("\(ok ? "◯" : "✗") \(s)") }
+        let want = ["中華路三段": "中華路三段", "大觀路二段174巷173弄": "174巷173弄", "三民路二段正隆巷": "正隆巷", "民生路（北坑產業道路）": "民生路", "中正路 97 巷": "97巷", "基隆路車行地下道": "基隆路車行地下道", "台灣大道七段": "台灣大道七段", "中山路跨越臺一線高架橋": "中山路跨越臺一線高架橋"]
+        check(want.allSatisfy { Signs.text($0) == $1 }, "縮寫：\(want.keys.sorted().map { Signs.text($0) }.joined(separator: "、"))")
+        let p = [(["3", "中山四路機慢車道"], "機慢車道"), (["機車專用道"], "機慢車道"), (["過港隧道(機車專用道)"], "機慢車道"), (["14甲"], ""), (["台1線"], ""), (["116"], ""), (["台3線", "中豐公路"], "中豐公路"), (["台灣大道七段"], "台灣大道七段"), (["民族陸橋機車地下道"], "民族陸橋機車地下道"), ([], "")]
+        check(p.allSatisfy { Signs.pick($0) == $1 }, "挑名字：\(p.map { "\($0)→\(Signs.pick($0))" }.joined(separator: " "))")
+        let n = ["新莊路", "中華路三段", "新北大道四段", "基隆路車行地下道", "中山路跨越臺一線高架橋", "174巷173弄", "機慢車道", "左轉"]
+        for x in n { say("　\(x)：" + (Signs.lines(x).map { $0.map { "「\($0.text)」\(Int($0.size))" }.joined(separator: "＋") } ?? "放不下")) }
+        check(n.allSatisfy { let l = Signs.lines($0); return l != nil && (l!.count == 1) == ($0.count <= 8) && l!.allSatisfy { Double(($0.text as NSString).size(withAttributes: [.font: UIFont.systemFont(ofSize: $0.size, weight: .bold)]).width) <= Signs.wide + 1 } }, "8 個字以內一行、超過兩行，都放得下")
+        check(Signs.text("台灣第一自來水場淡水水道大屯山湧泉取水源頭") == "", "真的放不下的不寫（照舊寫左轉、右轉）")
+        // 放大兩倍排成一張圖看
+        let f = UIGraphicsImageRendererFormat(); f.scale = 1
+        let pic = UIGraphicsImageRenderer(size: CGSize(width: 1120, height: 4 * 200), format: f).jpegData(withCompressionQuality: 0.85) { c in
+            for (i, x) in n.enumerated() {
+                let night = i % 4 > 1, r = CGRect(x: CGFloat(i % 2) * 560, y: CGFloat(i / 2) * 200, width: 560, height: 200)
+                (night ? UIColor.black : .white).setFill(); c.cgContext.fill(r)
+                UIImage(data: Painter.top(x, then: [15, nil, 10, 16, 20, 12, 11, nil][i], now: ["23:05", "8:18", "10:28"][i % 3], night: night))?.draw(in: CGRect(x: r.minX + 15, y: r.minY + 8, width: 530, height: 184))
+            }
+        }
+        save("strips", pic)
+    }
+    /// 導航時上條寫的對不對：跟路線上真正的路名比；正常、儀表只放得下 14 張、傳圖很慢各騎一次
+    @MainActor static func names(_ v: Navigator) async {
+        let m = FakeMeter.shared, k = v.meter, a = CLLocationCoordinate2D(latitude: 22.99259, longitude: 120.17852), b = Place(name: "文化中心", detail: "", lat: 22.97742, lon: 120.21629)
+        m.meter = k; m.answers = []; m.key = true; m.delay = 1; m.drive(false); m.clear(); v.forceNight = false
+        guard let r = try? Router.shared.route(a, b.at) else { say("✗ 測試路線算不出來"); return }
+        for (n, room, rate) in [("正常", 99, 60000.0), ("儀表只放得下 14 張", 14, 60000), ("傳圖很慢", 99, 18000)] {
+            m.room = room; m.rate = rate
+            v.start(r, b, sim: true)
+            guard await until(30, "開始導航", { k.phase == .running }) else { await quit(v); return }
+            v.rate = 2
+            var seen: [String] = [], good = 0, off: [String] = [], none = 0, all = 0, shots = 0
+            let t0 = Date()
+            while !v.done, -t0.timeIntervalSinceNow < 420 {
+                await nap(0.5)
+                guard let t = v.road, k.phase == .running, v.place.pos > 20 else { continue }
+                let p = v.guess, i = t.shown(p - 4), u = t.turns[i], d = u.s - p
+                guard abs(d - 500) > 25, d > 25 || u.end else { continue }      // 剛好在切換的那一下不比
+                all += 1
+                guard let s = k.onTop else { none += 1; continue }
+                let w = s.components(separatedBy: "-").dropFirst().dropLast(2).joined(separator: "-")
+                if seen.last != w { seen.append(w) }
+                let sign = Signs.text(t.signs.turns[i]), road = Signs.text(t.signs.name(p)), act = [u.word, "直走"]
+                let was = [-40.0, 40].map { Signs.text(t.signs.name(p + $0)) }      // 換名字的前後 40 公尺都算對
+                if d < 500 ? (w == sign || w == act[0]) : (w == road || was.contains(w) || w == act[1]) { good += 1 } else { off.append("\(Int(p)) 公尺（離彎 \(Int(d))）寫「\(w)」，應該「\(d < 500 ? sign : road)」") }
+                if n == "正常", shots < 2, shots == 0 ? d > 700 && w != "直走" : d < 300 && d > 60 && w == sign { shots += 1; v.paused = true; await nap(1.5); await both("4\(shots)names"); v.paused = false }
+            }
+            for x in off.prefix(5) { say("　" + x) }
+            say("\(v.done && off.count <= all / 50 && none <= all / 15 && seen.count > 4 ? "◯" : "✗") 路名（\(n)）：看了 \(all) 次，對 \(good)、不對 \(off.count)、空的 \(none)；順序 \(seen.joined(separator: "→"))")
+            _ = await until(20, "收尾") { m.clean && k.phase == .idle }
+            m.report("路名（\(n)）"); v.close(); await nap(2)
+        }
+        m.room = 99; m.rate = 60000; v.forceNight = nil
+    }
+    /// 「手機裡還有官方 Noodoe App」關掉以後早多少；關著卻被搶，也要接得回來
+    @MainActor static func quick(_ v: Navigator) async {
+        let m = FakeMeter.shared, k = v.meter, a = CLLocationCoordinate2D(latitude: 22.99259, longitude: 120.17852), b = Place(name: "文化中心", detail: "", lat: 22.97742, lon: 120.21629)
+        guard let r = try? Router.shared.route(a, b.at) else { say("✗ 測試路線算不出來"); return }
+        m.meter = k; m.answers = []; m.boot = []; m.key = true; m.delay = 1; feeding = true
+        func once(_ off: Bool, rival: Bool) async -> (Double, Int)? {
+            UserDefaults.standard.set(off, forKey: "rivalOff"); m.plug(false); m.rival = rival; m.wake = 0.1; m.front = true
+            v.start(r, b, sim: false); await nap(2)
+            let n = m.stolen, t = Date(); m.plug(true)
+            func here() { v.got(Fix(at: r.line[0], acc: 6, speed: 0, course: nil, time: Date().timeIntervalSinceReferenceDate)) }
+            var x: Double?
+            while -t.timeIntervalSinceNow < 60 { here(); if k.phase == .running { x = -t.timeIntervalSinceNow; break }; await nap(0.1) }
+            let s = m.stolen - n
+            v.stop(); _ = await until(70, "收尾") { k.phase == .idle && m.clean }; v.close(); m.rival = false; await nap(2)
+            return x.map { ($0, s) }
+        }
+        let on = await once(false, rival: false), off = await once(true, rival: false), robbed = await once(true, rival: true)
+        UserDefaults.standard.removeObject(forKey: "rivalOff"); m.plug(true); feeding = false
+        guard let on, let off else { say("✗ 沒有接上 \(String(describing: on)) \(String(describing: off))"); return }
+        say(String(format: "%@ 官方 App 的開關：開著 %.1f 秒接上，關掉 %.1f 秒，早 %.1f 秒", on.0 - off.0 > 2.8 && on.0 - off.0 < 4.5 ? "◯" : "✗", on.0, off.0, on.0 - off.0))
+        say("\(robbed != nil ? "◯" : "✗") 關掉了官方 App 卻還在：被搶 \(robbed?.1 ?? -1) 次，\(robbed.map { String(format: "%.0f 秒", $0.0) } ?? "沒有")接上")
+    }
+}
 #endif

@@ -5,7 +5,7 @@ on:
     inputs:
       check: {description: '1＝只檢查選路會不會走到機車不能走的路（約 11 分鐘），不重做圖檔、不上架', required: false}
   push:
-    paths: ['map/**', '!map/draw.py', '!map/meta.py', '!map/road.py', '!map/meta2.py', '!map/pbs.json', '!map/pbs2.json', '!map/shut.py', '!map/control.*', '.github/workflows/map.yml']
+    paths: ['map/**', '!map/draw.py', '!map/meta.py', '!map/road.py', '!map/meta2.py', '!map/pbs.json', '!map/pbs2.json', '!map/shut.py', '!map/control.*', '!map/test_*', '.github/workflows/map.yml']
 permissions:
   contents: write
 jobs:

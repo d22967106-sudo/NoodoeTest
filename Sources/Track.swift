@@ -61,6 +61,9 @@ final class Track: @unchecked Sendable {
     var total: Double { s[s.count - 1] }
     let no: Int                                                 // 第幾條路線，圖的名字用
     let route: RouteResult                                      // 比對前面的施工要用
+    var signs: Signs                                            // 儀表上條寫的路名
+    /// 沿路每一小段叫什麼路要問路線引擎（台北到墾丁約 0.02 秒），在背景做；還沒問到以前用轉彎那條的路名
+    func learn() -> Track { signs = Signs(self, Router.shared.names(route)); return self }
     private let before: Int                                     // 之前已經過了幾個中繼點，編號接著算
     private static let lock = NSLock()
     private static var made = 0
@@ -68,7 +71,7 @@ final class Track: @unchecked Sendable {
     private static let skip: Set<Int> = [0, 1, 2, 3, 4, 5, 6, 7, 8, 17, 22, 25, 27, 28, 29, 37, 38]   // 出發、直走、匯入等，不用提示
 
     init(_ r: RouteResult, before: Int = 0) {
-        no = Self.number(); self.before = before; route = r
+        no = Self.number(); self.before = before; route = r; signs = Signs()
         var l = r.line
         while l.count < 2 { l.append(l.last ?? CLLocationCoordinate2D(latitude: 23.75, longitude: 120.95)) }
         var a = [0.0]
@@ -89,6 +92,7 @@ final class Track: @unchecked Sendable {
             return Router.bearing(at(x), at(y))
         }
         bends = t.map { let h = way($0.s - 25, max(0.5, $0.s - 2)); return (h, abs(Router.diff(way($0.s + 2, $0.s + 25), h))) }
+        signs = Signs(self, [])
     }
 
     /// 在 x 公尺的是第幾個中繼點（只經過的不算）
@@ -144,8 +148,8 @@ struct Turned {
         }
         return best
     }
-    /// true＝沒有轉
-    mutating func feed(_ t: Track, _ f: Fix, _ v: Double, _ c: Double?, _ dt: Double) -> Bool {
+    /// true＝沒有轉。slow＝正在減速
+    mutating func feed(_ t: Track, _ f: Fix, _ v: Double, _ c: Double?, _ dt: Double, slow: Bool) -> Bool {
         let x = (f.at.longitude - q.longitude) * kx, y = (f.at.latitude - q.latitude) * 110570, along = x * fx + y * fy
         guard let r0 = rode else {
             if along > -6 { if hypot(x, y) < 45 { rode = max(0, along) } } else if along > -160, v > 3 {
@@ -157,8 +161,10 @@ struct Turned {
         }
         let r = r0 + v * min(dt, 10)
         rode = r
+        // 兩段式左轉：剛過路口還在減速，是要去待轉區，不算（1/1 電腦試：待轉區離轉彎點 32 公尺時誤判 26% → 3%）
+        if left, slow, r0 < 60 { hit = 0; return false }
         guard let c, v >= 3 else { return false }
-        guard along >= (left ? (v < 6.5 ? 34 : 24) : 12) else { hit = 0; return false }
+        guard along >= (left ? (v < 6.5 ? 34 : 30) : 12) else { hit = 0; return false }
         let p = CLLocationCoordinate2D(latitude: f.at.latitude + lean * fx / 110570, longitude: f.at.longitude - lean * fy / kx)
         let a = Self.off(p, t.part(s + r - 50 - 0.1 * r, s + r + 15 + 0.1 * r), c), b = min(Self.off(p, line, c), Self.off(p, road, c))
         hit = a - b > max(8, 0.65 * f.acc) && b < 12 + f.acc ? hit + 1 : 0
@@ -181,6 +187,9 @@ struct Follower {
     private var at: CLLocationCoordinate2D?            // 最後一次採用的定位
     private var dead: (pos: Double, at: Double)?       // 沒有定位時用儀表車速推算到哪裡
     private var bad = 0, back = 0, wrong = 0, miss = 0
+    private var last4: [Double] = [], halted = 0                                       // 最近 4 次的車速；儀表說車停著連續幾次
+    private var astray = (n: 0, m: 0.0, from: 0.0), asked = -1e9                        // 車頭跟路線都對不上：連續幾次、騎了幾公尺、開始時離路線多遠；上次查地圖的時間
+    private var through: [Int: (rode: Double?, hit: Int)] = [:]                         // 過了路口還一直直走
     private var cuts: [Turned] = [], roads: [Int: [CLLocationCoordinate2D]] = [:]      // 正在看的彎；直走那條路
     /// 先算好的備用路線：第 i 個彎沒轉、直直騎過去的話會走的路
     mutating func beyond(_ i: Int, _ l: Track) {
@@ -210,8 +219,60 @@ struct Follower {
         return best.map { ($0.s, $0.d, $0.g) }
     }
 
-    mutating func feed(_ f: Fix) -> Event {
-        guard f.acc >= 0, f.acc <= 65 else { return .weak }
+    /// parked＝儀表說車停著：定位這時候常常自己飄，不能當成在騎（1/1 電腦試，原本的誤判有很多是這樣來的）
+    mutating func feed(_ raw: Fix, parked: Bool = false) -> Event {
+        guard raw.acc >= 0, raw.acc <= 65 else { return .weak }
+        var f = raw
+        if parked, f.speed < 4 { f.speed = 0; f.course = nil; halted += 1 } else { halted = 0 }
+        let dt = time.map { max(0, f.time - $0) } ?? 0
+        if dt > 3.5 || halted > 3 { fresh() }
+        var e = follow(f)
+        if e == .ok, let c = f.course, speed >= 1.8, adrift(f, c, min(dt, 3)) { e = .off }
+        if e == .ok, straight(f, min(dt, 10)) { e = .off }
+        if e == .off { fresh(); bad = 0; wrong = 0; miss = 0 }
+        return e
+    }
+    private mutating func fresh() { astray = (0, 0, 0); through = [:] }
+
+    /// 方向不對：前 30 到後 41 公尺的路線，沒有一段跟車頭差 50 度以內，連續 4 次、騎了 15 公尺，而且離路線越來越遠。
+    /// 這時候地圖上真的有別條路就算走錯；沒有路（加油站、停車場）就等到騎了 40 公尺
+    private mutating func adrift(_ f: Fix, _ c: Double, _ dt: Double) -> Bool {
+        let a = max(0, pos - 60), b = pos + 80, w = nearest(f.at, nil, a, b, (a + b) / 2), d = w?.d ?? 999, z = d < 50 ? max(pos, w!.s) : pos
+        var g = Double.infinity
+        if z < t.total - 60 {
+            for o in stride(from: -30.0, to: Double(Int(41 + f.acc)), by: 10) where z + o >= 0 && z + o < t.total - 12 { g = min(g, abs(Router.diff(c, t.heading(z + o, min(t.total, z + o + 10))))) }
+        }
+        guard g.isFinite, g > 50 else { astray = (0, 0, 0); return false }
+        if astray.n == 0 { astray.from = d }
+        astray.n += 1; astray.m += speed * dt
+        guard astray.n >= 4, astray.m >= 15 * (f.acc > 20 ? 1.3 : 1), d - astray.from >= 8 else { return false }
+        if astray.m >= 40 { return true }
+        guard f.time - asked > 1.5 else { return false }
+        asked = f.time
+        return DrawData.shared.passes(f.at, c, 10 + 0.6 * f.acc)
+    }
+    /// 該轉卻直走：過路口右轉 22、左轉 34 公尺了，車頭還朝著進路口的方向，跟轉完以後的路線都差 45 度以上，連續 4 次
+    private mutating func straight(_ f: Fix, _ dt: Double) -> Bool {
+        var hit = false
+        for (i, n) in t.turns.enumerated() where !n.end && !n.via && t.bends[i].by >= 50 {
+            guard var x = through[i] ?? (n.s > pos - 20 && n.s < pos + 80 ? (nil, 0) : nil) else { continue }
+            defer { through[i] = x }
+            let h = t.bends[i].from, o = t.point(n.s), r = h * .pi / 180
+            let dx = (f.at.longitude - o.longitude) * 111320 * cos(o.latitude * .pi / 180), dy = (f.at.latitude - o.latitude) * 110570, along = dx * sin(r) + dy * cos(r)
+            guard let was = x.rode else { if along > -6, hypot(dx, dy) < 45 { x.rode = max(0, along) }; continue }
+            let rode = was + speed * dt
+            x.rode = rode
+            guard rode <= 300, let c = f.course, speed >= 1.8 else { continue }
+            let left = n.left || [19, 21, 24].contains(n.type)
+            var g = Double.infinity
+            for e in stride(from: 4.0, to: Double(Int(rode + 20 + f.acc)), by: 10) where n.s + e < t.total - 12 { g = min(g, abs(Router.diff(c, t.heading(n.s + e, min(t.total, n.s + e + 10))))) }
+            x.hit = along >= (left ? 34 : 22) * (f.acc > 20 ? 1.3 : 1) && abs(Router.diff(c, h)) < 35 && g.isFinite && g > 45 ? x.hit + 1 : 0
+            if x.hit >= 4 { hit = true }
+        }
+        return hit
+    }
+
+    private mutating func follow(_ f: Fix) -> Event {
         let first = time == nil, dt = time.map { max(0, f.time - $0) } ?? 0
         var v = f.speed
         if v < 0 {      // 室內、訊號差時 iPhone 不給速度（12/25 手機實測）。不能一直沿用剛才的，不然騎進地下停車場會以為還在騎：用兩次定位的距離估，只會變慢
@@ -229,12 +290,14 @@ struct Follower {
             if far > b, let n = nearest(f.at, c, b, far, go), n.d <= tol { w = n }
         }
         time = f.time; at = f.at; speed = v; dead = nil
+        last4 = (last4 + [v]).suffix(4)
+        let slow = v < 0.8 * (last4.max() ?? 0)
         for (i, n) in t.turns.enumerated() where n.s > pos + 6 && n.s < pos + 170 && !n.end && !n.via && t.bends[i].by >= 40 && !cuts.contains(where: { $0.i == i }) {
             var k = Turned(t, i); k.road = roads[i] ?? []; cuts.append(k)
         }
         cuts.removeAll { k in k.rode.map { $0 > 420 || k.s + $0 > t.total - 30 } ?? (pos > k.s + 60) }
         var past = false
-        for k in cuts.indices { if cuts[k].feed(t, f, v, c, dt) { past = true } }
+        for k in cuts.indices { if cuts[k].feed(t, f, v, c, dt, slow: slow) { past = true } }
         defer { if past { bad = 0; wrong = 0; miss = 0 } }
         guard let m = w else { return past ? .off : .ok }
         if m.d <= tol { good = f.time }
@@ -251,11 +314,11 @@ struct Follower {
             guard c != nil, v > 3, ahead > 35, m.d > 8 + base, !n.via else { continue }
             let p = t.point(n.s), r = t.bends[i].from * .pi / 180
             let along = (f.at.longitude - p.longitude) * kx * sin(r) + (f.at.latitude - p.latitude) * 110570 * cos(r)       // 直直騎過路口幾公尺
-            let turnLeft = n.left || [19, 21, 24].contains(n.type), far: Double = turnLeft ? (v > 6.5 ? 12 : 34) : 8
+            let turnLeft = n.left || [19, 21, 24].contains(n.type), far: Double = turnLeft ? (v > 6.5 ? 26 : 34) : 8
             if along < 90 + base, along > far + base * 1.1 { gone = true }
         }
         miss = gone ? miss + 1 : 0
-        wrong = c != nil && m.g > 125 && v > 3 && m.d < tol ? wrong + 1 : 0
+        wrong = c != nil && m.g > 125 && v > 2.5 && m.d < tol ? wrong + 1 : 0      // 往回騎：時速 9 以上就看
         if m.d > tol + (wide ? 12 : 0) { bad += v <= 1.5 ? 0 : ahead > 35 ? 3 : 1 } else if ahead > 45, m.d > 11 + base * 1.6, v > 3, !wide, !near { bad += m.d > 20 + base ? 3 : 2 } else {
             bad = 0
             if ahead < 25, !near, v > 2 { drift += (min(28, m.d) - drift) * 0.08 }

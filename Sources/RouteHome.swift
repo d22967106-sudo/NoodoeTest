@@ -637,6 +637,7 @@ struct AboutView: View {
     @AppStorage("early") private var early = 500.0
     @AppStorage("rainOff") private var rainOff = false
     @AppStorage("roadsOff") private var roadsOff = false
+    @AppStorage("rivalOff") private var rivalOff = false
     var body: some View {
         ScrollView { all }.scrollIndicators(.hidden).background(Tea.page).presentationCornerRadius(24)
     }
@@ -661,6 +662,7 @@ struct AboutView: View {
                 flip("下雨提醒", "約 10 分鐘前顯示在儀表下方", $rainOff)
                 flip("省道封閉和施工", "過不去才問要不要避開，施工、封一邊只通知", $roadsOff)
             }
+            card { flip("手機裡還有官方 Noodoe App", "它會搶著連儀表，要先讓它 5 秒。卸載後關掉這個，發動後早一點跳「同意」", $rivalOff) }
             card {
                 item("版本", "NoodoeTest \(appVersion)")
                 if case .ready(let s) = d.state { item("圖檔日期", s) }
@@ -1583,7 +1585,8 @@ struct RouteHome: View {
         if part("change") { await change(nap) }
         if part("pic") { await SelfTest.pictures() }
         SelfTest.calm = true; SelfTest.noMap = true      // 後面都是導航，不用畫首頁地圖：Intel 模擬器畫一次會卡一分多鐘
-        if part("follow") { SelfTest.follow() }
+        if part("follow") { SelfTest.same(); SelfTest.follow() }
+        if part("names") { SelfTest.letters(); await SelfTest.names(nav); await SelfTest.quick(nav) }
         if part("drive") { await SelfTest.drive(nav) }
         if part("long") { await SelfTest.long(nav) }
         if part("ride") { await SelfTest.viaRide(nav) }

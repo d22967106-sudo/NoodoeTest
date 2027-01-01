@@ -51,6 +51,37 @@ final class DrawData: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         return rich ? keep(-(y * 100_000 + x)) { blob("SELECT data FROM road WHERE id=\(y * 100_000 + x)") } : []
     }
+    /// 這裡有沒有機車能走的路，方向跟 h 差 30 度以內、離 r 公尺以內。私人車道、停車場通道圖上本來就沒有
+    func passes(_ p: CLLocationCoordinate2D, _ h: Double, _ r: Double) -> Bool {
+        let fx = p.longitude / 0.01, fy = p.latitude / 0.01, cx = Int(fx.rounded(.down)), cy = Int(fy.rounded(.down))
+        let kx = 111320 * cos(p.latitude * .pi / 180) * 0.01 / 8192, ky = 110570 * 0.01 / 8192
+        for y in cy - 1...cy + 1 { for x in cx - 1...cx + 1 {
+            let d = road(x, y), px = (fx - Double(x)) * 8192, py = (fy - Double(y)) * 8192
+            let hit = d.withUnsafeBufferPointer { b -> Bool in
+                var i = 0
+                func vi() -> Int { var v = 0, s = 0; while i < b.count { let c = Int(b[i]); i += 1; v |= (c & 127) << s; s += 7; if c < 128 { break } }; return v & 1 == 1 ? -((v + 1) >> 1) : v >> 1 }
+                while i + 8 <= b.count {
+                    let a = b[i]; i += 3
+                    var n = Int(b[i]); i += 1
+                    if n > 127 { n = n & 127 | Int(b[i]) << 7; i += 1 }
+                    guard i + 4 <= b.count else { return false }
+                    var u = Int(Int16(bitPattern: UInt16(b[i]) | UInt16(b[i + 1]) << 8)), w = Int(Int16(bitPattern: UInt16(b[i + 2]) | UInt16(b[i + 3]) << 8)); i += 4
+                    for _ in 1..<max(1, n) {
+                        let u0 = (Double(u) - px) * kx, w0 = (Double(w) - py) * ky
+                        u += vi(); w += vi()
+                        guard a & 16 != 0 else { continue }
+                        let dx = (Double(u) - px) * kx - u0, dy = (Double(w) - py) * ky - w0, q = dx * dx + dy * dy
+                        guard q > 1e-4 else { continue }
+                        let k = min(1, max(0, -(u0 * dx + w0 * dy) / q))
+                        if hypot(u0 + k * dx, w0 + k * dy) <= r { let g = abs(Router.diff(h, atan2(dx, dy) * 180 / .pi)); if min(g, 180 - g) <= 30 { return true } }
+                    }
+                }
+                return false
+            }
+            if hit { return true }
+        } }
+        return false
+    }
     /// 水域、綠地（最細的那層），轉彎圖用
     func area(_ x: Int, _ y: Int) -> [UInt8] {
         lock.lock(); defer { lock.unlock() }
@@ -318,17 +349,18 @@ enum Painter {
     }
 
     // MARK: 第 1 頁上下兩條（原廠放路名的位置）
-    /// 上條 265×92：最上面是現在幾點（使用者 12/28 選的位置），下面是動作，大字；then＝馬上接著的彎
+    /// 上條 265×92：最上面是現在幾點（使用者 12/28 選的位置），下面是路名或動作，放不下就分兩行；then＝馬上接著的彎，小箭頭放在時間右邊（使用者 1/2 的主意）
     static func top(_ word: String, then: Int?, now: String, night: Bool) -> Data {
         let k = night ? Skin.night : Skin.day
         return png(265, 92) { c in
             text(now, 132.5, 16, 31, k.ink, .bold)
+            if let then, let q = shape(then) {
+                bar(c, CGRect(x: 183, y: 1, width: 44, height: 31), 15.5, k.bar)
+                glyph(c, q, 205, 16.5, 0.2, k.word, 27)
+            }
             bar(c, CGRect(x: 18, y: 38, width: 229, height: 53), 26.5, k.bar)
-            if let then, word.count < 5, let q = shape(then) {
-                text(word, 100, 64, 38, k.word, .bold, 118)
-                bar(c, CGRect(x: 168, y: 45, width: 68, height: 39), 19.5, k.word)
-                glyph(c, q, 202, 64.5, 0.24, k.bar, 26)
-            } else { text(word, 132.5, 64, 42, k.word, .bold, 205) }
+            let l = Signs.lines(word) ?? [(word, 42)]
+            if l.count == 2 { for (i, x) in l.enumerated() { text(x.text, 132.5, 53 + 23 * Double(i), x.size, k.word, .bold, Signs.wide + 1) } } else { text(l[0].text, 132.5, 64, l[0].size, k.word, .bold, Signs.wide + 1) }
         }
     }
     /// 下條 251×77：幾點到、還剩多少。sky＝前面有雨（0，right 是幾分鐘後）或還在雨裡（1，right 是幾分鐘後出去）
