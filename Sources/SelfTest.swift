@@ -1850,8 +1850,8 @@ extension SelfTest {
         func check(_ ok: Bool, _ s: String) { say("\(ok ? "◯" : "✗") \(s)") }
         let want = ["中華路三段": "中華路三段", "大觀路二段174巷173弄": "174巷173弄", "三民路二段正隆巷": "正隆巷", "民生路（北坑產業道路）": "民生路", "中正路 97 巷": "97巷", "基隆路車行地下道": "基隆路車行地下道", "台灣大道七段": "台灣大道七段", "中山路跨越臺一線高架橋": "中山路跨越臺一線高架橋"]
         check(want.allSatisfy { Signs.text($0) == $1 }, "縮寫：\(want.keys.sorted().map { Signs.text($0) }.joined(separator: "、"))")
-        let p = [(["3", "中山四路機慢車道"], "機慢車道"), (["機車專用道"], "機慢車道"), (["過港隧道(機車專用道)"], "機慢車道"), (["14甲"], ""), (["台1線"], ""), (["116"], ""), (["台3線", "中豐公路"], "中豐公路"), (["台灣大道七段"], "台灣大道七段"), (["民族陸橋機車地下道"], "民族陸橋機車地下道"), ([], "")]
-        check(p.allSatisfy { Signs.pick($0) == $1 }, "挑名字：\(p.map { "\($0)→\(Signs.pick($0))" }.joined(separator: " "))")
+        let p: [(n: [String], s: String)] = [(["3", "中山四路機慢車道"], "機慢車道"), (["機車專用道"], "機慢車道"), (["過港隧道(機車專用道)"], "機慢車道"), (["14甲"], ""), (["台1線"], ""), (["116"], ""), (["台3線", "中豐公路"], "中豐公路"), (["台灣大道七段"], "台灣大道七段"), (["民族陸橋機車地下道"], "民族陸橋機車地下道"), ([], "")]
+        check(p.allSatisfy { Signs.pick($0.n) == $0.s }, "挑名字：\(p.map { "\($0.n)→\(Signs.pick($0.n))" }.joined(separator: " "))")
         let n = ["新莊路", "中華路三段", "新北大道四段", "基隆路車行地下道", "中山路跨越臺一線高架橋", "174巷173弄", "機慢車道", "左轉"]
         for x in n { say("　\(x)：" + (Signs.lines(x).map { $0.map { "「\($0.text)」\(Int($0.size))" }.joined(separator: "＋") } ?? "放不下")) }
         check(n.allSatisfy { let l = Signs.lines($0); return l != nil && (l!.count == 1) == ($0.count <= 8) && l!.allSatisfy { Double(($0.text as NSString).size(withAttributes: [.font: UIFont.systemFont(ofSize: $0.size, weight: .bold)]).width) <= Signs.wide + 1 } }, "8 個字以內一行、超過兩行，都放得下")
