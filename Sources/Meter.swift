@@ -160,7 +160,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         set { UserDefaults.standard.set(newValue, forKey: "task") }
     }
     private var ft: UInt16 = 13, fileNo: UInt16 = 0
-    private var store: [String: (file: UInt16, ft: UInt16, used: Date)] = [:]
+    private var store: [String: (file: UInt16, ft: UInt16, used: Date, size: Int)] = [:]
     private var taken = Set<UInt16>()                        // 儀表裡還有的圖的編號，包括沒刪成功的
     /// 圖的編號 1 到 250 輪流用（官方 Android 也是刪掉再重用；有人在 AK550 上用到 250）
     /// quiet：這麼多秒沒傳圖就補傳一張。儀表太久沒收到圖可能會忘記這趟導航：有人讀儀表的程式推算是 40 到 60 秒
@@ -176,6 +176,8 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
     private var lastFile = Date()                            // 最後一次傳圖的動作
     private var refused = 0                                  // 連續幾張圖一開始就傳不進去
     private static let most = 20                             // 官方在這台車上同時放過 21 張
+    private static let heap = 392_000                        // 同時放的圖加起來不超過這麼多 bytes：官方在這台車上放過 393 KB（十進位）
+    private static func guess(_ k: String) -> Int { k.hasPrefix("上-") || k.hasPrefix("下-") ? 14_000 : 38_830 }   // 還沒畫的圖先當最大的算
     private var cap = most                                   // 最多放幾張；儀表說放不下就改少，只留 want 前面的
     /// 儀表不收圖了，可能忘了這趟導航。等停車再重新開始，因為要再按一次「同意」
     var forgotten: Bool { refused > 1 && phase == .running }
@@ -748,7 +750,11 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         guard running, !sending else { return }
         let now = Date()
         if forgotten, now.timeIntervalSince(lastFile) < Self.quiet { return }   // 儀表不收圖時，每 30 秒試一張就好
-        let need = want.prefix(cap), full = store.count >= cap      // full＝儀表放滿了，先刪再傳
+        let held = store.values.reduce(0) { $0 + $1.size }
+        var sum = 0
+        let need = want.prefix(cap).prefix { sum += store[$0.key]?.size ?? Self.guess($0.key); return sum <= Self.heap }      // 前面的最急，總量放不下的先不放
+        let next = need.first { store[$0.key] == nil && (bad[$0.key]?.until ?? now) <= now }
+        let full = store.count >= cap || held + Self.guess(next?.key ?? "") > Self.heap      // 儀表放滿了，先刪再傳
         func ready() -> Bool {
             if dat == nil {
                 guard now >= dataRetry else { return false }
@@ -757,7 +763,7 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
             }
             return true
         }
-        if !full, let p = need.first(where: { store[$0.key] == nil && (bad[$0.key]?.until ?? now) <= now }) {
+        if !full, let p = next {
             guard ready() else { return }
             sending = true
             Task {
@@ -851,9 +857,9 @@ final class Meter: NSObject, ObservableObject, StreamDelegate {
         }
         guard await step(11, ctrl(2), "完成") else { return await cancel("沒傳好") }
         guard my == task, taskOpen else { return false }
-        store[k] = (no, id, Date()); tally.ok += 1
+        store[k] = (no, id, Date(), img.count); tally.ok += 1
         if let h = hold, h.f.pics.contains(k) { show(h.f) }      // 就等這張
-        log(String(format: "🖼 %@ %.1f KB %.2f 秒，儀表裡 %d 張", Self.plain(k), Double(img.count) / 1024, -t.timeIntervalSinceNow, store.count))
+        log(String(format: "🖼 %@ %.1f KB %.2f 秒，儀表裡 %d 張 %d KB", Self.plain(k), Double(img.count) / 1024, -t.timeIntervalSinceNow, store.count, store.values.reduce(0) { $0 + $1.size } / 1024))
         if img.first == 0xff, !told { told = true; log("整頁圖的結構 \(Self.marks(img))（官方是 E0 E1 ED C0 C4 C4 C4 C4 DB DB DD DA）") }
         return true
     }
